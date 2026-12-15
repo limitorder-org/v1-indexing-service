@@ -1,0 +1,66 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT account, token_id, batch_from, block_number FROM account_mismatches\n            WHERE dep = $1 AND account = $2 AND block_number >= $3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "account",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "account_mismatches",
+            "name": "account"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "token_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "account_mismatches",
+            "name": "token_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "batch_from",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "account_mismatches",
+            "name": "batch_from"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "block_number",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "account_mismatches",
+            "name": "block_number"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Bytea",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "d0e0f79be65db37c69d20d7820e78525cef821159df7d0e59b2e28f7b5599282"
+}

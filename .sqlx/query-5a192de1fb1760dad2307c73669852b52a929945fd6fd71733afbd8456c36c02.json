@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO broker_delegates (dep, clone, who, generation, expiry, actions, all_markets, retired,\n                                       market_permissions, inflow)\n         SELECT $1, u.c, u.w, u.g::numeric, u.e::numeric, u.a, u.al, u.r, u.mp, u.inf\n           FROM UNNEST($2::bytea[], $3::bytea[], $4::text[], $5::text[], $6::integer[], $7::boolean[], $8::boolean[],\n                       $9::jsonb[], $10::jsonb[]) AS u(c, w, g, e, a, al, r, mp, inf)\n         ON CONFLICT (dep, clone, who) DO UPDATE SET\n           (generation, expiry, actions, all_markets, retired, market_permissions, inflow) =\n           (EXCLUDED.generation, EXCLUDED.expiry, EXCLUDED.actions, EXCLUDED.all_markets, EXCLUDED.retired,\n            EXCLUDED.market_permissions, EXCLUDED.inflow)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "ByteaArray",
+        "ByteaArray",
+        "TextArray",
+        "TextArray",
+        "Int4Array",
+        "BoolArray",
+        "BoolArray",
+        "JsonbArray",
+        "JsonbArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5a192de1fb1760dad2307c73669852b52a929945fd6fd71733afbd8456c36c02"
+}

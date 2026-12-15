@@ -1,0 +1,88 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT token0, token1, floor_ppm, floor_set, maker_bps, share_set FROM pair_defaults WHERE dep = $1\n          ORDER BY token0, token1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "token0",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "pair_defaults",
+            "name": "token0"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "token1",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "pair_defaults",
+            "name": "token1"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "floor_ppm",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "pair_defaults",
+            "name": "floor_ppm"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "floor_set",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "pair_defaults",
+            "name": "floor_set"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "maker_bps",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "pair_defaults",
+            "name": "maker_bps"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "share_set",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "pair_defaults",
+            "name": "share_set"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "dfb35ee180fc4d49010404c2441be3ba202b167e4cd0ed31c678b3f282b1c527"
+}

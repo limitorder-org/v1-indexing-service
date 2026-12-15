@@ -1,0 +1,90 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT owner, pending_owner, fee_recipient, listing_fee::text AS \"listing_fee!\", global_fee_floor_ppm,\n                  global_maker_bps, native_fees::text AS \"native_fees!\"\n             FROM book_settings WHERE dep = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "owner",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "book_settings",
+            "name": "owner"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "pending_owner",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "book_settings",
+            "name": "pending_owner"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "fee_recipient",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "book_settings",
+            "name": "fee_recipient"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "listing_fee!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "global_fee_floor_ppm",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "book_settings",
+            "name": "global_fee_floor_ppm"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "global_maker_bps",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "book_settings",
+            "name": "global_maker_bps"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "native_fees!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      false,
+      null,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "e9225c59ddf2497dfab8405b43a0eb7a808ca149340ea58019381dd22d191fae"
+}

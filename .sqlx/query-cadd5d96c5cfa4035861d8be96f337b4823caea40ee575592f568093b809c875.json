@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM flips WHERE dep = $1 AND block_number > $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "cadd5d96c5cfa4035861d8be96f337b4823caea40ee575592f568093b809c875"
+}

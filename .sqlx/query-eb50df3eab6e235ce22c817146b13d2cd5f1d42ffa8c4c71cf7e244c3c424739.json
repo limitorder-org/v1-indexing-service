@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM flip_strategies WHERE dep = $1 AND strategy = ANY($2::bytea[])",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "ByteaArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "eb50df3eab6e235ce22c817146b13d2cd5f1d42ffa8c4c71cf7e244c3c424739"
+}

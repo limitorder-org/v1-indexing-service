@@ -1,0 +1,238 @@
+name: Check
+
+permissions: {}
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# The gate, scripts/check.sh, in parts that run at once: its static part, its release part (CONTRIBUTING.md R33) and
+# its tests in partitions, the acceptance binary's apart from the other binaries', each a job of its own on a runner of
+# its own. The job named `check` passes only when every one of them passed.
+#
+# Every job that builds fetches the dependencies first: the fetch's cargo call installs the toolchain
+# rust-toolchain.toml pins, which the build cache's key names. The cache holds ~/.cargo/registry, ~/.cargo/git and the
+# dependencies' builds in target/, not this crate's own, which every run builds; its key names the job, as each builds
+# other units (lints and doctests, the release profile), or `tests` for the two jobs that build the test binaries.
+jobs:
+  static:
+    name: static
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    services:
+      # sqlx's offline data is checked against a temporary database on PostgreSQL 16 (CONTRIBUTING.md R32).
+      postgres:
+        image: postgres:16@sha256:07abc3f43c9395b0bdbbab36bc25ddb0e8d83cd4fcafb5fb7d6abe14ff156dd8
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      OLOBOOK_TEST_PG_URL: postgres://postgres:postgres@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      - name: Fetch dependencies
+        run: cargo fetch --locked
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-deny@0.22.1,sqlx-cli@0.9.1
+
+      - name: Gate, static part
+        run: scripts/check.sh --part static
+
+  release:
+    name: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      - name: Fetch dependencies
+        run: cargo fetch --locked
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Gate, release part
+        run: scripts/check.sh --part release
+
+  acceptance:
+    # The acceptance binary's tests in partitions of nextest's `slice:` kind, one a runner, each building that binary
+    # alone; `tests` below runs the other binaries'. A partition is the job's index in the matrix and the matrix's
+    # size, so that every test is in exactly one shard whatever the list of shards holds. Each shard keeps the
+    # connection budget of .config/nextest.toml on a server of its own. There are as many shards as four-runs tests
+    # (.config/nextest.toml): consecutive in name order, each lands in a shard of its own, and scripts/check.sh fails
+    # a partition that holds two of them, which would run one after the other.
+    name: acceptance ${{ matrix.shard }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    services:
+      # The tests' PostgreSQL: version 16 (CONTRIBUTING.md R32).
+      postgres:
+        image: postgres:16@sha256:07abc3f43c9395b0bdbbab36bc25ddb0e8d83cd4fcafb5fb7d6abe14ff156dd8
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      OLOBOOK_TEST_PG_URL: postgres://postgres:postgres@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      - name: Fetch dependencies
+        run: cargo fetch --locked
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: false
+          # one entry for both jobs of tests, which build the same dependencies, saved by one shard
+          shared-key: tests
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.shard == 1 }}
+
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-nextest@0.9.152
+
+      # anvil, for the tests that need a chain (scripts/check.sh sets OLOBOOK_REQUIRE_ANVIL=1).
+      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+        with:
+          version: v1.8.5
+
+      # A shard holds up to 172 PostgreSQL connections at once (.config/nextest.toml), over the image's default
+      # max_connections of 100. A service container takes no server flags: the setting is written to the server's
+      # postgresql.auto.conf and the container restarted.
+      - name: PostgreSQL connections
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          docker exec "$POSTGRES_CONTAINER" psql -U postgres -c "ALTER SYSTEM SET max_connections = 300"
+          docker restart "$POSTGRES_CONTAINER"
+          for _ in $(seq 60); do
+            docker exec "$POSTGRES_CONTAINER" pg_isready -U postgres -q && break
+            sleep 1
+          done
+          test "$(docker exec "$POSTGRES_CONTAINER" psql -U postgres -Atc 'SHOW max_connections')" = 300
+
+      - name: Gate, tests part, acceptance binary
+        env:
+          JOB_INDEX: ${{ strategy.job-index }}
+          JOB_TOTAL: ${{ strategy.job-total }}
+        run: scripts/check.sh --part tests --binaries acceptance --partition "slice:$((JOB_INDEX + 1))/$JOB_TOTAL"
+
+  tests:
+    # The other binaries' tests (the library's, the integration tests', the attribution harness's), as `acceptance`
+    # runs its binary's.
+    name: tests ${{ matrix.shard }}
+    runs-on: ubuntu-latest
+    # the attribution harness's full set (VERIFICATION.md 2, "Runs") adds 2,000 transactions
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    services:
+      # The tests' PostgreSQL: version 16 (CONTRIBUTING.md R32).
+      postgres:
+        image: postgres:16@sha256:07abc3f43c9395b0bdbbab36bc25ddb0e8d83cd4fcafb5fb7d6abe14ff156dd8
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      OLOBOOK_TEST_PG_URL: postgres://postgres:postgres@localhost:5432/postgres
+      # every commit of this repository is a whole tree: the attribution harness's full set, not the set a change since
+      # a base would choose (scripts/check/attribution-set.sh)
+      OLOBOOK_ATTRIBUTION_FULL: "1"
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      - name: Fetch dependencies
+        run: cargo fetch --locked
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: false
+          shared-key: tests
+          save-if: false
+
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-nextest@0.9.152
+
+      # anvil, for the tests that need a chain (scripts/check.sh sets OLOBOOK_REQUIRE_ANVIL=1).
+      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+        with:
+          version: v1.8.5
+
+      # A shard holds up to 172 PostgreSQL connections at once (.config/nextest.toml), over the image's default
+      # max_connections of 100. A service container takes no server flags: the setting is written to the server's
+      # postgresql.auto.conf and the container restarted.
+      - name: PostgreSQL connections
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          docker exec "$POSTGRES_CONTAINER" psql -U postgres -c "ALTER SYSTEM SET max_connections = 300"
+          docker restart "$POSTGRES_CONTAINER"
+          for _ in $(seq 60); do
+            docker exec "$POSTGRES_CONTAINER" pg_isready -U postgres -q && break
+            sleep 1
+          done
+          test "$(docker exec "$POSTGRES_CONTAINER" psql -U postgres -Atc 'SHOW max_connections')" = 300
+
+      - name: Gate, tests part, other binaries
+        env:
+          JOB_INDEX: ${{ strategy.job-index }}
+          JOB_TOTAL: ${{ strategy.job-total }}
+        run: scripts/check.sh --part tests --binaries other --partition "slice:$((JOB_INDEX + 1))/$JOB_TOTAL"
+
+  # Passes only when every job it needs passed (a job skipped or cancelled fails it too).
+  check:
+    name: check
+    if: ${{ always() }}
+    needs: [static, release, acceptance, tests]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Every part of the gate passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
+          jq -e 'length > 0 and all(.[]; .result == "success")' <<< "$NEEDS" > /dev/null

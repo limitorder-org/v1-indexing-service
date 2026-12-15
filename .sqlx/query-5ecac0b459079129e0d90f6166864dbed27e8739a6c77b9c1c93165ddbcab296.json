@@ -1,0 +1,38 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*) FILTER (WHERE ready_at IS NOT NULL) AS \"ready!\",\n                  count(*) FILTER (WHERE successor IS NOT NULL AND ready_at IS NULL) AS \"not_ready!\",\n                  count(*) FILTER (WHERE successor IS NULL) AS \"unclaimed!\"\n             FROM handovers WHERE instance = $1 AND epoch < $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "ready!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "not_ready!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "unclaimed!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "5ecac0b459079129e0d90f6166864dbed27e8739a6c77b9c1c93165ddbcab296"
+}

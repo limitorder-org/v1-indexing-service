@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM hosting_totals h USING UNNEST($2::bytea[], $3::bigint[]) AS u(c, t)\n          WHERE h.dep = $1 AND h.clone = u.c AND h.token_id = u.t",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "ByteaArray",
+        "Int8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ec4fa08758a5f50c0f4907300afb24fe824c2407efdaaefc7e56a3fed236096d"
+}

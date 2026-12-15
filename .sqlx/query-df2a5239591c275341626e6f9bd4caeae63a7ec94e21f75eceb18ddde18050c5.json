@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO flip_strategies (dep, strategy, broker, owner, enabled, min_eligible_filled, retired_flips,\n                                      retired_round_trips, created_block)\n         SELECT $1, u.s, u.b, u.o, u.e, u.mf::numeric, u.rf, u.rr, u.cb\n           FROM UNNEST($2::bytea[], $3::bytea[], $4::bytea[], $5::boolean[], $6::text[], $7::bigint[],\n                       $8::bigint[], $9::bigint[])\n             AS u(s, b, o, e, mf, rf, rr, cb)\n         ON CONFLICT (dep, strategy) DO UPDATE SET\n           (broker, owner, enabled, min_eligible_filled, retired_flips, retired_round_trips, created_block) =\n           (EXCLUDED.broker, EXCLUDED.owner, EXCLUDED.enabled, EXCLUDED.min_eligible_filled, EXCLUDED.retired_flips,\n            EXCLUDED.retired_round_trips, EXCLUDED.created_block)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "ByteaArray",
+        "ByteaArray",
+        "ByteaArray",
+        "BoolArray",
+        "TextArray",
+        "Int8Array",
+        "Int8Array",
+        "Int8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "df2a5239591c275341626e6f9bd4caeae63a7ec94e21f75eceb18ddde18050c5"
+}

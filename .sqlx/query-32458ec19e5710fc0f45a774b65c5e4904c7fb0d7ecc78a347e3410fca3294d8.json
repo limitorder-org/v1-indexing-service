@@ -1,0 +1,181 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT market_id, key, base_id, quote_id, spacing, min_quote::text AS \"min_quote!\", proprietary,\n                  proprietary_lister, proprietary_policy, current_version, listing_fee_paid::text AS \"listing_fee_paid!\",\n                  listed_block, listed_log_index, listed_tx, extract(epoch FROM listed_time)::bigint AS \"listed_time!\"\n             FROM markets WHERE dep = $1 ORDER BY market_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "market_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "markets",
+            "name": "market_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "key",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "markets",
+            "name": "key"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "base_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "markets",
+            "name": "base_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "quote_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "markets",
+            "name": "quote_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "spacing",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "markets",
+            "name": "spacing"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "min_quote!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "proprietary",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "markets",
+            "name": "proprietary"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "proprietary_lister",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "markets",
+            "name": "proprietary_lister"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "proprietary_policy",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "markets",
+            "name": "proprietary_policy"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "current_version",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "markets",
+            "name": "current_version"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "listing_fee_paid!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 11,
+        "name": "listed_block",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "markets",
+            "name": "listed_block"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "listed_log_index",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "markets",
+            "name": "listed_log_index"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "listed_tx",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "markets",
+            "name": "listed_tx"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "listed_time!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      null,
+      false,
+      true,
+      true,
+      false,
+      null,
+      false,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "32458ec19e5710fc0f45a774b65c5e4904c7fb0d7ecc78a347e3410fca3294d8"
+}

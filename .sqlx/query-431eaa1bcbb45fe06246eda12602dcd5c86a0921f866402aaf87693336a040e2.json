@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE commands SET released = true\n          WHERE instance = $1 AND status = 1 AND epoch = $2\n            AND $2 = (SELECT epoch FROM instance_writer WHERE instance = $1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "431eaa1bcbb45fe06246eda12602dcd5c86a0921f866402aaf87693336a040e2"
+}

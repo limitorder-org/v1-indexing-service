@@ -1,0 +1,114 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT clone, who, generation::text AS \"generation!\", expiry::text AS \"expiry!\", actions, all_markets,\n                  retired, market_permissions, inflow\n             FROM broker_delegates WHERE dep = $1 ORDER BY clone, who",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "clone",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "broker_delegates",
+            "name": "clone"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "who",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "broker_delegates",
+            "name": "who"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "generation!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "expiry!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "actions",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "broker_delegates",
+            "name": "actions"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "all_markets",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "broker_delegates",
+            "name": "all_markets"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "retired",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "broker_delegates",
+            "name": "retired"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "market_permissions",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "broker_delegates",
+            "name": "market_permissions"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "inflow",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "broker_delegates",
+            "name": "inflow"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      null,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "7a78f2068496f94c3e6259b4f26a4dd69a76b5a8713ee718b454a6e731b3fabd"
+}

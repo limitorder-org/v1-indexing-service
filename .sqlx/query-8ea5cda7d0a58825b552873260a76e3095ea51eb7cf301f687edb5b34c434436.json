@@ -1,0 +1,57 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT chain_id, book, history_from_block, extract(epoch FROM history_from_time)::bigint AS \"time!\"\n             FROM deployments ORDER BY dep",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "chain_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "deployments",
+            "name": "chain_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "book",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "deployments",
+            "name": "book"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "history_from_block",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "deployments",
+            "name": "history_from_block"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "time!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "8ea5cda7d0a58825b552873260a76e3095ea51eb7cf301f687edb5b34c434436"
+}

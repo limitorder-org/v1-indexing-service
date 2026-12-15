@@ -1,0 +1,1906 @@
+{
+  "corpus/scenarios.json": {
+    "B1": {
+      "transfers": [
+        0,
+        2
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "B2": {
+      "transfers": [
+        3,
+        3
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "B3": {
+      "transfers": [
+        8,
+        20
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "B4": {
+      "transfers": [
+        0,
+        7
+      ],
+      "router_takes": [
+        0,
+        4
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "CT": {
+      "transfers": [
+        0,
+        1
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "H1": {
+      "transfers": [
+        0,
+        5
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "H2": {
+      "transfers": [
+        0,
+        0
+      ],
+      "router_takes": [
+        8,
+        8
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "R1": {
+      "transfers": [
+        2,
+        4
+      ],
+      "router_takes": [
+        4,
+        4
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "S1": {
+      "transfers": [
+        0,
+        5
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "S3": {
+      "transfers": [
+        0,
+        11
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "S5": {
+      "transfers": [
+        0,
+        0
+      ],
+      "router_takes": [
+        0,
+        4
+      ],
+      "s5": 2,
+      "s8": 0
+    },
+    "S5a": {
+      "transfers": [
+        0,
+        0
+      ],
+      "router_takes": [
+        2,
+        4
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "S5b": {
+      "transfers": [
+        0,
+        0
+      ],
+      "router_takes": [
+        2,
+        4
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "S6": {
+      "transfers": [
+        0,
+        1
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "S8": {
+      "transfers": [
+        0,
+        15
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 4
+    },
+    "S8a": {
+      "transfers": [
+        0,
+        6
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 4
+    },
+    "S8b": {
+      "transfers": [
+        2,
+        6
+      ],
+      "router_takes": [
+        4,
+        4
+      ],
+      "s5": 0,
+      "s8": 3
+    },
+    "ST": {
+      "transfers": [
+        0,
+        8
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "TR": {
+      "transfers": [
+        1,
+        4
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "random": {
+      "transfers": [
+        30,
+        220
+      ],
+      "router_takes": [
+        6,
+        21
+      ],
+      "s5": 0,
+      "s8": 1
+    }
+  },
+  "fixed_seed_1/250": {
+    "B1": {
+      "transfers": [
+        0,
+        1
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "B2": {
+      "transfers": [
+        2,
+        2
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "B3": {
+      "transfers": [
+        0,
+        3
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "H1": {
+      "transfers": [
+        0,
+        2
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "H2": {
+      "transfers": [
+        0,
+        0
+      ],
+      "router_takes": [
+        8,
+        8
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "S1": {
+      "transfers": [
+        0,
+        3
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "S3": {
+      "transfers": [
+        4,
+        11
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "S5a": {
+      "transfers": [
+        0,
+        0
+      ],
+      "router_takes": [
+        2,
+        5
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "S6": {
+      "transfers": [
+        0,
+        1
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "S8": {
+      "transfers": [
+        0,
+        12
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 3
+    },
+    "S8a": {
+      "transfers": [
+        0,
+        3
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 2
+    },
+    "ST": {
+      "transfers": [
+        0,
+        4
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "TR": {
+      "transfers": [
+        0,
+        3
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "random": {
+      "transfers": [
+        21,
+        248
+      ],
+      "router_takes": [
+        11,
+        41
+      ],
+      "s5": 0,
+      "s8": 0
+    }
+  },
+  "fixed_seed_1/60": {
+    "H2": {
+      "transfers": [
+        0,
+        0
+      ],
+      "router_takes": [
+        2,
+        2
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "S5a": {
+      "transfers": [
+        0,
+        0
+      ],
+      "router_takes": [
+        2,
+        4
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "S6": {
+      "transfers": [
+        0,
+        1
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "S8": {
+      "transfers": [
+        0,
+        4
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 1
+    },
+    "random": {
+      "transfers": [
+        10,
+        68
+      ],
+      "router_takes": [
+        4,
+        13
+      ],
+      "s5": 0,
+      "s8": 0
+    }
+  },
+  "fixed_seed_2/250": {
+    "B1": {
+      "transfers": [
+        0,
+        1
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "B2": {
+      "transfers": [
+        1,
+        1
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "B3": {
+      "transfers": [
+        6,
+        18
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "B4": {
+      "transfers": [
+        0,
+        2
+      ],
+      "router_takes": [
+        0,
+        2
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "H1": {
+      "transfers": [
+        0,
+        3
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "H2": {
+      "transfers": [
+        0,
+        0
+      ],
+      "router_takes": [
+        2,
+        2
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "R1": {
+      "transfers": [
+        1,
+        2
+      ],
+      "router_takes": [
+        2,
+        2
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "S1": {
+      "transfers": [
+        0,
+        2
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "S3": {
+      "transfers": [
+        2,
+        5
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "S5": {
+      "transfers": [
+        0,
+        0
+      ],
+      "router_takes": [
+        0,
+        2
+      ],
+      "s5": 1,
+      "s8": 0
+    },
+    "S5a": {
+      "transfers": [
+        0,
+        0
+      ],
+      "router_takes": [
+        0,
+        1
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "S5b": {
+      "transfers": [
+        0,
+        0
+      ],
+      "router_takes": [
+        0,
+        1
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "S6": {
+      "transfers": [
+        0,
+        1
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "S8": {
+      "transfers": [
+        0,
+        12
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 3
+    },
+    "S8a": {
+      "transfers": [
+        0,
+        6
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 4
+    },
+    "S8b": {
+      "transfers": [
+        0,
+        1
+      ],
+      "router_takes": [
+        1,
+        1
+      ],
+      "s5": 0,
+      "s8": 1
+    },
+    "ST": {
+      "transfers": [
+        0,
+        1
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "TR": {
+      "transfers": [
+        1,
+        5
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "random": {
+      "transfers": [
+        15,
+        220
+      ],
+      "router_takes": [
+        8,
+        41
+      ],
+      "s5": 0,
+      "s8": 1
+    }
+  },
+  "fixed_seed_3/250": {
+    "B1": {
+      "transfers": [
+        0,
+        1
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "B2": {
+      "transfers": [
+        4,
+        4
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "B3": {
+      "transfers": [
+        4,
+        15
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "B4": {
+      "transfers": [
+        0,
+        10
+      ],
+      "router_takes": [
+        0,
+        6
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "CT": {
+      "transfers": [
+        0,
+        3
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "H1": {
+      "transfers": [
+        0,
+        3
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "H2": {
+      "transfers": [
+        0,
+        0
+      ],
+      "router_takes": [
+        6,
+        6
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "R1": {
+      "transfers": [
+        1,
+        2
+      ],
+      "router_takes": [
+        1,
+        1
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "S1": {
+      "transfers": [
+        0,
+        4
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "S5": {
+      "transfers": [
+        0,
+        0
+      ],
+      "router_takes": [
+        0,
+        3
+      ],
+      "s5": 1,
+      "s8": 0
+    },
+    "S6": {
+      "transfers": [
+        0,
+        1
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "S8": {
+      "transfers": [
+        0,
+        7
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 2
+    },
+    "S8b": {
+      "transfers": [
+        0,
+        3
+      ],
+      "router_takes": [
+        2,
+        2
+      ],
+      "s5": 0,
+      "s8": 2
+    },
+    "TR": {
+      "transfers": [
+        0,
+        2
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "random": {
+      "transfers": [
+        14,
+        229
+      ],
+      "router_takes": [
+        10,
+        32
+      ],
+      "s5": 0,
+      "s8": 0
+    }
+  },
+  "fixed_seed_4/250": {
+    "B2": {
+      "transfers": [
+        1,
+        1
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "B3": {
+      "transfers": [
+        6,
+        15
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "CT": {
+      "transfers": [
+        0,
+        1
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "H1": {
+      "transfers": [
+        0,
+        2
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "H2": {
+      "transfers": [
+        0,
+        0
+      ],
+      "router_takes": [
+        4,
+        4
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "R1": {
+      "transfers": [
+        3,
+        4
+      ],
+      "router_takes": [
+        3,
+        3
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "S1": {
+      "transfers": [
+        0,
+        7
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "S3": {
+      "transfers": [
+        4,
+        16
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "S5": {
+      "transfers": [
+        0,
+        0
+      ],
+      "router_takes": [
+        0,
+        2
+      ],
+      "s5": 1,
+      "s8": 0
+    },
+    "S5b": {
+      "transfers": [
+        0,
+        0
+      ],
+      "router_takes": [
+        0,
+        1
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "S6": {
+      "transfers": [
+        0,
+        1
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "S8a": {
+      "transfers": [
+        0,
+        3
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 2
+    },
+    "S8b": {
+      "transfers": [
+        1,
+        9
+      ],
+      "router_takes": [
+        7,
+        7
+      ],
+      "s5": 0,
+      "s8": 6
+    },
+    "TR": {
+      "transfers": [
+        1,
+        2
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "random": {
+      "transfers": [
+        27,
+        197
+      ],
+      "router_takes": [
+        9,
+        47
+      ],
+      "s5": 0,
+      "s8": 0
+    }
+  },
+  "fixed_seed_5/250": {
+    "B1": {
+      "transfers": [
+        0,
+        1
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "B3": {
+      "transfers": [
+        2,
+        5
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "B4": {
+      "transfers": [
+        0,
+        1
+      ],
+      "router_takes": [
+        0,
+        2
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "H1": {
+      "transfers": [
+        0,
+        1
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "H2": {
+      "transfers": [
+        0,
+        0
+      ],
+      "router_takes": [
+        6,
+        6
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "R1": {
+      "transfers": [
+        0,
+        1
+      ],
+      "router_takes": [
+        1,
+        1
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "S1": {
+      "transfers": [
+        0,
+        1
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "S3": {
+      "transfers": [
+        2,
+        6
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "S5": {
+      "transfers": [
+        0,
+        0
+      ],
+      "router_takes": [
+        0,
+        4
+      ],
+      "s5": 2,
+      "s8": 0
+    },
+    "S5a": {
+      "transfers": [
+        0,
+        0
+      ],
+      "router_takes": [
+        1,
+        2
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "S6": {
+      "transfers": [
+        0,
+        1
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "S8": {
+      "transfers": [
+        0,
+        4
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 1
+    },
+    "S8a": {
+      "transfers": [
+        0,
+        7
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 6
+    },
+    "S8b": {
+      "transfers": [
+        1,
+        2
+      ],
+      "router_takes": [
+        1,
+        1
+      ],
+      "s5": 0,
+      "s8": 1
+    },
+    "ST": {
+      "transfers": [
+        0,
+        5
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "TR": {
+      "transfers": [
+        4,
+        5
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "random": {
+      "transfers": [
+        12,
+        250
+      ],
+      "router_takes": [
+        7,
+        40
+      ],
+      "s5": 0,
+      "s8": 0
+    }
+  },
+  "fixed_seed_6/250": {
+    "B2": {
+      "transfers": [
+        2,
+        2
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "B3": {
+      "transfers": [
+        4,
+        11
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "B4": {
+      "transfers": [
+        0,
+        2
+      ],
+      "router_takes": [
+        0,
+        3
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "CT": {
+      "transfers": [
+        0,
+        2
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "H1": {
+      "transfers": [
+        0,
+        2
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "H2": {
+      "transfers": [
+        0,
+        0
+      ],
+      "router_takes": [
+        2,
+        2
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "R1": {
+      "transfers": [
+        1,
+        1
+      ],
+      "router_takes": [
+        1,
+        1
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "S1": {
+      "transfers": [
+        0,
+        4
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "S3": {
+      "transfers": [
+        2,
+        4
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "S5": {
+      "transfers": [
+        0,
+        0
+      ],
+      "router_takes": [
+        0,
+        3
+      ],
+      "s5": 1,
+      "s8": 0
+    },
+    "S5b": {
+      "transfers": [
+        0,
+        0
+      ],
+      "router_takes": [
+        1,
+        2
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "S6": {
+      "transfers": [
+        0,
+        1
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "S8": {
+      "transfers": [
+        0,
+        12
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 3
+    },
+    "S8a": {
+      "transfers": [
+        0,
+        2
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 2
+    },
+    "S8b": {
+      "transfers": [
+        1,
+        4
+      ],
+      "router_takes": [
+        3,
+        3
+      ],
+      "s5": 0,
+      "s8": 2
+    },
+    "ST": {
+      "transfers": [
+        0,
+        2
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "random": {
+      "transfers": [
+        9,
+        171
+      ],
+      "router_takes": [
+        12,
+        30
+      ],
+      "s5": 0,
+      "s8": 1
+    }
+  },
+  "fixed_seed_7/250": {
+    "B1": {
+      "transfers": [
+        0,
+        2
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "B3": {
+      "transfers": [
+        6,
+        15
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "B4": {
+      "transfers": [
+        0,
+        5
+      ],
+      "router_takes": [
+        0,
+        5
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "H2": {
+      "transfers": [
+        0,
+        0
+      ],
+      "router_takes": [
+        8,
+        8
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "R1": {
+      "transfers": [
+        1,
+        1
+      ],
+      "router_takes": [
+        1,
+        1
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "S1": {
+      "transfers": [
+        0,
+        2
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "S3": {
+      "transfers": [
+        2,
+        5
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "S5": {
+      "transfers": [
+        0,
+        0
+      ],
+      "router_takes": [
+        0,
+        4
+      ],
+      "s5": 2,
+      "s8": 0
+    },
+    "S5a": {
+      "transfers": [
+        0,
+        0
+      ],
+      "router_takes": [
+        2,
+        4
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "S5b": {
+      "transfers": [
+        0,
+        0
+      ],
+      "router_takes": [
+        2,
+        5
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "S6": {
+      "transfers": [
+        0,
+        1
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "S8": {
+      "transfers": [
+        0,
+        8
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 2
+    },
+    "S8a": {
+      "transfers": [
+        0,
+        14
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 10
+    },
+    "S8b": {
+      "transfers": [
+        0,
+        4
+      ],
+      "router_takes": [
+        3,
+        3
+      ],
+      "s5": 0,
+      "s8": 2
+    },
+    "ST": {
+      "transfers": [
+        0,
+        3
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "random": {
+      "transfers": [
+        21,
+        213
+      ],
+      "router_takes": [
+        5,
+        29
+      ],
+      "s5": 0,
+      "s8": 0
+    }
+  },
+  "fixed_seed_8/250": {
+    "B1": {
+      "transfers": [
+        0,
+        3
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "B2": {
+      "transfers": [
+        1,
+        1
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "B3": {
+      "transfers": [
+        6,
+        15
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "B4": {
+      "transfers": [
+        0,
+        3
+      ],
+      "router_takes": [
+        0,
+        2
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "CT": {
+      "transfers": [
+        0,
+        1
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "H1": {
+      "transfers": [
+        0,
+        5
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "H2": {
+      "transfers": [
+        0,
+        0
+      ],
+      "router_takes": [
+        2,
+        2
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "R1": {
+      "transfers": [
+        2,
+        3
+      ],
+      "router_takes": [
+        3,
+        3
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "S1": {
+      "transfers": [
+        0,
+        1
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "S3": {
+      "transfers": [
+        2,
+        4
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "S5a": {
+      "transfers": [
+        0,
+        0
+      ],
+      "router_takes": [
+        1,
+        2
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "S5b": {
+      "transfers": [
+        0,
+        0
+      ],
+      "router_takes": [
+        1,
+        2
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "S6": {
+      "transfers": [
+        0,
+        1
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "S8": {
+      "transfers": [
+        0,
+        11
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 3
+    },
+    "S8a": {
+      "transfers": [
+        0,
+        7
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 6
+    },
+    "S8b": {
+      "transfers": [
+        0,
+        0
+      ],
+      "router_takes": [
+        1,
+        1
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "ST": {
+      "transfers": [
+        0,
+        4
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "TR": {
+      "transfers": [
+        1,
+        2
+      ],
+      "router_takes": [
+        0,
+        0
+      ],
+      "s5": 0,
+      "s8": 0
+    },
+    "random": {
+      "transfers": [
+        16,
+        213
+      ],
+      "router_takes": [
+        13,
+        41
+      ],
+      "s5": 0,
+      "s8": 0
+    }
+  }
+}
