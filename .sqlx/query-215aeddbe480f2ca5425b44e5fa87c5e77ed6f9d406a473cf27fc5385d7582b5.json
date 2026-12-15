@@ -1,0 +1,53 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO batch_orders (dep, market_id, version, maker, slot, idx, incarnation, owner, is_bid, tick, q,\n             placed_tick, placed_amount, open, unclaimed, filled_total, claimed_total, proceeds_base_total,\n             proceeds_quote_total, refunded_base_total, refunded_quote_total, maker_part_total, status, modifications,\n             queue_block, queue_log_index, queue_sub_index, crossing, created_block, created_log_index, created_tx,\n             created_time, closed_block, closed_log_index, closed_time, last_fill_block, last_fill_log_index,\n             last_fill_sub_index, last_fill_time, last_fill_tx)\n         SELECT $1, u.m, u.v, u.k, u.s, u.x, u.i, u.ow, u.b, u.t, u.q, u.pt, u.a1::numeric, u.a2::numeric,\n                u.a3::numeric, u.a4::numeric, u.a5::numeric, u.a6::numeric, u.a7::numeric, u.a8::numeric,\n                u.a9::numeric, u.a10::numeric, u.st, u.mo, u.qb, u.ql, u.qs, u.cr, u.cb, u.cl, u.ctx,\n                to_timestamp(u.ct), u.xb, u.xl, to_timestamp(u.xt), u.fb, u.fl, u.fs, to_timestamp(u.ft), u.ftx\n           FROM UNNEST($2::bigint[], $3::integer[], $4::bytea[], $5::integer[], $6::smallint[], $7::integer[],\n                       $8::bytea[], $9::boolean[], $10::integer[], $11::smallint[], $12::integer[], $13::text[],\n                       $14::text[], $15::text[], $16::text[], $17::text[], $18::text[], $19::text[], $20::text[],\n                       $21::text[], $22::text[], $23::smallint[], $24::integer[], $25::bigint[], $26::integer[],\n                       $27::integer[], $28::boolean[], $29::bigint[], $30::integer[], $31::bytea[], $32::bigint[],\n                       $33::bigint[], $34::integer[], $35::bigint[], $36::bigint[], $37::integer[], $38::integer[],\n                       $39::bigint[], $40::bytea[])\n             AS u(m, v, k, s, x, i, ow, b, t, q, pt, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, st, mo, qb, ql, qs, cr,\n                  cb, cl, ctx, ct, xb, xl, xt, fb, fl, fs, ft, ftx)\n         ON CONFLICT (dep, market_id, version, maker, slot, idx, incarnation) DO UPDATE SET\n           (owner, is_bid, tick, q, placed_tick, placed_amount, open, unclaimed, filled_total, claimed_total,\n            proceeds_base_total, proceeds_quote_total, refunded_base_total, refunded_quote_total, maker_part_total,\n            status, modifications, queue_block, queue_log_index, queue_sub_index, crossing, created_block,\n            created_log_index, created_tx, created_time, closed_block, closed_log_index, closed_time,\n            last_fill_block, last_fill_log_index, last_fill_sub_index, last_fill_time, last_fill_tx) =\n           (EXCLUDED.owner, EXCLUDED.is_bid, EXCLUDED.tick, EXCLUDED.q, EXCLUDED.placed_tick, EXCLUDED.placed_amount,\n            EXCLUDED.open, EXCLUDED.unclaimed, EXCLUDED.filled_total, EXCLUDED.claimed_total,\n            EXCLUDED.proceeds_base_total, EXCLUDED.proceeds_quote_total, EXCLUDED.refunded_base_total,\n            EXCLUDED.refunded_quote_total, EXCLUDED.maker_part_total, EXCLUDED.status, EXCLUDED.modifications,\n            EXCLUDED.queue_block, EXCLUDED.queue_log_index, EXCLUDED.queue_sub_index, EXCLUDED.crossing,\n            EXCLUDED.created_block, EXCLUDED.created_log_index, EXCLUDED.created_tx, EXCLUDED.created_time,\n            EXCLUDED.closed_block, EXCLUDED.closed_log_index, EXCLUDED.closed_time, EXCLUDED.last_fill_block,\n            EXCLUDED.last_fill_log_index, EXCLUDED.last_fill_sub_index, EXCLUDED.last_fill_time,\n            EXCLUDED.last_fill_tx)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int8Array",
+        "Int4Array",
+        "ByteaArray",
+        "Int4Array",
+        "Int2Array",
+        "Int4Array",
+        "ByteaArray",
+        "BoolArray",
+        "Int4Array",
+        "Int2Array",
+        "Int4Array",
+        "TextArray",
+        "TextArray",
+        "TextArray",
+        "TextArray",
+        "TextArray",
+        "TextArray",
+        "TextArray",
+        "TextArray",
+        "TextArray",
+        "TextArray",
+        "Int2Array",
+        "Int4Array",
+        "Int8Array",
+        "Int4Array",
+        "Int4Array",
+        "BoolArray",
+        "Int8Array",
+        "Int4Array",
+        "ByteaArray",
+        "Int8Array",
+        "Int8Array",
+        "Int4Array",
+        "Int8Array",
+        "Int8Array",
+        "Int4Array",
+        "Int4Array",
+        "Int8Array",
+        "ByteaArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "215aeddbe480f2ca5425b44e5fa87c5e77ed6f9d406a473cf27fc5385d7582b5"
+}

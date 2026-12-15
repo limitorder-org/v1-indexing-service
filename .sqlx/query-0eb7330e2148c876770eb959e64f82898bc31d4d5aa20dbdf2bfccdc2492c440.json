@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM flip_pairs p USING UNNEST($2::bytea[], $3::bigint[]) AS u(s, i)\n          WHERE p.dep = $1 AND p.strategy = u.s AND p.pair_id = u.i",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "ByteaArray",
+        "Int8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0eb7330e2148c876770eb959e64f82898bc31d4d5aa20dbdf2bfccdc2492c440"
+}

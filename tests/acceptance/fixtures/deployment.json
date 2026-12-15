@@ -1,0 +1,27 @@
+{
+ "chainId": 31337,
+ "book": "0xe7f1725e7734ce288f8367e1bb143e90bb3f0512",
+ "ext": "0x5fbdb2315678afecb367f032d93f642f64180aa3",
+ "weth": "0x9fe46736679d2d9a65f0992f2272de9f3c7fa6e0",
+ "base": "0xcf7ed3acca5a467e9e704c703e8d87f634fb0fc9",
+ "quote": "0xdc64a140aa3e981100a9beca4e685f962f0cf6c9",
+ "router": "0x2279b7a0a67db372996a5fab50d91eaa73d2ebe6",
+ "brokerFactory": "0x8a791620dd6260079bf849dc5567adc3f2fdc318",
+ "flipFactory": "0x610178da211fef7d417bc0e6fed39f05609ad788",
+ "clone": "0xe082b26cef079a095147f35c9647ec97c2401b83",
+ "startBlocks": {
+  "book": 2,
+  "router": 9,
+  "brokerFactory": 10,
+  "flipFactory": 11
+ },
+ "strategy": "0xdad42d43ece0f6e8da8c2bcbc6a25ff6b3922c58",
+ "marketId": 3,
+ "actors": {
+  "D": "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266",
+  "O": "0x70997970c51812dc3a010c7d01b50e0d17dc79c8",
+  "W1": "0x3c44cdddb6a900fa2b585dd299e03d12fa4293bc",
+  "W2": "0x90f79bf6eb2c4f870365e785982e1f101e93b906"
+ },
+ "prologueLastBlock": 25
+}

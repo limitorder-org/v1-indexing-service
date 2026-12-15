@@ -1,0 +1,149 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT dep, generation, chain_id, book, book_start_block, router, router_start_block, broker_factory,\n                broker_factory_start_block, flip_factory, flip_factory_start_block\n           FROM deployments WHERE chain_id = $1 AND book = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "dep",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "deployments",
+            "name": "dep"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "generation",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "deployments",
+            "name": "generation"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "chain_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "deployments",
+            "name": "chain_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "book",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "deployments",
+            "name": "book"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "book_start_block",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "deployments",
+            "name": "book_start_block"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "router",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "deployments",
+            "name": "router"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "router_start_block",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "deployments",
+            "name": "router_start_block"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "broker_factory",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "deployments",
+            "name": "broker_factory"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "broker_factory_start_block",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "deployments",
+            "name": "broker_factory_start_block"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "flip_factory",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "deployments",
+            "name": "flip_factory"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "flip_factory_start_block",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "deployments",
+            "name": "flip_factory_start_block"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Bytea"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "50c144140ffaa8e743f863460893ec180abecaf47e2f02f381540ceab207b2b9"
+}

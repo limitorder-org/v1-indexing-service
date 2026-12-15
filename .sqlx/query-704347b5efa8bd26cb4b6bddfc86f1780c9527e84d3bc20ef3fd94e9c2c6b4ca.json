@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO flip_leg_bindings (dep, strategy, market_id, version, pos, pair_id)\n         SELECT $1, u.* FROM UNNEST($2::bytea[], $3::bigint[], $4::integer[], $5::bigint[], $6::bigint[])\n           AS u(strategy, market_id, version, pos, pair_id)\n         ON CONFLICT (dep, strategy, market_id, version, pos) DO UPDATE SET pair_id = EXCLUDED.pair_id",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "ByteaArray",
+        "Int8Array",
+        "Int4Array",
+        "Int8Array",
+        "Int8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "704347b5efa8bd26cb4b6bddfc86f1780c9527e84d3bc20ef3fd94e9c2c6b4ca"
+}

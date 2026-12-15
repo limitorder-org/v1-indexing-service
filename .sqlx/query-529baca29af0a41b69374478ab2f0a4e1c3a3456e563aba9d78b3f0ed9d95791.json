@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO pair_defaults (dep, token0, token1, floor_ppm, floor_set, maker_bps, share_set)\n         SELECT $1, u.* FROM UNNEST($2::bytea[], $3::bytea[], $4::integer[], $5::boolean[], $6::integer[],\n                                    $7::boolean[])\n                          AS u(token0, token1, floor_ppm, floor_set, maker_bps, share_set)\n         ON CONFLICT (dep, token0, token1) DO UPDATE SET (floor_ppm, floor_set, maker_bps, share_set) =\n           (EXCLUDED.floor_ppm, EXCLUDED.floor_set, EXCLUDED.maker_bps, EXCLUDED.share_set)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "ByteaArray",
+        "ByteaArray",
+        "Int4Array",
+        "BoolArray",
+        "Int4Array",
+        "BoolArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "529baca29af0a41b69374478ab2f0a4e1c3a3456e563aba9d78b3f0ed9d95791"
+}

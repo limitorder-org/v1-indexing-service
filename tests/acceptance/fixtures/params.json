@@ -1,0 +1,240 @@
+{
+  "about": "The acceptance chain's parameters (docs/ACCEPTANCE.md), its only source: tools/chain/Acceptance.s.sol builds the deployment and every transaction from it, and tests/acceptance/expected/compute.py computes the expected results from it. Amounts are decimal strings of base or quote wei; ticks are grid ticks (OI 1.2). The ticks and amounts are chosen so that every rounding of the formulas acts on a value with a fraction (README.md).",
+  "anvil": {
+    "mnemonic": "test test test test test test test test test test test junk",
+    "chainId": 31337,
+    "genesisTimestamp": 1800000000,
+    "blockTime": 12,
+    "slotsInAnEpoch": 2,
+    "finalLag": 4,
+    "aboutFinalLag": "anvil's finalized block is 2 x slotsInAnEpoch below its head; tools/chain/generate.sh checks it"
+  },
+  "actors": { "D": 0, "O": 1, "W1": 2, "W2": 3 },
+  "tokens": {
+    "WETH": { "name": "Wrapped Ether", "symbol": "WETH", "decimals": 18 },
+    "QUOTE": { "name": "Quote Token", "symbol": "QUOTE", "decimals": 6 },
+    "BASE": { "name": "Base Token", "symbol": "BASE", "decimals": 18 }
+  },
+  "book": { "feeRecipient": "D", "globalFeeFloorPpm": 50, "globalMakerBps": 7500 },
+  "prologueMarkets": [
+    { "base": "WETH", "quote": "QUOTE", "feePpm": 500, "sigFigs": 4, "minQuote": "1000000" },
+    { "base": "BASE", "quote": "WETH", "feePpm": 500, "sigFigs": 4, "minQuote": "1000" }
+  ],
+  "prologue": [
+    { "call": "deployExt", "from": "D" },
+    { "call": "deployBook", "from": "D" },
+    { "call": "deployWeth", "from": "D" },
+    { "call": "deployToken", "from": "D", "token": "BASE" },
+    { "call": "deployToken", "from": "D", "token": "QUOTE" },
+    { "call": "setGlobalMakerShare", "from": "D" },
+    { "call": "listMarket", "from": "D", "market": 0 },
+    { "call": "listMarket", "from": "D", "market": 1 },
+    { "call": "deployRouter", "from": "D" },
+    { "call": "deployBrokerFactory", "from": "D" },
+    { "call": "deployFlipFactory", "from": "D" },
+    { "call": "mint", "from": "D", "token": "BASE", "to": "O", "amount": "100000000000000000000000" },
+    { "call": "mint", "from": "D", "token": "QUOTE", "to": "O", "amount": "100000000000000000000000" },
+    { "call": "mint", "from": "D", "token": "BASE", "to": "W1", "amount": "100000000000000000000000" },
+    { "call": "mint", "from": "D", "token": "QUOTE", "to": "W1", "amount": "100000000000000000000000" },
+    { "call": "mint", "from": "D", "token": "BASE", "to": "W2", "amount": "100000000000000000000000" },
+    { "call": "mint", "from": "D", "token": "QUOTE", "to": "W2", "amount": "100000000000000000000000" },
+    { "call": "approve", "from": "W1", "token": "BASE", "spender": "book" },
+    { "call": "deposit", "from": "W1", "token": "BASE", "amount": "10000000000000000000" },
+    { "call": "approve", "from": "W2", "token": "BASE", "spender": "book" },
+    { "call": "approve", "from": "W2", "token": "QUOTE", "spender": "book" },
+    { "call": "deposit", "from": "W2", "token": "BASE", "amount": "10000000000000000000" },
+    { "call": "deposit", "from": "W2", "token": "QUOTE", "amount": "10000000000" },
+    { "call": "approve", "from": "W2", "token": "QUOTE", "spender": "router" },
+    { "call": "approve", "from": "O", "token": "QUOTE", "spender": "clone" }
+  ],
+  "aboutPrologue": "One transaction a block from block 1, in this order (tools/chain/Acceptance.s.sol deploy()); a spender `clone` is the BrokerFactory's next CREATE, the clone A2 makes",
+  "market": { "feePpm": 500, "sigFigs": 4, "minQuote": "1000", "positionsToWarm": 0 },
+  "farTime": 4000000000,
+  "scenarioA": ["A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9", "A10", "A11", "A12", "A13", "A14", "A15a",
+                "A15b", "A16", "A17", "A18", "A19", "A20", "A21", "A22a", "A22b", "A22c", "A23", "A24", "A25", "A26",
+                "A27a", "A27b", "A27c", "A27d", "A27e", "A27f", "A27g", "A27h", "A27i"],
+  "aboutScenarioA": "ACCEPTANCE.md 2's transactions, one a block right after the prologue, in this order; D's D1 follows them",
+  "scenarioB": { "after": "A7" },
+  "aboutScenarioB": "ACCEPTANCE.md 3: scenario A up to `after`, then empty blocks until it is final (finalLag), then block X (BX.place and BX.take), which anvil_reorg replaces with X' (BX2.place)",
+  "scenarioC": ["C1", "C2"],
+  "aboutScenarioC": "ACCEPTANCE.md 4's transactions after S, one a block after D1: W1 rests an ask (C1) and W2 takes all of it through the router, paid from its wallet (C2), so the history after S has rows and the router's pairs are touched a second time",
+  "steps": {
+    "A2": {
+      "actions": 15,
+      "allMarkets": true
+    },
+    "A3": {
+      "pos": 5,
+      "tick": 26212300,
+      "amount": "1500000012345678901",
+      "isBid": false
+    },
+    "A4": {
+      "amount": "412345670000000000"
+    },
+    "A6": {
+      "amount": "1087654340000000000"
+    },
+    "A8": {
+      "tick": 26221700,
+      "amount": "987654321000000000",
+      "isBid": false
+    },
+    "A9": {
+      "tick": 26223900,
+      "amount": "987654321000000000"
+    },
+    "A10": {
+      "amount": "5000000000"
+    },
+    "A11": {
+      "slot": 0,
+      "orders": [
+        {
+          "tick": 26190700,
+          "amount": "512345678000000000",
+          "isBid": true
+        },
+        {
+          "tick": 26180300,
+          "amount": "100000000000000000",
+          "isBid": true
+        },
+        {
+          "tick": 26050000,
+          "amount": "400000000000000000",
+          "isBid": true
+        },
+        {
+          "tick": 25150000,
+          "amount": "500000000000000000",
+          "isBid": true
+        }
+      ]
+    },
+    "A12": {
+      "amount": "212345677000000000",
+      "index": 0
+    },
+    "A13": {
+      "tick": 26250100,
+      "amount": "98765432100000000",
+      "index": 0,
+      "isBid": false
+    },
+    "A14": {
+      "policy": {
+        "enabled": true,
+        "minEligibleFilled": 0
+      }
+    },
+    "A15": {
+      "pos": 9,
+      "tick": 26150300,
+      "amount": "312345678912345678",
+      "isBid": true,
+      "askPos": 10,
+      "askTick": 26151300,
+      "askAmount": "10000000000000000"
+    },
+    "A16": {
+      "amountIn": "500000000",
+      "caller": "router",
+      "probes": 0
+    },
+    "A17": {
+      "token": "BASE",
+      "amount": "54321987654321001"
+    },
+    "A18": {
+      "slot": 1,
+      "orders": [
+        {
+          "tick": 26180300,
+          "amount": "1000000000000000",
+          "isBid": false
+        },
+        {
+          "tick": 26160700,
+          "amount": "1500300000000",
+          "isBid": true
+        },
+        {
+          "tick": 26140300,
+          "amount": "2000700000000",
+          "isBid": true
+        },
+        {
+          "tick": 26190100,
+          "amount": "5000000000000",
+          "isBid": true
+        }
+      ]
+    },
+    "A19": {
+      "amount": "6501100000000",
+      "indices": [
+        1,
+        2,
+        3
+      ]
+    },
+    "BX": {
+      "takeAmount": "123456789000000000"
+    },
+    "BX2": {
+      "tick": 26231100,
+      "amount": "987654321000000000"
+    },
+    "D1": {
+      "actions": 1,
+      "allMarkets": true
+    },
+    "A20": {
+      "indices": [
+        1,
+        2,
+        3
+      ]
+    },
+    "A22": {
+      "feePpm": 600,
+      "sell": "100000000000000000",
+      "probes": 0
+    },
+    "A24": {
+      "amount": "1000000000000"
+    },
+    "A25": {
+      "amount": "1200000000000000000",
+      "limitTick": 26224000,
+      "restPos": 15,
+      "place": {
+        "tick": 26250000,
+        "amount": "3000000000000000000",
+        "pos": 16
+      }
+    },
+    "A26": {
+      "amount": "3000000000000000000"
+    },
+    "A27": {
+      "tick": 26260000,
+      "pos1": 21,
+      "pos2": 22,
+      "slot": 2,
+      "amount": "100000000000000000",
+      "take": "99999900000000000"
+    },
+    "C1": {
+      "pos": 13,
+      "tick": 26231300,
+      "amount": "123456789012345678",
+      "isBid": false
+    },
+    "C2": {
+      "amountIn": "400000000",
+      "caller": "router"
+    }
+  }
+}

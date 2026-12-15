@@ -1,0 +1,4 @@
+# The contract migrations a release has shipped, one file name a line (SCHEMA.md, opening section;
+# scripts/check/migrations.sh): a migration listed here was checked against its previous release when it was new. The
+# first commit after a release that ships a contract migration adds it here.
+0004_drop_tail_blocks_input_digest.sql

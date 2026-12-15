@@ -1,0 +1,136 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT strategy, pair_id, market_id, version, bid_pos, ask_pos, bid_tick, ask_tick, bid_flips, ask_flips\n           FROM flip_pairs WHERE dep = $1 ORDER BY strategy, pair_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "strategy",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "flip_pairs",
+            "name": "strategy"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "pair_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "flip_pairs",
+            "name": "pair_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "market_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "flip_pairs",
+            "name": "market_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "version",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "flip_pairs",
+            "name": "version"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "bid_pos",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "flip_pairs",
+            "name": "bid_pos"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "ask_pos",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "flip_pairs",
+            "name": "ask_pos"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "bid_tick",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "flip_pairs",
+            "name": "bid_tick"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "ask_tick",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "flip_pairs",
+            "name": "ask_tick"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "bid_flips",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "flip_pairs",
+            "name": "bid_flips"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "ask_flips",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "flip_pairs",
+            "name": "ask_flips"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "b0a870f00e04cd6bd85c55c8e9e3cb5fcb5c2b77cdf69b6a451b88d972252af9"
+}

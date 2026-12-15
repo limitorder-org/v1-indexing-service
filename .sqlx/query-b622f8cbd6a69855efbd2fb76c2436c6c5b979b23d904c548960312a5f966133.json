@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM order_events WHERE dep = $1 AND block_number > $2 AND block_time >= to_timestamp($3::bigint)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b622f8cbd6a69855efbd2fb76c2436c6c5b979b23d904c548960312a5f966133"
+}

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM account_mismatches WHERE dep = $1 AND block_number > $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "05ea0a1e261026543614f0e2001dbaaa2c2d153b83aecc8fc8a646241f401c10"
+}

@@ -1,0 +1,260 @@
+//! A read's outvoted answers (SYNC.md 3.3 step 5, 3.2): what a read touches decides what an answer that differs from
+//! the accepted value costs its provider. A read that touches a finalized block, its lowest block number at or below the
+//! latest `Fz` agreed, or a read whose blocks are not known, or one before any `Fz`: the provider's quarantine, at once,
+//! for an answer that is wrong. A read of unfinalized blocks only: a failed answer, which quarantines it only under 3.2's
+//! rule (failed for 10 s, at least 3 of them, with none between that was not), for such a provider is usually on another
+//! fork near the head, or a moment behind one the others have taken, such as a block just replaced. Either way, one WARN
+//! line names the provider, the read and, for a read of headers, the block in dispute with the hash each side gives, or
+//! that one side has no such block. An answer counts as not failed once the read knows it agreed, or that no value did.
+
+use alloy_primitives::{B256, Bytes};
+use std::sync::PoisonError;
+
+use super::{Agreed, Answer, Pool, Quarantine};
+use crate::rpc::calls::{Header, RpcLog, TxSender};
+use crate::rpc::normalize;
+use crate::rpc::transport::RpcTransport;
+
+/// A read: its name, for its alerts and errors, and the lowest block number it touches. None for a read that names no
+/// block by number, as one pinned by a block's hash (a provider that lacks the block fails it rather than answers
+/// otherwise), and for the read of the block that is being agreed as finalized: both count as touching a finalized
+/// block.
+#[derive(Clone, Copy, Debug)]
+pub struct Read<'a> {
+    /// The read's name, such as "the header of block 12".
+    pub name: &'a str,
+    /// The lowest block number it touches.
+    pub lowest: Option<u64>,
+}
+
+impl<'a> Read<'a> {
+    /// A read whose lowest block number is `lowest`.
+    pub fn at(name: &'a str, lowest: u64) -> Read<'a> {
+        Read {
+            name,
+            lowest: Some(lowest),
+        }
+    }
+
+    /// A read that touches a finalized block whatever the latest `Fz`, or whose blocks are not known.
+    pub fn finalized(name: &'a str) -> Read<'a> {
+        Read { name, lowest: None }
+    }
+}
+
+/// Where an outvoted answer and the accepted value part: the block in dispute, and the hash each gives for it, none for a
+/// block that side does not have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Dispute {
+    /// The block's number.
+    pub number: u64,
+    /// The outvoted answer's hash for it.
+    pub answered: Option<B256>,
+    /// The accepted value's hash for it.
+    pub accepted: Option<B256>,
+}
+
+/// What a read's values say of the block in dispute, for the log of an outvoted answer; a read that is not of headers
+/// says none, and its log names the two answers' digests instead.
+pub trait Disputed {
+    /// The block where this answer and the `accepted` one part, none when it cannot tell.
+    fn dispute(&self, _accepted: &Self) -> Option<Dispute> {
+        None
+    }
+}
+
+impl Disputed for Option<Header> {
+    fn dispute(&self, accepted: &Self) -> Option<Dispute> {
+        let number = self.or(*accepted)?.number.to::<u64>();
+        let (answered, accepted) = (self.map(|h| h.hash), accepted.map(|h| h.hash));
+        (answered != accepted).then_some(Dispute {
+            number,
+            answered,
+            accepted,
+        })
+    }
+}
+
+impl Disputed for Header {
+    fn dispute(&self, accepted: &Self) -> Option<Dispute> {
+        Some(*self).dispute(&Some(*accepted))
+    }
+}
+
+/// Headers of several blocks: the highest block where the two differ, the one nearest the head.
+impl Disputed for Vec<Header> {
+    fn dispute(&self, accepted: &Self) -> Option<Dispute> {
+        let hash_at = |headers: &[Header], number: u64| {
+            (headers.iter())
+                .find(|h| h.number.to::<u64>() == number)
+                .map(|h| h.hash)
+        };
+        let mut numbers: Vec<u64> = (self.iter().chain(accepted))
+            .map(|h| h.number.to::<u64>())
+            .collect();
+        numbers.sort_unstable();
+        numbers.dedup();
+        numbers.into_iter().rev().find_map(|number| {
+            let (answered, accepted) = (hash_at(self, number), hash_at(accepted, number));
+            (answered != accepted).then_some(Dispute {
+                number,
+                answered,
+                accepted,
+            })
+        })
+    }
+}
+
+impl Disputed for Vec<Vec<RpcLog>> {}
+impl Disputed for Vec<Option<TxSender>> {}
+impl Disputed for Vec<Option<Bytes>> {}
+
+/// A hash for the log, `none` for a block that side does not have.
+fn shown(hash: Option<B256>) -> String {
+    hash.map_or_else(|| "none".to_owned(), |hash| format!("{hash:#x}"))
+}
+
+/// What an outvoted answer said against the accepted value, for its log: the block in dispute and each side's hash,
+/// `none` for a side without the block; a read that is not of headers, the two answers' digests.
+fn dispute_text<V: Disputed>(answered: (&V, &[u8]), accepted: (&V, B256)) -> String {
+    match answered.0.dispute(accepted.0) {
+        Some(dispute) => format!(
+            "block {}: {} against {}",
+            dispute.number,
+            shown(dispute.answered),
+            shown(dispute.accepted)
+        ),
+        None => format!(
+            "an answer of digest {:#x} against {:#x}",
+            normalize::digest(answered.1),
+            accepted.1
+        ),
+    }
+}
+
+impl<T: RpcTransport> Pool<T> {
+    /// Whether `read` touches a finalized block (SYNC.md 3.6): its lowest block number at or below the latest `Fz`
+    /// agreed; a read whose blocks are not known, or one before any `Fz`, counts as one.
+    pub(super) fn touches_finalized(&self, read: Read<'_>) -> bool {
+        let fz = (self.finalized.lock())
+            .unwrap_or_else(PoisonError::into_inner)
+            .map(|(number, _)| number);
+        match (read.lowest, fz) {
+            (Some(lowest), Some(fz)) => lowest <= fz,
+            (None | Some(_), None) | (None, Some(_)) => true,
+        }
+    }
+
+    /// The read agreed on `hash` (SYNC.md 3.3 steps 3 and 5): the value, every agreeing answer, each counted as not
+    /// failed (3.2), and every answer of another value outvoted. None only when no answer has `hash`, which `winning`
+    /// rules out.
+    pub(super) fn settle<V: Clone + Disputed>(
+        &self,
+        read: Read<'_>,
+        hash: B256,
+        answers: Vec<(usize, Answer<V>)>,
+    ) -> Option<Agreed<V>> {
+        let value = answers.iter().find_map(|(_, answer)| match answer {
+            Ok((value, bytes)) if normalize::digest(bytes) == hash => Some(value.clone()),
+            Ok(_) | Err(_) => None,
+        })?;
+        let mut votes = Vec::new();
+        for (index, answer) in answers {
+            match answer {
+                Ok((answered, bytes)) if normalize::digest(&bytes) == hash => {
+                    self.answered(index, false, read.name);
+                    votes.push(answered);
+                }
+                Ok((answered, bytes)) => {
+                    let dispute = dispute_text((&answered, &bytes), (&value, hash));
+                    self.outvoted(index, read, &dispute);
+                }
+                Err(_) => {}
+            }
+        }
+        Some(Agreed { value, votes })
+    }
+
+    /// Provider `index` outvoted on `read` (SYNC.md 3.3 step 5): quarantined at once on a read that touches a finalized
+    /// block, a failed answer (3.2) on one of unfinalized blocks only; one WARN line with `dispute` either way.
+    fn outvoted(&self, index: usize, read: Read<'_>, dispute: &str) {
+        if self.touches_finalized(read) {
+            if self.hold(index, Quarantine::Outvoted) {
+                tracing::warn!(provider = index, reason = ?Quarantine::Outvoted, read = read.name, dispute, "provider quarantined");
+            }
+        } else {
+            tracing::warn!(
+                provider = index,
+                read = read.name,
+                dispute,
+                "provider outvoted on unfinalized blocks: a failed answer"
+            );
+            self.answered(index, true, read.name);
+        }
+    }
+
+    /// The answers that did not fail, of a read no value agreed on (SYNC.md 3.6), each counted as not failed (3.2).
+    pub(super) fn not_failed<'a, V: 'a>(
+        &self,
+        read: &str,
+        answers: impl IntoIterator<Item = &'a (usize, Answer<V>)>,
+    ) {
+        for (index, answer) in answers {
+            if answer.is_ok() {
+                self.answered(*index, false, read);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloy_primitives::U64;
+
+    fn header(number: u64, byte: u8) -> Header {
+        Header {
+            number: U64::from(number),
+            hash: B256::repeat_byte(byte),
+            parent_hash: B256::ZERO,
+            timestamp: U64::from(1),
+        }
+    }
+
+    /// Spec: SYNC 3.3 step 5 (an outvoted provider's log names the block in dispute and each side's hash: one still on
+    /// the block just replaced, or without it; a read that is not of headers, the answers' digests)
+    #[test]
+    fn an_outvoted_answer_says_where_it_parts_from_the_accepted_one() {
+        let accepted = vec![header(38, 38), header(39, 0xf1), header(40, 0xf0)];
+        let old = vec![header(38, 38), header(39, 39), header(40, 40)];
+        let behind = vec![header(38, 38), header(39, 0xf1)];
+        let hash = |byte: u8| format!("{:#x}", B256::repeat_byte(byte));
+        let digest = normalize::digest(b"accepted");
+        assert_eq!(
+            dispute_text((&old, b"old"), (&accepted, digest)),
+            format!("block 40: {} against {}", hash(40), hash(0xf0)),
+            "the block nearest the head"
+        );
+        assert_eq!(
+            dispute_text((&behind, b"behind"), (&accepted, digest)),
+            format!("block 40: none against {}", hash(0xf0))
+        );
+        assert_eq!(
+            Some(header(7, 1)).dispute(&None),
+            Some(Dispute {
+                number: 7,
+                answered: Some(B256::repeat_byte(1)),
+                accepted: None
+            })
+        );
+        assert_eq!(accepted.dispute(&accepted.clone()), None);
+        let logs: Vec<Vec<RpcLog>> = Vec::new();
+        assert_eq!(
+            dispute_text((&logs, b"logs"), (&logs, digest)),
+            format!(
+                "an answer of digest {:#x} against {digest:#x}",
+                normalize::digest(b"logs")
+            )
+        );
+    }
+}

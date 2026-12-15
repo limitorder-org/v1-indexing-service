@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM batch_slots s USING UNNEST($2::bigint[], $3::integer[], $4::bytea[], $5::integer[]) AS u(m, v, k, s)\n          WHERE s.dep = $1 AND s.market_id = u.m AND s.version = u.v AND s.maker = u.k AND s.slot = u.s",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int8Array",
+        "Int4Array",
+        "ByteaArray",
+        "Int4Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7a4aacfa729fe68089e5c0fc46ac0f695beeea1063e2c649b80349fe302cd033"
+}

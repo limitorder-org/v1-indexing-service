@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO book_accounts (dep, owner, token_id, balance, read_block, touched_block)\n         SELECT $1, u.owner, u.token_id, u.balance::numeric, u.read_block, u.touched_block\n           FROM UNNEST($2::bytea[], $3::bigint[], $4::text[], $5::bigint[], $6::bigint[])\n             AS u(owner, token_id, balance, read_block, touched_block)\n         ON CONFLICT (dep, owner, token_id) DO UPDATE SET (balance, read_block, touched_block) =\n           (EXCLUDED.balance, EXCLUDED.read_block, EXCLUDED.touched_block)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "ByteaArray",
+        "Int8Array",
+        "TextArray",
+        "Int8Array",
+        "Int8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a8ea492449e3301bd5e888c16f6367cc904dd9f0aa52e3b3d7c6b6deb3c801cc"
+}

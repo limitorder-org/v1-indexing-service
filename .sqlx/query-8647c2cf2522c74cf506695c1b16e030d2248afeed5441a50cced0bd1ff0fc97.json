@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE handovers SET ready_at = COALESCE(ready_at, now())\n          WHERE instance = $1 AND epoch = $2 AND successor = $3\n            AND epoch = (SELECT w.epoch FROM instance_writer w WHERE w.instance = $1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8647c2cf2522c74cf506695c1b16e030d2248afeed5441a50cced0bd1ff0fc97"
+}
