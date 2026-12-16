@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE commands SET progress = $4\n          WHERE id = $1 AND status = 1 AND epoch = $3 AND $3 = (SELECT epoch FROM instance_writer WHERE instance = $2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Int8",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b0a209691ce8bf40e3149f856b35fee465f42e9ff0d6c1696e79cbeccef42559"
+}

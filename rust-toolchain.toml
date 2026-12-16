@@ -1,0 +1,6 @@
+# Pinned, not "stable": the gate runs clippy with -D warnings, so a floating channel would turn CI red whenever a
+# release adds a lint. The same version as v1-sdk, whose olobook-core this service builds on.
+[toolchain]
+channel = "1.100.0"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

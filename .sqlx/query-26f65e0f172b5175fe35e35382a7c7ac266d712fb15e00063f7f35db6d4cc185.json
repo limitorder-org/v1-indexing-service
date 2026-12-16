@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM broker_transfers WHERE dep = $1 AND block_number > $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "26f65e0f172b5175fe35e35382a7c7ac266d712fb15e00063f7f35db6d4cc185"
+}

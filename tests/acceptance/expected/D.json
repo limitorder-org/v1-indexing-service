@@ -1,0 +1,61 @@
+{
+ "about": "Scenario D (ACCEPTANCE.md 5): P2's results against the reference run at the cursor.",
+ "peripheryOnlyBlock": {
+  "transaction": "D1",
+  "logs": [
+   {
+    "emitter": "C",
+    "event": "DelegateAdded"
+   }
+  ],
+  "delegate": {
+   "clone": "C",
+   "who": "W1",
+   "generation": 1,
+   "expiry": 4000000000,
+   "actions": 1,
+   "allMarkets": true,
+   "retired": false,
+   "marketPermissions": {},
+   "inflow": {}
+  }
+ },
+ "takeover": {
+  "about": "SYNC.md 7.3: a former follower whose BookState is at the cursor's block and hash keeps it and loads the rest (the journal, accounts, hourly) from the database (olobook-core adopt_for_writer); any other loads everything from the database",
+  "D, D2, D4": {
+   "keepsBookState": false,
+   "loadsEverythingFromDatabase": true,
+   "emptiesEventsWindow": true,
+   "closeCode": 4410,
+   "eventsAfterM": {
+    "status": 410,
+    "error": "reload_snapshot"
+   },
+   "publishesMPlus1ToN": false
+  },
+  "D3": {
+   "keepsBookState": true,
+   "loadsRestFromDatabase": [
+    "tail_blocks",
+    "book_accounts",
+    "wallet_hourly"
+   ],
+   "keepsWindowAndStreams": true
+  },
+  "D5": {
+   "keepsBookState": true,
+   "loadsRestFromDatabase": [
+    "tail_blocks",
+    "book_accounts",
+    "wallet_hourly"
+   ],
+   "keepsWindowAndStreams": true,
+   "command": {
+    "status": "succeeded",
+    "attempts": 2,
+    "epoch": "P2's instance_writer epoch",
+    "cliExit": 0
+   }
+  }
+ }
+}

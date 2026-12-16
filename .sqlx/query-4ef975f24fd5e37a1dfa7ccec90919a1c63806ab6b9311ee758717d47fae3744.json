@@ -1,0 +1,59 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT d.generation, d.history_from_block,\n                  extract(epoch FROM d.history_from_time)::bigint AS \"history_from_time!\", c.status\n             FROM deployments d JOIN chain_cursor c ON c.dep = d.dep WHERE d.dep = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "generation",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "deployments",
+            "name": "generation"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "history_from_block",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "deployments",
+            "name": "history_from_block"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "history_from_time!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "status",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "chain_cursor",
+            "name": "status"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      false
+    ]
+  },
+  "hash": "4ef975f24fd5e37a1dfa7ccec90919a1c63806ab6b9311ee758717d47fae3744"
+}

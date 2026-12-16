@@ -1,0 +1,66 @@
+{
+ "about": "Scenario C (ACCEPTANCE.md 4): P_B against P_A. S and H are the run's blocks; the carry is scenario A's, which every block after its last step leaves as it is.",
+ "equalAtH": [
+  "state (full hash and snapshot encoding)",
+  "every state table of SCHEMA.md 3",
+  "book_accounts except read_block"
+ ],
+ "historyRows": "P_B's rows of every SCHEMA.md 4 table are exactly P_A's with block_number > S",
+ "mismatchCarry": [],
+ "takeWindowSeeds": "P_A's window takes and before at S (SCHEMA.md 3.10)",
+ "deployments": {
+  "P_A": {
+   "historyFromBlock": 2,
+   "historyFromTime": 1800000012
+  },
+  "P_B": "S + 1 and S's time"
+ },
+ "meta": {
+  "P_B": {
+   "historyFrom": "S + 1, S's time",
+   "historyComplete": false
+  }
+ },
+ "hosting": {
+  "clone": "C",
+  "flips": 3,
+  "roundTrips": 1,
+  "about": "the flips and round trips are state (ALGORITHMS.md 11.4), the pair P cancelled before S included (VERIFICATION.md 2, P6)",
+  "totals": [
+   {
+    "clone": "C",
+    "tokenId": 2,
+    "deposited": "8648737324",
+    "withdrawn": "0",
+    "depositedValue": "8648737324",
+    "withdrawnValue": "0"
+   },
+   {
+    "clone": "C",
+    "tokenId": 3,
+    "deposited": "0",
+    "withdrawn": "54321987654321001",
+    "depositedValue": "0",
+    "withdrawnValue": "109784737"
+   }
+  ]
+ },
+ "uncovered": "a 24-hour number is equal when S's time <= H's time - 86,400, else null with uncoveredReason history_incomplete for P_B (ALGORITHMS.md 1.5)",
+ "reconciliation": {
+  "about": "P_A's olobook_reconcile_total by account and outcome over the whole run, live from the prologue's end: scenario A, D1, C1 and C2 (SYNC.md 5.4); C2 is the router's second touch",
+  "clone": {
+   "ok": 24,
+   "skipped_unread": 2,
+   "mismatch": 0,
+   "skipped_unknown": 0,
+   "skipped_unexpected": 0
+  },
+  "router": {
+   "ok": 2,
+   "skipped_unread": 2,
+   "mismatch": 0,
+   "skipped_unknown": 0,
+   "skipped_unexpected": 0
+  }
+ }
+}

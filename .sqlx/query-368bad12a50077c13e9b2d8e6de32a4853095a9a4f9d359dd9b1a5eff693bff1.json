@@ -1,0 +1,94 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT DISTINCT ON (market_id)\n                  market_id AS \"market_id!\", block_number AS \"block_number!\", log_index AS \"log_index!\",\n                  extract(epoch FROM block_time)::bigint AS \"time!\", version AS \"version!\", is_buy AS \"is_buy!\",\n                  base::text AS \"base!\", quote::text AS \"quote!\", fee::text AS \"fee!\", first_tick AS \"first_tick!\",\n                  last_tick AS \"last_tick!\"\n             FROM (SELECT market_id, block_number, log_index, block_time, version, is_buy, base, quote, fee,\n                          first_tick, last_tick FROM takes WHERE dep = $1 AND block_time <= to_timestamp($2)\n                   UNION ALL\n                   SELECT market_id, block_number, log_index, block_time, version, is_buy, base, quote, fee,\n                          first_tick, last_tick FROM take_window_seeds WHERE dep = $1 AND block_time <= to_timestamp($2))\n                  AS older\n            ORDER BY market_id, block_number DESC, log_index DESC",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "market_id!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "block_number!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "log_index!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "time!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "version!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "is_buy!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "base!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "quote!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 8,
+        "name": "fee!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 9,
+        "name": "first_tick!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 10,
+        "name": "last_tick!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Float8"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "368bad12a50077c13e9b2d8e6de32a4853095a9a4f9d359dd9b1a5eff693bff1"
+}

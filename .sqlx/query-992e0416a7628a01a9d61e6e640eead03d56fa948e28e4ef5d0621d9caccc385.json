@@ -1,0 +1,114 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT block_number, log_index, extract(epoch FROM block_time)::bigint AS \"time!\", tx_hash, token_id,\n                  direction, amount::text AS \"amount!\", attributed, value_quote::text AS value_quote\n             FROM broker_transfers\n            WHERE dep = $1 AND clone = $2 AND (block_number, log_index) < ($3, $4) AND block_number >= $5\n            ORDER BY block_number DESC, log_index DESC\n            LIMIT $6",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "block_number",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "broker_transfers",
+            "name": "block_number"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "log_index",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "broker_transfers",
+            "name": "log_index"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "time!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "tx_hash",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "broker_transfers",
+            "name": "tx_hash"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "token_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "broker_transfers",
+            "name": "token_id"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "direction",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "broker_transfers",
+            "name": "direction"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "amount!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "attributed",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "broker_transfers",
+            "name": "attributed"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "value_quote",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Bytea",
+        "Int8",
+        "Int4",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      false,
+      false,
+      false,
+      null,
+      false,
+      null
+    ]
+  },
+  "hash": "992e0416a7628a01a9d61e6e640eead03d56fa948e28e4ef5d0621d9caccc385"
+}

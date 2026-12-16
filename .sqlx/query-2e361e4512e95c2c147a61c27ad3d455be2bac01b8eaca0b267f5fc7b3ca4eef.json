@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO wallet_hourly (dep, owner, market_id, hour, value)\n         SELECT $1, u.owner, u.market_id, to_timestamp(u.hour), u.value::numeric\n           FROM UNNEST($2::bytea[], $3::bigint[], $4::bigint[], $5::text[]) AS u(owner, market_id, hour, value)\n         ON CONFLICT (dep, owner, market_id, hour) DO UPDATE SET value = EXCLUDED.value",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "ByteaArray",
+        "Int8Array",
+        "Int8Array",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2e361e4512e95c2c147a61c27ad3d455be2bac01b8eaca0b267f5fc7b3ca4eef"
+}

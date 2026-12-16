@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT token_id, amount::text AS \"amount!\" FROM fee_pots WHERE dep = $1 ORDER BY token_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "token_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "fee_pots",
+            "name": "token_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "amount!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "25ab93aadd64c549839244ac924896bb4e80f2d08654d75e69732f3bac7296ba"
+}

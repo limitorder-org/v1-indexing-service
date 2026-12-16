@@ -1,0 +1,34 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO commands (instance, idempotency_key, command, chain_id, book, params, status, requested_by)\n         VALUES ($1, $2, $3, $4, $5, $6, 0, $7)\n         ON CONFLICT (instance, idempotency_key) DO NOTHING RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "commands",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Int8",
+        "Bytea",
+        "Jsonb",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "ec61daff2b1acc1b644eb3e060fb472068e754cae0d71e6085001f9b9269c549"
+}

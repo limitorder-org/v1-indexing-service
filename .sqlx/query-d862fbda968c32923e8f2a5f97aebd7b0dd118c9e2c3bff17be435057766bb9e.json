@@ -1,0 +1,71 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT owner, token_id, balance::text AS balance, read_block, touched_block FROM book_accounts\n          WHERE dep = $1 ORDER BY owner, token_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "owner",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "book_accounts",
+            "name": "owner"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "token_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "book_accounts",
+            "name": "token_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "balance",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "read_block",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "book_accounts",
+            "name": "read_block"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "touched_block",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "book_accounts",
+            "name": "touched_block"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      true,
+      false
+    ]
+  },
+  "hash": "d862fbda968c32923e8f2a5f97aebd7b0dd118c9e2c3bff17be435057766bb9e"
+}

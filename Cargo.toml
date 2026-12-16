@@ -1,0 +1,138 @@
+# The indexing service (docs/ARCHITECTURE.md, "The indexing service" and "Code layout"): one crate with the
+# `olobook-indexer` binary, and a library of the same modules so that integration tests can drive them.
+[package]
+name = "olobook-indexer"
+description = "OloBook's indexing service: sync engine, persistence, snapshots and API over olobook-core."
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+repository = "https://github.com/limitorder-org/v1-indexing-service"
+publish = false
+default-run = "olobook-indexer"
+
+[lib]
+name = "olobook_indexer"
+path = "src/lib.rs"
+
+[[bin]]
+name = "olobook-indexer"
+path = "src/main.rs"
+
+# The acceptance scenarios (docs/ACCEPTANCE.md) need the test-only hooks; scripts/check.sh builds with every feature.
+[[test]]
+name = "acceptance"
+path = "tests/acceptance/main.rs"
+required-features = ["fault-injection"]
+
+# The fork test (docs/VERIFICATION.md 6): run by hand by tools/fork/run.sh, never by the gate, which only builds and
+# lints it.
+[[example]]
+name = "fork"
+path = "tools/fork/main.rs"
+
+# The provider probe whenever a chain's provider changes (docs/VERIFICATION.md 7): run by hand by
+# tools/probe/run.sh, never by the gate, which builds and lints it and tests its checks against local providers
+# (tests/integration/probe_tool.rs).
+[[example]]
+name = "probe"
+path = "tools/probe/main.rs"
+
+[features]
+# Test-only hooks that kill the process at named points (docs/ACCEPTANCE.md 1). No release image is built with it.
+fault-injection = []
+
+[dependencies]
+# The protocol and state rules, pinned to a commit (docs/ARCHITECTURE.md, "Repositories"). This rev moves only with a
+# commit that says which documents it follows.
+olobook-core = { git = "https://github.com/limitorder-org/v1-sdk", rev = "f68c94f2d431120e18ac8628b71436043b996266" }
+alloy-primitives = { version = "1.7.3", default-features = false, features = ["std", "serde", "rlp"] }
+# A pushed header's hash (docs/SYNC.md 10.4, "Pushed blocks") is that of its RLP.
+alloy-rlp = { version = "0.3.17", default-features = false, features = ["std"] }
+anyhow = "1.0.100"
+arc-swap = "1.9.5"
+clap = { version = "4.6.10", features = ["derive"] }
+fastrand = "2.3.0"
+futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
+regex = "1.13.2"
+reqwest = { version = "0.13.5", default-features = false, features = ["http2", "rustls-no-provider"] }
+rustls = { version = "0.23.31", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.145"
+serde_path_to_error = "0.1.20"
+sqlx = { version = "0.9.1", default-features = false, features = [
+  "runtime-tokio",
+  "tls-rustls-ring-webpki",
+  "postgres",
+  "macros",
+  "migrate",
+  "json",
+  "time",
+] }
+thiserror = "2.0.21"
+time = "0.3.44"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "signal", "net"] }
+tokio-util = "0.7.16"
+toml = "1.2.3"
+tracing = "0.1.41"
+tracing-subscriber = { version = "0.3.20", features = ["env-filter", "json"] }
+# tail_blocks.undo: each undo record zstd-compressed at level 3 (STATE.md 6.2; SCHEMA.md 2.3).
+zstd = { version = "0.14.5", default-features = false }
+# The API (API.md; ARCHITECTURE.md, "Technology"): HTTP and the stream's WebSocket, br and gzip compression
+# (API.md 1.1), the OpenAPI document (API.md opening section).
+axum = { version = "0.8.9", features = ["ws", "json"] }
+tower-http = { version = "0.7.1", features = ["compression-br", "compression-gzip"] }
+# WebSocket clients: a follower's stream (SYNC.md 7.5) and `newHeads` (SYNC.md 2.1); the same tungstenite as axum.
+tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["connect", "handshake", "rustls-tls-webpki-roots"] }
+utoipa = "6.0.0"
+# Snapshots (STATE.md 8): S3 and KMS through the SDK's current HTTPS client only (its legacy client carries
+# advisories); manifest signatures with P-256.
+aws-config = { version = "1.13.4", default-features = false, features = ["rt-tokio", "default-https-client"] }
+aws-sdk-s3 = { version = "1.162.0", default-features = false, features = ["rt-tokio", "default-https-client"] }
+aws-sdk-kms = { version = "1.134.0", default-features = false, features = ["rt-tokio", "default-https-client"] }
+p256 = { version = "0.14.0", features = ["ecdsa", "pkcs8", "pem"] }
+# SYNC.md 9: Prometheus metrics on `[service].metrics`.
+metrics = "0.24.6"
+metrics-exporter-prometheus = { version = "0.18.3", default-features = false, features = ["http-listener"] }
+# List cursors (API.md 1.6): base64url of the canonical bytes, the filter a SHA-256 prefix.
+sha2 = "0.11.2"
+base64 = "0.23.1"
+
+[dev-dependencies]
+# Paused time for the tests of retries and quarantines (SYNC.md 2.5, 3.2).
+tokio = { version = "1.54.1", features = ["test-util"] }
+
+# The test binaries (scripts/check.sh's tests part, which CI builds on every shard) keep line tables only, enough for a
+# failure's backtrace to name its files and lines: full debuginfo made each build of this crate's tests about a quarter
+# slower. `CARGO_PROFILE_TEST_DEBUG=full` brings it back for a debugger.
+[profile.test]
+debug = "line-tables-only"
+
+[lints.rust]
+rust_2018_idioms = { level = "deny", priority = -1 }
+unreachable_pub = "deny"
+unused_must_use = "deny"
+
+# CONTRIBUTING.md names the rule each lint enforces. Arithmetic and indexing are denied in src/lib.rs and
+# src/main.rs for the non-test build only, so test code is exempt without an #[expect] at each use.
+[lints.clippy]
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+await_holding_lock = "deny"
+await_holding_refcell_ref = "deny"
+cast_lossless = "deny"
+cast_possible_truncation = "deny"
+cast_possible_wrap = "deny"
+cast_sign_loss = "deny"
+dbg_macro = "deny"
+expect_used = "deny"
+let_underscore_future = "deny"
+let_underscore_must_use = "deny"
+panic = "deny"
+print_stderr = "deny"
+print_stdout = "deny"
+todo = "deny"
+too_many_arguments = "deny"
+too_many_lines = "deny"
+unimplemented = "deny"
+unwrap_used = "deny"

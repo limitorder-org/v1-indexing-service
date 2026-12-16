@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO markets (dep, market_id, key, base_id, quote_id, spacing, min_quote, proprietary, proprietary_lister,\n                              proprietary_policy, current_version, listing_fee_paid, listed_block, listed_log_index,\n                              listed_tx, listed_time)\n         SELECT $1, u.market_id, u.key, u.base_id, u.quote_id, u.spacing, u.min_quote::numeric, u.proprietary,\n                u.lister, u.policy, u.current_version, u.fee_paid::numeric, u.block, u.log, u.tx, to_timestamp(u.time)\n           FROM UNNEST($2::bigint[], $3::bytea[], $4::bigint[], $5::bigint[], $6::integer[], $7::text[],\n                       $8::boolean[], $9::bytea[], $10::bytea[], $11::integer[], $12::text[], $13::bigint[],\n                       $14::integer[], $15::bytea[], $16::bigint[])\n             AS u(market_id, key, base_id, quote_id, spacing, min_quote, proprietary, lister, policy, current_version,\n                  fee_paid, block, log, tx, time)\n         ON CONFLICT (dep, market_id) DO UPDATE SET\n           (key, base_id, quote_id, spacing, min_quote, proprietary, proprietary_lister, proprietary_policy,\n            current_version, listing_fee_paid, listed_block, listed_log_index, listed_tx, listed_time) =\n           (EXCLUDED.key, EXCLUDED.base_id, EXCLUDED.quote_id, EXCLUDED.spacing, EXCLUDED.min_quote,\n            EXCLUDED.proprietary, EXCLUDED.proprietary_lister, EXCLUDED.proprietary_policy, EXCLUDED.current_version,\n            EXCLUDED.listing_fee_paid, EXCLUDED.listed_block, EXCLUDED.listed_log_index, EXCLUDED.listed_tx,\n            EXCLUDED.listed_time)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int8Array",
+        "ByteaArray",
+        "Int8Array",
+        "Int8Array",
+        "Int4Array",
+        "TextArray",
+        "BoolArray",
+        "ByteaArray",
+        "ByteaArray",
+        "Int4Array",
+        "TextArray",
+        "Int8Array",
+        "Int4Array",
+        "ByteaArray",
+        "Int8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6eba58f255adc1255b79866b0785d2f2f4f39ff171212632f51fa26666ea38ef"
+}

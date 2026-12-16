@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM book_accounts a USING UNNEST($2::bytea[], $3::bigint[]) AS u(owner, token_id)\n          WHERE a.dep = $1 AND a.owner = u.owner AND a.token_id = u.token_id",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "ByteaArray",
+        "Int8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "684249ad9d8b8d5bf6ebc3d13da5ba2799b0dbaacb0e18de027bdce15125f653"
+}

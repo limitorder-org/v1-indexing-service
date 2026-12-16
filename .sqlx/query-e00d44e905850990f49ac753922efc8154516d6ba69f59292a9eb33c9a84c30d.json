@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM takes WHERE dep = $1 AND block_number > $2 AND block_time >= to_timestamp($3::bigint)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e00d44e905850990f49ac753922efc8154516d6ba69f59292a9eb33c9a84c30d"
+}

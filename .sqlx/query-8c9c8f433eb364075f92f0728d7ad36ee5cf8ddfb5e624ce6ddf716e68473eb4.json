@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM tail_blocks WHERE dep = $1 AND block_number <= $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8c9c8f433eb364075f92f0728d7ad36ee5cf8ddfb5e624ce6ddf716e68473eb4"
+}

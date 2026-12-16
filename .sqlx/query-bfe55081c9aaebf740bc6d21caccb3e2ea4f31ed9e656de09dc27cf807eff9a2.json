@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO market_versions (dep, market_id, version, fee_ppm, maker_bps, cause, block_number, log_index,\n                                      tx_hash, block_time)\n         SELECT $1, u.market_id, u.version, u.fee, u.share, u.cause, u.block, u.log, u.tx, to_timestamp(u.time)\n           FROM UNNEST($2::bigint[], $3::integer[], $4::integer[], $5::integer[], $6::smallint[], $7::bigint[],\n                       $8::integer[], $9::bytea[], $10::bigint[])\n             AS u(market_id, version, fee, share, cause, block, log, tx, time)\n         ON CONFLICT (dep, market_id, version) DO UPDATE SET\n           (fee_ppm, maker_bps, cause, block_number, log_index, tx_hash, block_time) =\n           (EXCLUDED.fee_ppm, EXCLUDED.maker_bps, EXCLUDED.cause, EXCLUDED.block_number, EXCLUDED.log_index,\n            EXCLUDED.tx_hash, EXCLUDED.block_time)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int8Array",
+        "Int4Array",
+        "Int4Array",
+        "Int4Array",
+        "Int2Array",
+        "Int8Array",
+        "Int4Array",
+        "ByteaArray",
+        "Int8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "bfe55081c9aaebf740bc6d21caccb3e2ea4f31ed9e656de09dc27cf807eff9a2"
+}

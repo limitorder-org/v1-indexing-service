@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO handovers (instance, epoch, announced_at)\n         SELECT $1, $2, now() WHERE EXISTS (SELECT 1 FROM instance_writer WHERE instance = $1 AND epoch = $2)\n         ON CONFLICT (instance, epoch) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "56cb132b6db2770f47d30f064716a892be260582bd2c0164444977a862af467c"
+}

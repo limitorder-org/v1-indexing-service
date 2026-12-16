@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT k.i AS \"i!\", e.open_after::text AS \"open_after!\"\n             FROM unnest($2::bigint[], $3::bigint[], $4::integer[], $5::bigint[], $6::integer[])\n                  AS k(i, market_id, version, pos, incarnation)\n             CROSS JOIN LATERAL (\n                   SELECT o.open_after FROM order_events o\n                    WHERE o.dep = $1 AND o.market_id = k.market_id AND o.version = k.version AND o.pos = k.pos\n                      AND o.incarnation = k.incarnation AND o.kind = 2\n                    ORDER BY o.block_number DESC, o.log_index DESC, o.sub_index DESC, o.seq DESC LIMIT 1) e",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "i!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "open_after!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int8Array",
+        "Int8Array",
+        "Int4Array",
+        "Int8Array",
+        "Int4Array"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "ed8ad04726f1c24a49eaae35529ada1bf08fb8077f8f5803e52b3161105ef90e"
+}

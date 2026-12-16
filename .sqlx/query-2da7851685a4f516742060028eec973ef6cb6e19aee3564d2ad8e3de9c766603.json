@@ -1,0 +1,78 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT k.i AS \"i!\", h.block_number AS \"block?\", extract(epoch FROM h.block_time)::bigint AS \"time?\",\n                  h.tx_hash AS \"tx?\", h.bid_amount::text AS \"bid_amount?\", h.ask_amount::text AS \"ask_amount?\",\n                  extract(epoch FROM u.block_time)::bigint AS \"updated?\"\n             FROM unnest($2::bigint[], $3::bytea[], $4::bigint[]) AS k(i, strategy, pair_id)\n             LEFT JOIN LATERAL (\n                   SELECT f.block_number, f.block_time, f.tx_hash, f.bid_amount, f.ask_amount FROM flip_pair_events f\n                    WHERE f.dep = $1 AND f.strategy = k.strategy AND f.pair_id = k.pair_id AND f.kind = 0\n                    ORDER BY f.block_number DESC, f.log_index DESC LIMIT 1) h ON true\n             LEFT JOIN LATERAL (\n                   SELECT f.block_time FROM flip_pair_events f\n                    WHERE f.dep = $1 AND f.strategy = k.strategy AND f.pair_id = k.pair_id AND f.kind = 1\n                    ORDER BY f.block_number DESC, f.log_index DESC LIMIT 1) u ON true",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "i!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "block?",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "flip_pair_events",
+            "name": "block_number"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "time?",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "tx?",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "flip_pair_events",
+            "name": "tx_hash"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "bid_amount?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "ask_amount?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "updated?",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int8Array",
+        "ByteaArray",
+        "Int8Array"
+      ]
+    },
+    "nullable": [
+      null,
+      true,
+      null,
+      true,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "2da7851685a4f516742060028eec973ef6cb6e19aee3564d2ad8e3de9c766603"
+}

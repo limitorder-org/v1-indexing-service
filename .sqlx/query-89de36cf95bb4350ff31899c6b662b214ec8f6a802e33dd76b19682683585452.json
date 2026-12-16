@@ -1,0 +1,107 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT d.generation, d.book_start_block, d.history_from_block,\n                  extract(epoch FROM d.history_from_time)::bigint AS \"history_from_time!\",\n                  c.block_number, c.block_hash, c.status, c.live_since_block\n             FROM deployments d JOIN chain_cursor c ON c.dep = d.dep WHERE d.dep = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "generation",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "deployments",
+            "name": "generation"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "book_start_block",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "deployments",
+            "name": "book_start_block"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "history_from_block",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "deployments",
+            "name": "history_from_block"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "history_from_time!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "block_number",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "chain_cursor",
+            "name": "block_number"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "block_hash",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "chain_cursor",
+            "name": "block_hash"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "status",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "chain_cursor",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "live_since_block",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "chain_cursor",
+            "name": "live_since_block"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      null,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "89de36cf95bb4350ff31899c6b662b214ec8f6a802e33dd76b19682683585452"
+}

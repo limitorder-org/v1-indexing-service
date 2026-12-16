@@ -1,0 +1,36 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT successor, ready_at IS NOT NULL AS \"ready!\" FROM handovers WHERE instance = $1 AND epoch = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "successor",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "handovers",
+            "name": "successor"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "ready!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      true,
+      null
+    ]
+  },
+  "hash": "9e2ce2609649729c5b8ba9b5e9125183a798cba8b36f1d3994132254149fea68"
+}

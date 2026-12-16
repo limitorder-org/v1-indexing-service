@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE chain_cursor SET status = 3, updated_at = now() WHERE dep = $1 AND epoch = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "47e912332b790adfebdea0b67521a44d759a9e72ce9f5beede84fd0747bc3ceb"
+}

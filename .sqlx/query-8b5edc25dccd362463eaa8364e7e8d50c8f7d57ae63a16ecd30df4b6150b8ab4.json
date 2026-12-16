@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO take_window_seeds (dep, market_id, block_number, log_index, block_time, version, is_buy, base,\n                                        quote, fee, first_tick, last_tick)\n         SELECT $1, m, b, l, to_timestamp(t), v, s, x::numeric, y::numeric, z::numeric, f, k\n           FROM UNNEST($2::bigint[], $3::bigint[], $4::integer[], $5::bigint[], $6::integer[], $7::boolean[],\n                       $8::text[], $9::text[], $10::text[], $11::integer[], $12::integer[])\n                AS u(m, b, l, t, v, s, x, y, z, f, k)\n         ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int8Array",
+        "Int8Array",
+        "Int4Array",
+        "Int8Array",
+        "Int4Array",
+        "BoolArray",
+        "TextArray",
+        "TextArray",
+        "TextArray",
+        "Int4Array",
+        "Int4Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8b5edc25dccd362463eaa8364e7e8d50c8f7d57ae63a16ecd30df4b6150b8ab4"
+}

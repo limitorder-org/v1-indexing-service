@@ -1,0 +1,119 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT clone, owner, paused, strategy, home_market_id, home_tick, unknown_transfers, created_block,\n                  extract(epoch FROM created_time)::bigint AS \"created_time!\"\n             FROM brokers WHERE dep = $1 ORDER BY clone",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "clone",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "brokers",
+            "name": "clone"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "owner",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "brokers",
+            "name": "owner"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "paused",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "brokers",
+            "name": "paused"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "strategy",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "brokers",
+            "name": "strategy"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "home_market_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "brokers",
+            "name": "home_market_id"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "home_tick",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "brokers",
+            "name": "home_tick"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "unknown_transfers",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "brokers",
+            "name": "unknown_transfers"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "created_block",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "brokers",
+            "name": "created_block"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "created_time!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "7bb245c24c3e517c16705128c06e5de1e720fe00e07e97c7a63558ea66d460e6"
+}
