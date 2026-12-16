@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM wallet_hourly h USING UNNEST($2::bytea[], $3::bigint[], $4::bigint[]) AS u(owner, market_id, hour)\n          WHERE h.dep = $1 AND h.owner = u.owner AND h.market_id = u.market_id AND h.hour = to_timestamp(u.hour)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "ByteaArray",
+        "Int8Array",
+        "Int8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b4248bdc74a0d332862c3a5663d471d9b396c058fe42335942f7a4b1845ebfe5"
+}

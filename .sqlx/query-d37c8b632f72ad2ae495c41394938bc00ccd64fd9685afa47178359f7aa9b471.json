@@ -1,0 +1,54 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT owner, market_id, extract(epoch FROM hour)::bigint AS \"hour!\", value::text AS \"value!\"\n             FROM wallet_hourly WHERE dep = $1 ORDER BY owner, market_id, hour",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "owner",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "wallet_hourly",
+            "name": "owner"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "market_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "wallet_hourly",
+            "name": "market_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "hour!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "value!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "d37c8b632f72ad2ae495c41394938bc00ccd64fd9685afa47178359f7aa9b471"
+}

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE deployments SET imported_block = $2 WHERE dep = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "785ca7651502d6fd6e54bb9ec01cdc1517548a955972231a1e20d83b34f14ce1"
+}

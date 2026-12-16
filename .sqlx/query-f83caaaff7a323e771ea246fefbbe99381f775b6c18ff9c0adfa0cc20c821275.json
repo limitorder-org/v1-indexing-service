@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO fee_pots (dep, token_id, amount)\n         SELECT $1, u.token_id, u.amount::numeric FROM UNNEST($2::bigint[], $3::text[]) AS u(token_id, amount)\n         ON CONFLICT (dep, token_id) DO UPDATE SET amount = EXCLUDED.amount",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int8Array",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f83caaaff7a323e771ea246fefbbe99381f775b6c18ff9c0adfa0cc20c821275"
+}

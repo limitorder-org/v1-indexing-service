@@ -1,0 +1,120 @@
+{
+ "chainId": 31337,
+ "book": "0xe7f1725e7734ce288f8367e1bb143e90bb3f0512",
+ "ext": "0x5fbdb2315678afecb367f032d93f642f64180aa3",
+ "weth": "0xcf7ed3acca5a467e9e704c703e8d87f634fb0fc9",
+ "router": "0x4a679253410272dd5232b3ff7cf5dbb88f295319",
+ "brokerFactory": "0x7a2088a1bfc9d81c55368ae168c2c02570cb814f",
+ "flipFactory": "0x09635f643e140090a9a8dcd712ed6285858cebef",
+ "sequencer": "0xc5a5c42992decbae36851359345fe25997f5c42d",
+ "actorCode": "0x67d269191c92caf3cd7723f116c85e6e9bf55933",
+ "recipient": "0xb7f8bc63bbcad18155201308c8f3540b07f84f5e",
+ "hostileStrategy": "0x9a676e781a523b5d0c0e43731313a708cb607508",
+ "startBlocks": {
+  "book": 2,
+  "router": 26,
+  "brokerFactory": 27,
+  "flipFactory": 28
+ },
+ "prologueLastBlock": 240,
+ "tokens": {
+  "TKA": "0xdc64a140aa3e981100a9beca4e685f962f0cf6c9",
+  "TKB": "0x5fc8d32690cc91d4c39d9d3abcbd16989f875707",
+  "WETH": "0xcf7ed3acca5a467e9e704c703e8d87f634fb0fc9",
+  "FEE": "0x0165878a594ca255338adfa4d48449f69242eb8f",
+  "HOOK": "0xa513e6e4b8f2a923d98304ec87f64353c4d5c853",
+  "HOST": "0x2279b7a0a67db372996a5fab50d91eaa73d2ebe6",
+  "RCPT": "0x8a791620dd6260079bf849dc5567adc3f2fdc318",
+  "SHK": "0x610178da211fef7d417bc0e6fed39f05609ad788"
+ },
+ "markets": [
+  {
+   "id": 1,
+   "base": "0xdc64a140aa3e981100a9beca4e685f962f0cf6c9",
+   "quote": "0x5fc8d32690cc91d4c39d9d3abcbd16989f875707"
+  },
+  {
+   "id": 2,
+   "base": "0xcf7ed3acca5a467e9e704c703e8d87f634fb0fc9",
+   "quote": "0x5fc8d32690cc91d4c39d9d3abcbd16989f875707"
+  },
+  {
+   "id": 3,
+   "base": "0xdc64a140aa3e981100a9beca4e685f962f0cf6c9",
+   "quote": "0xcf7ed3acca5a467e9e704c703e8d87f634fb0fc9"
+  },
+  {
+   "id": 4,
+   "base": "0x0165878a594ca255338adfa4d48449f69242eb8f",
+   "quote": "0x5fc8d32690cc91d4c39d9d3abcbd16989f875707"
+  },
+  {
+   "id": 5,
+   "base": "0xa513e6e4b8f2a923d98304ec87f64353c4d5c853",
+   "quote": "0x5fc8d32690cc91d4c39d9d3abcbd16989f875707"
+  },
+  {
+   "id": 6,
+   "base": "0x2279b7a0a67db372996a5fab50d91eaa73d2ebe6",
+   "quote": "0x5fc8d32690cc91d4c39d9d3abcbd16989f875707"
+  },
+  {
+   "id": 7,
+   "base": "0x8a791620dd6260079bf849dc5567adc3f2fdc318",
+   "quote": "0x5fc8d32690cc91d4c39d9d3abcbd16989f875707"
+  },
+  {
+   "id": 8,
+   "base": "0x610178da211fef7d417bc0e6fed39f05609ad788",
+   "quote": "0x5fc8d32690cc91d4c39d9d3abcbd16989f875707"
+  }
+ ],
+ "clones": [
+  {
+   "owner": "0x70997970c51812dc3a010c7d01b50e0d17dc79c8",
+   "clone": "0x2c477dfdb744e3baf87bbde078e21d382bc40700",
+   "strategy": "0x0000000000000000000000000000000000000000",
+   "delegate": "0x0000000000000000000000000000000000000000"
+  },
+  {
+   "owner": "0x3c44cdddb6a900fa2b585dd299e03d12fa4293bc",
+   "clone": "0xeb27b4cb7446ce8d77e2fd71d25a7356cf363361",
+   "strategy": "0xb267c5f8279a939062a20d29ca9b185b61380f10",
+   "delegate": "0x15d34aaf54267db7d7c367839aaf71a00a2c6a65"
+  },
+  {
+   "owner": "0x3c44cdddb6a900fa2b585dd299e03d12fa4293bc",
+   "clone": "0x6fd9a6940a9dc7574c7377855991ddfff7f27718",
+   "strategy": "0x0000000000000000000000000000000000000000",
+   "delegate": "0x0000000000000000000000000000000000000000"
+  },
+  {
+   "owner": "0x90f79bf6eb2c4f870365e785982e1f101e93b906",
+   "clone": "0x571e3b2066630896d994fa8521ba654bfd3c93ee",
+   "strategy": "0x08ab489c878cc3f12e52953ffde61a298359d998",
+   "delegate": "0x9965507d1a55bcc2695c58ba16fb37d819b0a4dc"
+  },
+  {
+   "owner": "0x90f79bf6eb2c4f870365e785982e1f101e93b906",
+   "clone": "0x5c2d64cb57a5f05da44fbe16a9bff70aa49c66ce",
+   "strategy": "0x0000000000000000000000000000000000000000",
+   "delegate": "0x976ea74026e726554db657fa54763abd0c3a0aa9"
+  },
+  {
+   "owner": "0x90f79bf6eb2c4f870365e785982e1f101e93b906",
+   "clone": "0x449264284b572ac8e066cd695b2ec4e9018de1fe",
+   "strategy": "0x121c11ca1b262e7a6ec03243a3ccaf826c3ecf62",
+   "delegate": "0x0000000000000000000000000000000000000000"
+  }
+ ],
+ "actors": {
+  "D": "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266",
+  "O1": "0x70997970c51812dc3a010c7d01b50e0d17dc79c8",
+  "O2": "0x3c44cdddb6a900fa2b585dd299e03d12fa4293bc",
+  "O3": "0x90f79bf6eb2c4f870365e785982e1f101e93b906",
+  "W1": "0x15d34aaf54267db7d7c367839aaf71a00a2c6a65",
+  "W2": "0x9965507d1a55bcc2695c58ba16fb37d819b0a4dc",
+  "T": "0x976ea74026e726554db657fa54763abd0c3a0aa9",
+  "X": "0x14dc79964da2c08b23698b3d3cc7ca32193d9955"
+ }
+}

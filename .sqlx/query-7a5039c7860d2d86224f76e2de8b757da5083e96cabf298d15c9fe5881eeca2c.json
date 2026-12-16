@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT (EXISTS (SELECT 1 FROM account_mismatches WHERE dep = $1 AND account = $2)\n                OR EXISTS (SELECT 1 FROM mismatch_carry WHERE dep = $1 AND clone = $2)) AS \"found!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "found!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Bytea"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "7a5039c7860d2d86224f76e2de8b757da5083e96cabf298d15c9fe5881eeca2c"
+}

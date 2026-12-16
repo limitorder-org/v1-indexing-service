@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE chain_cursor\n            SET status = CASE WHEN live_since_block IS NULL THEN 0 ELSE 1 END, paused_reason = NULL,\n                paused_at_block = NULL, paused_at_log = NULL, updated_at = now()\n          WHERE dep = $1 AND epoch = $2 AND status = 2 AND paused_reason = 'config_changed'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e76a2cf69e9bd6fa051b45d02b380e53b15e0e27b06d5194065b7b545c6a77e9"
+}

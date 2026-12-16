@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM batch_updates WHERE dep = $1 AND block_number > $2 AND block_time >= to_timestamp($3::bigint)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "253563273ff80a3e2561da5bfc4f75e217fed9bc03f2fc9597513693d1c81dc3"
+}

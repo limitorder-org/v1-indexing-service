@@ -1,0 +1,324 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT block_number, log_index, sub_index, seq, extract(epoch FROM block_time)::bigint AS \"time!\", tx_hash,\n                  call_log_index, kind, market_id, version, pos, slot, idx, incarnation, maker, owner, is_bid_before,\n                  is_bid_after, tick_before, tick_after, open_before::text AS \"open_before!\",\n                  open_after::text AS \"open_after!\", filled_paid::text AS \"filled_paid!\", proceeds::text AS \"proceeds!\",\n                  fee::text AS \"fee!\", maker_part::text AS \"maker_part!\", refund::text AS \"refund!\",\n                  escrow::text AS \"escrow!\", give_back::text AS \"give_back!\"\n             FROM order_events\n            WHERE dep = $1 AND owner = $2 AND (kind = ANY($3) OR (kind = ANY($5) AND filled_paid > 0))\n              AND ($4::bigint[] IS NULL OR market_id = ANY($4))\n              AND (block_number, log_index, sub_index, seq) <= ($6, $7, $8, $9) AND block_number >= $10\n            ORDER BY block_number DESC, log_index DESC, sub_index DESC, seq DESC\n            LIMIT $11",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "block_number",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "order_events",
+            "name": "block_number"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "log_index",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "order_events",
+            "name": "log_index"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "sub_index",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "order_events",
+            "name": "sub_index"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "seq",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "order_events",
+            "name": "seq"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "time!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "tx_hash",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "order_events",
+            "name": "tx_hash"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "call_log_index",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "order_events",
+            "name": "call_log_index"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "kind",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "order_events",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "market_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "order_events",
+            "name": "market_id"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "version",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "order_events",
+            "name": "version"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "pos",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "order_events",
+            "name": "pos"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "slot",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "order_events",
+            "name": "slot"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "idx",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "order_events",
+            "name": "idx"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "incarnation",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "order_events",
+            "name": "incarnation"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "maker",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "order_events",
+            "name": "maker"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "owner",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "order_events",
+            "name": "owner"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
+        "name": "is_bid_before",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "order_events",
+            "name": "is_bid_before"
+          }
+        }
+      },
+      {
+        "ordinal": 17,
+        "name": "is_bid_after",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "order_events",
+            "name": "is_bid_after"
+          }
+        }
+      },
+      {
+        "ordinal": 18,
+        "name": "tick_before",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "order_events",
+            "name": "tick_before"
+          }
+        }
+      },
+      {
+        "ordinal": 19,
+        "name": "tick_after",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "order_events",
+            "name": "tick_after"
+          }
+        }
+      },
+      {
+        "ordinal": 20,
+        "name": "open_before!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 21,
+        "name": "open_after!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 22,
+        "name": "filled_paid!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 23,
+        "name": "proceeds!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 24,
+        "name": "fee!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 25,
+        "name": "maker_part!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 26,
+        "name": "refund!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 27,
+        "name": "escrow!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 28,
+        "name": "give_back!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Bytea",
+        "Int2Array",
+        "Int8Array",
+        "Int2Array",
+        "Int8",
+        "Int4",
+        "Int4",
+        "Int2",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      null,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "de6a9e3a017d9a2d3379ccfbd0c49741a48b1cecb1a0a09c75e101b0be1cd672"
+}

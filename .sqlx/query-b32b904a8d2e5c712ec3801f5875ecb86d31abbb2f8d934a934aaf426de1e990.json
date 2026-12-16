@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT d.generation FROM deployments d JOIN chain_cursor c ON c.dep = d.dep WHERE d.dep = $1 AND c.status <> 3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "generation",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "deployments",
+            "name": "generation"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "b32b904a8d2e5c712ec3801f5875ecb86d31abbb2f8d934a934aaf426de1e990"
+}

@@ -1,0 +1,76 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT status, paused_reason, paused_at_block, paused_at_log, live_since_block FROM chain_cursor WHERE dep = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "status",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "chain_cursor",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "paused_reason",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chain_cursor",
+            "name": "paused_reason"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "paused_at_block",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "chain_cursor",
+            "name": "paused_at_block"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "paused_at_log",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "chain_cursor",
+            "name": "paused_at_log"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "live_since_block",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "chain_cursor",
+            "name": "live_since_block"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "2c838962017f6c4b357a503e31b40da6320996a1b5795c2afddbbcecd85d137e"
+}

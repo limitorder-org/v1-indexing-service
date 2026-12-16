@@ -1,0 +1,136 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT b.block_number, b.log_index, extract(epoch FROM b.block_time)::bigint AS \"block_time!\", b.tx_hash,\n                  b.market_id, b.version, b.slot, b.fee::text AS \"fee!\", b.maker_part::text AS \"maker_part!\",\n                  e.orders AS \"orders!\", e.base::text AS \"base!\", e.quote::text AS \"quote!\"\n             FROM batch_updates b\n             CROSS JOIN LATERAL (\n                   SELECT count(*) FILTER (WHERE o.filled_paid > 0) AS orders,\n                          coalesce(sum(o.proceeds) FILTER (WHERE o.is_bid_before), 0) AS base,\n                          coalesce(sum(o.proceeds) FILTER (WHERE NOT o.is_bid_before), 0) AS quote\n                     FROM order_events o\n                    WHERE o.dep = b.dep AND o.owner = b.owner AND o.block_number = b.block_number\n                      AND o.log_index = b.log_index AND o.block_time = b.block_time\n                      AND o.kind BETWEEN 10 AND 14) e\n            WHERE b.dep = $1 AND b.owner = $2 AND ($3::bigint[] IS NULL OR b.market_id = ANY($3))\n              AND (b.block_number, b.log_index) <= ($4, $5) AND b.block_number >= $6 AND e.orders > 0\n            ORDER BY b.block_number DESC, b.log_index DESC LIMIT $7",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "block_number",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "batch_updates",
+            "name": "block_number"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "log_index",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "batch_updates",
+            "name": "log_index"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "block_time!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "tx_hash",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "batch_updates",
+            "name": "tx_hash"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "market_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "batch_updates",
+            "name": "market_id"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "version",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "batch_updates",
+            "name": "version"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "slot",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "batch_updates",
+            "name": "slot"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "fee!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 8,
+        "name": "maker_part!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 9,
+        "name": "orders!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 10,
+        "name": "base!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 11,
+        "name": "quote!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Bytea",
+        "Int8Array",
+        "Int8",
+        "Int4",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      false,
+      false,
+      false,
+      false,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "b1b3164b36f104ac3943d6ec25fea93514b6c00e94ee622b3889adc0a8c93b2e"
+}

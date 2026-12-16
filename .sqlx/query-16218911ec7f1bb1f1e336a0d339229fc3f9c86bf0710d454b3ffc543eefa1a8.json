@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM pair_defaults p USING UNNEST($2::bytea[], $3::bytea[]) AS u(token0, token1)\n          WHERE p.dep = $1 AND p.token0 = u.token0 AND p.token1 = u.token1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "ByteaArray",
+        "ByteaArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "16218911ec7f1bb1f1e336a0d339229fc3f9c86bf0710d454b3ffc543eefa1a8"
+}

@@ -1,0 +1,14 @@
+{
+  "about": "The attribution harness's chain (docs/VERIFICATION.md 2, Setup), written by hand: anvil's parameters and the actors' anvil account indexes. tools/attribution/generate.sh makes the rest of this directory from it and from tools/attribution/Setup.s.sol, whose constants hold the same indexes.",
+  "anvil": {
+    "mnemonic": "test test test test test test test test test test test junk",
+    "chainId": 31337,
+    "genesisTimestamp": 1800000000,
+    "blockTime": 12,
+    "slotsInAnEpoch": 2,
+    "finalLag": 4,
+    "aboutFinalLag": "anvil's finalized block is 2 x slotsInAnEpoch below its head; generate.sh checks it"
+  },
+  "actors": { "D": 0, "O1": 1, "O2": 2, "O3": 3, "W1": 4, "W2": 5, "T": 6, "X": 7 },
+  "aboutActors": "D the book's owner and fee recipient; O1 to O3 the owners; W1 and W2 the wallets; T the third party; X the driver that sends the Sequencer's transactions. O1 to T act through their EOA's delegation to Actor (EIP-7702); D and X do not."
+}

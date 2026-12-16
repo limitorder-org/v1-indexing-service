@@ -1,0 +1,127 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT e.block_number, e.log_index, e.sub_index, e.incarnation, e.seq, e.fee::text AS \"fee!\",\n                  e.maker_part::text AS \"maker_part!\", e.filled_paid::text AS \"filled_paid!\",\n                  e.proceeds::text AS \"proceeds!\", e.refund::text AS \"refund!\", e.escrow::text AS \"escrow!\",\n                  e.give_back::text AS \"give_back!\"\n             FROM order_events e JOIN unnest($2::bigint[], $3::integer[]) AS p(block_number, log_index)\n                  ON e.block_number = p.block_number AND e.log_index = p.log_index\n            WHERE e.dep = $1 AND e.kind BETWEEN 10 AND 14\n            ORDER BY e.block_number, e.log_index, e.sub_index, e.seq",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "block_number",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "order_events",
+            "name": "block_number"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "log_index",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "order_events",
+            "name": "log_index"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "sub_index",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "order_events",
+            "name": "sub_index"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "incarnation",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "order_events",
+            "name": "incarnation"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "seq",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "order_events",
+            "name": "seq"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "fee!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "maker_part!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "filled_paid!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 8,
+        "name": "proceeds!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 9,
+        "name": "refund!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 10,
+        "name": "escrow!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 11,
+        "name": "give_back!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int8Array",
+        "Int4Array"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "3841f7765f40cb8183ec0faab03e4430e3c60e75ef62dbf4eda4f11d09b6c0d9"
+}

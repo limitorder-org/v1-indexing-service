@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM broker_delegates d USING UNNEST($2::bytea[], $3::bytea[]) AS u(c, w)\n          WHERE d.dep = $1 AND d.clone = u.c AND d.who = u.w",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "ByteaArray",
+        "ByteaArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f00ac2906461ab1f4377f3215d706c0138438985d823c176b7c688cd25fa9f14"
+}

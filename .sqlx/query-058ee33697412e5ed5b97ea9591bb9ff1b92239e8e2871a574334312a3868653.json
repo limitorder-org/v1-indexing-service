@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO instance_writer (instance, endpoint, since, epoch, heartbeat_at) VALUES ($1, $2, now(), 1, now())\n         ON CONFLICT (instance) DO UPDATE\n            SET endpoint = EXCLUDED.endpoint, since = now(), epoch = instance_writer.epoch + 1, heartbeat_at = now()\n         RETURNING epoch",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "epoch",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "instance_writer",
+            "name": "epoch"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "058ee33697412e5ed5b97ea9591bb9ff1b92239e8e2871a574334312a3868653"
+}

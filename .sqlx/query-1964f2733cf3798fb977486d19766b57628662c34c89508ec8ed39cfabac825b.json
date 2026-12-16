@@ -1,0 +1,419 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT DISTINCT ON (market_id, version, maker, slot, idx)\n                  market_id, version, maker, slot, idx, incarnation, owner, is_bid, tick, q, placed_tick,\n                  placed_amount::text AS \"placed_amount!\", open::text AS \"open!\", unclaimed::text AS \"unclaimed!\",\n                  filled_total::text AS \"filled_total!\", claimed_total::text AS \"claimed_total!\",\n                  proceeds_base_total::text AS \"proceeds_base_total!\",\n                  proceeds_quote_total::text AS \"proceeds_quote_total!\",\n                  refunded_base_total::text AS \"refunded_base_total!\",\n                  refunded_quote_total::text AS \"refunded_quote_total!\", maker_part_total::text AS \"maker_part_total!\",\n                  status, modifications, queue_block, queue_log_index, queue_sub_index, crossing, created_block,\n                  created_log_index, created_tx, extract(epoch FROM created_time)::bigint AS \"created_time!\",\n                  closed_block, closed_log_index, extract(epoch FROM closed_time)::bigint AS closed_time,\n                  last_fill_block, last_fill_log_index, last_fill_sub_index,\n                  extract(epoch FROM last_fill_time)::bigint AS last_fill_time, last_fill_tx\n             FROM batch_orders WHERE dep = $1 ORDER BY market_id, version, maker, slot, idx, incarnation DESC",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "market_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "batch_orders",
+            "name": "market_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "version",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "batch_orders",
+            "name": "version"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "maker",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "batch_orders",
+            "name": "maker"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "slot",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "batch_orders",
+            "name": "slot"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "idx",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "batch_orders",
+            "name": "idx"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "incarnation",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "batch_orders",
+            "name": "incarnation"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "owner",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "batch_orders",
+            "name": "owner"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "is_bid",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "batch_orders",
+            "name": "is_bid"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "tick",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "batch_orders",
+            "name": "tick"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "q",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "batch_orders",
+            "name": "q"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "placed_tick",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "batch_orders",
+            "name": "placed_tick"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "placed_amount!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 12,
+        "name": "open!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 13,
+        "name": "unclaimed!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 14,
+        "name": "filled_total!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 15,
+        "name": "claimed_total!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 16,
+        "name": "proceeds_base_total!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 17,
+        "name": "proceeds_quote_total!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 18,
+        "name": "refunded_base_total!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 19,
+        "name": "refunded_quote_total!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 20,
+        "name": "maker_part_total!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 21,
+        "name": "status",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "batch_orders",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "ordinal": 22,
+        "name": "modifications",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "batch_orders",
+            "name": "modifications"
+          }
+        }
+      },
+      {
+        "ordinal": 23,
+        "name": "queue_block",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "batch_orders",
+            "name": "queue_block"
+          }
+        }
+      },
+      {
+        "ordinal": 24,
+        "name": "queue_log_index",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "batch_orders",
+            "name": "queue_log_index"
+          }
+        }
+      },
+      {
+        "ordinal": 25,
+        "name": "queue_sub_index",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "batch_orders",
+            "name": "queue_sub_index"
+          }
+        }
+      },
+      {
+        "ordinal": 26,
+        "name": "crossing",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "batch_orders",
+            "name": "crossing"
+          }
+        }
+      },
+      {
+        "ordinal": 27,
+        "name": "created_block",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "batch_orders",
+            "name": "created_block"
+          }
+        }
+      },
+      {
+        "ordinal": 28,
+        "name": "created_log_index",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "batch_orders",
+            "name": "created_log_index"
+          }
+        }
+      },
+      {
+        "ordinal": 29,
+        "name": "created_tx",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "batch_orders",
+            "name": "created_tx"
+          }
+        }
+      },
+      {
+        "ordinal": 30,
+        "name": "created_time!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 31,
+        "name": "closed_block",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "batch_orders",
+            "name": "closed_block"
+          }
+        }
+      },
+      {
+        "ordinal": 32,
+        "name": "closed_log_index",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "batch_orders",
+            "name": "closed_log_index"
+          }
+        }
+      },
+      {
+        "ordinal": 33,
+        "name": "closed_time",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 34,
+        "name": "last_fill_block",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "batch_orders",
+            "name": "last_fill_block"
+          }
+        }
+      },
+      {
+        "ordinal": 35,
+        "name": "last_fill_log_index",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "batch_orders",
+            "name": "last_fill_log_index"
+          }
+        }
+      },
+      {
+        "ordinal": 36,
+        "name": "last_fill_sub_index",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "batch_orders",
+            "name": "last_fill_sub_index"
+          }
+        }
+      },
+      {
+        "ordinal": 37,
+        "name": "last_fill_time",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 38,
+        "name": "last_fill_tx",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "batch_orders",
+            "name": "last_fill_tx"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+      null,
+      true,
+      true,
+      null,
+      true,
+      true,
+      true,
+      null,
+      true
+    ]
+  },
+  "hash": "1964f2733cf3798fb977486d19766b57628662c34c89508ec8ed39cfabac825b"
+}

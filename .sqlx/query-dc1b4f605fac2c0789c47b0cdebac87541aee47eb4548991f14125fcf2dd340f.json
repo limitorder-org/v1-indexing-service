@@ -1,0 +1,49 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT strategy, pair_id, count(*) AS \"trips!\"\n             FROM flips\n            WHERE dep = $1 AND strategy = ANY($2) AND round_trip AND block_time > to_timestamp($3::bigint)\n            GROUP BY strategy, pair_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "strategy",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "flips",
+            "name": "strategy"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "pair_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "flips",
+            "name": "pair_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "trips!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "ByteaArray",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "dc1b4f605fac2c0789c47b0cdebac87541aee47eb4548991f14125fcf2dd340f"
+}

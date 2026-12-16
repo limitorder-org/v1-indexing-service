@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE chain_cursor SET status = CASE WHEN live_since_block IS NULL THEN 0 ELSE 1 END, paused_reason = NULL,\n                paused_at_block = NULL, paused_at_log = NULL, updated_at = now()\n          WHERE dep = $1 AND epoch = $2 AND status = 2 AND paused_reason = $3\n            AND paused_at_block IS NOT DISTINCT FROM $4 AND paused_at_log IS NOT DISTINCT FROM $5\n         RETURNING status",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "status",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "chain_cursor",
+            "name": "status"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int8",
+        "Text",
+        "Int8",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "788a791c324c3a753e1b24e98c8f927db860e0d8a680fa450b57f7f547a1d624"
+}

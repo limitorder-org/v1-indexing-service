@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO warm_ranges (dep, market_id, version, from_pos, n, block_number, log_index)\n         SELECT $1, u.* FROM UNNEST($2::bigint[], $3::integer[], $4::bigint[], $5::bigint[], $6::bigint[],\n                                    $7::integer[]) AS u(market_id, version, from_pos, n, block_number, log_index)\n         ON CONFLICT (dep, market_id, version, from_pos, block_number, log_index) DO UPDATE SET n = EXCLUDED.n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int8Array",
+        "Int4Array",
+        "Int8Array",
+        "Int8Array",
+        "Int8Array",
+        "Int4Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "569e3e526fb92b5115e173d4e7acb988ae5106e45adc4860e75d26ec0ed07592"
+}

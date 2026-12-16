@@ -1,0 +1,403 @@
+//! A deployment's pipeline task (SYNC.md 1, 2.1, 3.6, 6.1, 7.6, 7.8, 10.1): rounds one after another in catch-up mode,
+//! or the live mode at once after a planned handover that prepared the deployment, with its inputs; an
+//! idle round waits for a new head, `fetch.poll_ms` or the next `newHeads` of `rpc_ws`, whichever comes first; a failed
+//! round is retried with the backoff of 2.5, counted per batch. In `live` status, a round whose batch ends at its head,
+//! or that finds the cursor at the head, hands over to the live mode (`live.rs`), which hands back when it falls
+//! behind, its queue fills or a read pauses the deployment (10.1). Disagreeing providers pause the deployment as 3.6 says: at once on a
+//! finalized block, after `max_disagreement_secs` on the tail; too few answers pause it with `rpc_unavailable` and
+//! retry every 60 s. It ends on a pause that needs an operator, on losing its epoch (the process then exits with code
+//! 3), or once `cancel` fires: between two rounds, or in a round whose reads it abandons (7.6).
+
+use olobook_core::state::DeploymentState;
+use std::time::Duration;
+use tokio::sync::{Notify, mpsc};
+use tokio_util::sync::CancellationToken;
+
+use super::batch::BatchError;
+use super::control::{self, Asked, Control, Hooks};
+use super::instructions::BlockInput;
+use super::live::{Live, LiveEnd, REPORT};
+use super::pause::PauseReason;
+use super::round::{Pipeline, Step};
+use crate::backoff;
+use crate::clock::Clock;
+use crate::fetch::RangeError;
+use crate::rpc::RpcTransport;
+use crate::rpc::agree::AgreeError;
+use crate::store::StoreError;
+use crate::store::cursor::{CursorStatus, PauseRow};
+
+/// How often a deployment paused with `rpc_unavailable` tries again (SYNC.md 3.6).
+pub const UNAVAILABLE_RETRY: Duration = Duration::from_secs(60);
+
+/// Why a pipeline task ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ended {
+    /// The process is shutting down (SYNC.md 7.6).
+    Cancelled,
+    /// A pause only an operator lifts (SYNC.md 6.4).
+    Paused(PauseRow),
+    /// Another writer holds the deployment (SYNC.md 6.2, 7.2).
+    Fenced,
+    /// The executor asked it to stop (SYNC.md 7.4, `resync-chain` step 2).
+    Stopped,
+}
+
+/// The waits of a pipeline task.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Waits {
+    /// An idle round's wait for a new head (`fetch.poll_ms`).
+    pub poll: Duration,
+    /// How long a disagreement on the tail may last before the deployment pauses (`max_disagreement_secs`).
+    pub max_disagreement_secs: u64,
+}
+
+/// What a failed round means for the task (SYNC.md 3.6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Failure {
+    Unavailable,
+    FinalizedDisagreement,
+    Disagreement,
+    Other,
+}
+
+fn agree_failure(error: &AgreeError, finalized: bool) -> Failure {
+    match error {
+        AgreeError::Unavailable { .. } => Failure::Unavailable,
+        AgreeError::Disagreement { .. } if finalized => Failure::FinalizedDisagreement,
+        AgreeError::Disagreement { .. } => Failure::Disagreement,
+        AgreeError::Split { .. } => Failure::Other,
+    }
+}
+
+fn failure(error: &BatchError) -> Failure {
+    match error {
+        BatchError::FinalRead(RangeError::Agree(agree)) => agree_failure(agree, true),
+        BatchError::Range(RangeError::Agree(agree)) | BatchError::Read(agree) => {
+            agree_failure(agree, false)
+        }
+        BatchError::FinalRead(_)
+        | BatchError::Range(_)
+        | BatchError::Apply(_)
+        | BatchError::Store(_)
+        | BatchError::NotCommitted
+        | BatchError::Journal(_)
+        | BatchError::Publish(_)
+        | BatchError::Cancelled => Failure::Other,
+    }
+}
+
+/// How a wait ended.
+enum Wake {
+    /// `cancel` fired.
+    Cancelled,
+    /// The wait elapsed, or a head came (SYNC.md 2.1).
+    Elapsed,
+    /// The executor asked something.
+    Control(Control),
+}
+
+/// Waits `wait`, or until `cancel` fires or a request comes; an idle round's wait also ends on the next head of
+/// `rpc_ws` (SYNC.md 2.1: whichever comes first). It calls `report` as long as it waits (API.md 2.2).
+async fn wait_or_cancel(
+    wait: Duration,
+    cancel: &CancellationToken,
+    heads: Option<&Notify>,
+    controls: Option<&mut mpsc::Receiver<Control>>,
+    report: &(dyn Fn() + Sync),
+) -> Wake {
+    let head = async {
+        match heads {
+            Some(heads) => heads.notified().await,
+            None => std::future::pending().await,
+        }
+    };
+    let control = async {
+        match controls {
+            Some(controls) => match controls.recv().await {
+                Some(control) => control,
+                // the writer is going: only `cancel` ends the wait now
+                None => std::future::pending().await,
+            },
+            None => std::future::pending().await,
+        }
+    };
+    let ended = async {
+        tokio::select! {
+            () = cancel.cancelled() => Wake::Cancelled,
+            () = tokio::time::sleep(wait) => Wake::Elapsed,
+            () = head => Wake::Elapsed,
+            control = control => Wake::Control(control),
+        }
+    };
+    let mut ended = std::pin::pin!(ended);
+    loop {
+        match tokio::time::timeout(REPORT, &mut ended).await {
+            Ok(wake) => return wake,
+            Err(_) => report(),
+        }
+    }
+}
+
+/// Serves the requests already waiting; the first that asks more than to continue.
+pub(super) fn serve_waiting(
+    hooks: &mut Hooks<'_>,
+    state: &DeploymentState,
+    status: CursorStatus,
+) -> Asked {
+    loop {
+        let Some(control) = hooks.controls.as_mut().and_then(|c| c.try_recv().ok()) else {
+            return Asked::Continue;
+        };
+        match control::serve(control, state, status, hooks) {
+            Asked::Continue => {}
+            asked @ (Asked::Stop | Asked::Pause(_)) => return asked,
+        }
+    }
+}
+
+/// What the run loop does with a request's ask: none, or its end.
+pub(super) async fn act<T: RpcTransport>(
+    pipeline: &mut Pipeline<'_, T>,
+    asked: Asked,
+) -> Option<Result<Ended, BatchError>> {
+    match asked {
+        Asked::Continue => None,
+        Asked::Stop => Some(Ok(Ended::Stopped)),
+        Asked::Pause(row) => Some(
+            pipeline
+                .pause(row.clone())
+                .await
+                .map(|_| Ended::Paused(row)),
+        ),
+    }
+}
+
+/// The retry state of failed rounds, and of the live mode's reads and commits.
+#[derive(Debug, Default)]
+pub(super) struct Retries {
+    failures: u32,
+    disagreeing_since: Option<u64>,
+}
+
+impl Retries {
+    pub(super) fn reset(&mut self) {
+        self.failures = 0;
+        self.disagreeing_since = None;
+    }
+
+    fn backoff(&mut self) -> Duration {
+        let wait = backoff::delay(self.failures);
+        // the backoff caps at 15 s long before u32::MAX failures
+        self.failures = self.failures.saturating_add(1);
+        wait
+    }
+}
+
+/// What a failed round means: the wait before the next, or the task's end (SYNC.md 3.6).
+pub(super) async fn after_failure<T: RpcTransport>(
+    pipeline: &mut Pipeline<'_, T>,
+    error: BatchError,
+    retries: &mut Retries,
+    (clock, waits): (&dyn Clock, Waits),
+) -> Result<Duration, Result<Ended, BatchError>> {
+    tracing::warn!(dep = pipeline.context.deployment.dep, %error, failures = retries.failures, "round failed");
+    match failure(&error) {
+        Failure::Unavailable => {
+            if !pipeline.unavailable {
+                pipeline
+                    .pause(PauseReason::RpcUnavailable.row())
+                    .await
+                    .map_err(Err)?;
+                pipeline.unavailable = true;
+            }
+            Ok(UNAVAILABLE_RETRY)
+        }
+        Failure::FinalizedDisagreement => {
+            let row = PauseReason::RpcDisagreementFinalized.row();
+            Err(pipeline
+                .pause(row.clone())
+                .await
+                .map(|_| Ended::Paused(row)))
+        }
+        Failure::Disagreement => {
+            let now = clock.unix_now();
+            let since = *retries.disagreeing_since.get_or_insert(now);
+            // a clock set back reads as no time passed, which only delays the pause
+            if now.saturating_sub(since) >= waits.max_disagreement_secs {
+                let row = PauseReason::RpcDisagreement.row();
+                return Err(pipeline
+                    .pause(row.clone())
+                    .await
+                    .map(|_| Ended::Paused(row)));
+            }
+            Ok(retries.backoff())
+        }
+        Failure::Other => Ok(retries.backoff()),
+    }
+}
+
+/// Runs the deployment's rounds until it pauses for an operator, loses its epoch, is asked to stop, or `cancel`
+/// fires. A defect of the journal or of a publish after a commit ends it with its error: the process restarts from
+/// the database. Between two rounds it serves the executor's requests and, after a commit, the daily export's hook.
+pub async fn run<T: RpcTransport>(
+    pipeline: &mut Pipeline<'_, T>,
+    state: DeploymentState,
+    clock: &dyn Clock,
+    (waits, live): (Waits, Option<&Live<T>>),
+    cancel: &CancellationToken,
+    hooks: &mut Hooks<'_>,
+) -> (DeploymentState, Result<Ended, BatchError>) {
+    run_from(pipeline, (state, None), clock, (waits, live), cancel, hooks).await
+}
+
+/// [`run`], which starts in the live mode at once, with `seeded` as its first taken inputs, when a planned handover's
+/// successor prepared the deployment (SYNC.md 7.8, 10.1); in catch-up mode otherwise.
+pub async fn run_from<T: RpcTransport>(
+    pipeline: &mut Pipeline<'_, T>,
+    (mut state, seeded): (DeploymentState, Option<Vec<BlockInput>>),
+    clock: &dyn Clock,
+    (waits, live): (Waits, Option<&Live<T>>),
+    cancel: &CancellationToken,
+    hooks: &mut Hooks<'_>,
+) -> (DeploymentState, Result<Ended, BatchError>) {
+    // SYNC.md 9: 0 in catch-up mode, which every pipeline starts in but a planned handover's prepared one (10.1);
+    // paused while `rpc_unavailable`, the one pause a pipeline runs under, until a round lifts it (3.6)
+    let label = crate::metrics::chain(pipeline.context.deployment.config.chain_id);
+    crate::metrics::live_mode(&label, false);
+    crate::metrics::paused(&label, pipeline.unavailable);
+    if let (Some(live), Some(seeded)) = (live, seeded)
+        && pipeline.status == CursorStatus::Live
+        && !pipeline.unavailable
+    {
+        // SYNC.md 10.3: a known head far above the cursor is set back to it
+        enter_at(live, state.book().cursor().block);
+        let (next, end) = super::live::run(
+            pipeline,
+            (state, seeded),
+            live,
+            (clock, waits, cancel, &mut *hooks),
+        )
+        .await;
+        state = next;
+        if let LiveEnd::End(end) = end {
+            return (state, end);
+        }
+    }
+    rounds(pipeline, state, clock, (waits, live), cancel, hooks).await
+}
+
+/// SYNC.md 10.1, 10.3: the known head at an entry into the live mode at the cursor `head`, the head the round that
+/// hands over agreed on or the cursor a planned handover's successor prepared from: more than `max_lag_blocks` above
+/// it is set back to it.
+fn enter_at<T: RpcTransport>(live: &Live<T>, head: u64) {
+    live.heads
+        .reset_known(head, u64::from(live.settings.max_lag_blocks));
+}
+
+/// The rounds, and the live mode each one at the head hands over to, until the task ends (SYNC.md 10.1).
+async fn rounds<T: RpcTransport>(
+    pipeline: &mut Pipeline<'_, T>,
+    mut state: DeploymentState,
+    clock: &dyn Clock,
+    (waits, live): (Waits, Option<&Live<T>>),
+    cancel: &CancellationToken,
+    hooks: &mut Hooks<'_>,
+) -> (DeploymentState, Result<Ended, BatchError>) {
+    let mut retries = Retries::default();
+    let wake = live.map(|live| live.heads.wake());
+    loop {
+        if cancel.is_cancelled() {
+            return (state, Ok(Ended::Cancelled));
+        }
+        (hooks.on_round)();
+        let (next, step) = pipeline.step(state).await;
+        state = next;
+        if matches!(step, Ok(Step::Committed { .. })) {
+            (hooks.after_commit)(&state, pipeline.status);
+        }
+        let asked = serve_waiting(hooks, &state, pipeline.status);
+        if let Some(end) = act(pipeline, asked).await {
+            return (state, end);
+        }
+        // SYNC.md 10.1: a round at its head in `live` status hands over to the live mode
+        let at_head = matches!(step, Ok(Step::Committed { at_head: true, .. } | Step::Idle));
+        if let Some(live) = live
+            .filter(|_| at_head && pipeline.status == CursorStatus::Live && !pipeline.unavailable)
+        {
+            // the round ended at its agreed head, the cursor: a known head far above it starts there
+            enter_at(live, state.book().cursor().block);
+            let (next, end) = super::live::run(
+                pipeline,
+                (state, Vec::new()),
+                live,
+                (clock, waits, cancel, &mut *hooks),
+            )
+            .await;
+            state = next;
+            match end {
+                LiveEnd::Handover(_) => {
+                    retries.reset();
+                    continue;
+                }
+                LiveEnd::End(end) => return (state, end),
+            }
+        }
+        let idle = matches!(step, Ok(Step::Idle));
+        let wait = match step {
+            Ok(Step::Committed { .. } | Step::RolledBack { .. }) => {
+                retries.reset();
+                continue;
+            }
+            Ok(Step::Idle) => {
+                retries.reset();
+                waits.poll
+            }
+            Ok(Step::Paused(row)) => return (state, Ok(Ended::Paused(row))),
+            Err(BatchError::Store(StoreError::Fenced { .. })) => return (state, Ok(Ended::Fenced)),
+            Err(BatchError::Cancelled) => return (state, Ok(Ended::Cancelled)),
+            Err(error @ (BatchError::Journal(_) | BatchError::Publish(_))) => {
+                return (state, Err(error));
+            }
+            Err(error) => {
+                match after_failure(pipeline, error, &mut retries, (clock, waits)).await {
+                    Ok(wait) => wait,
+                    Err(end) => return (state, end),
+                }
+            }
+        };
+        let woken = wake.as_deref().filter(|_| idle);
+        let report = hooks.on_round;
+        match wait_or_cancel(wait, cancel, woken, hooks.controls.as_deref_mut(), report).await {
+            Wake::Cancelled => return (state, Ok(Ended::Cancelled)),
+            Wake::Elapsed => {}
+            Wake::Control(control) => {
+                let asked = control::serve(control, &state, pipeline.status, hooks);
+                if let Some(end) = act(pipeline, asked).await {
+                    return (state, end);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+    use tokio::time::Instant;
+
+    /// Spec: API 2.2 (a task reports while it waits between two rounds), SYNC 3.6 (the 60 s before a deployment paused
+    /// with `rpc_unavailable` tries again)
+    #[tokio::test(start_paused = true)]
+    async fn a_wait_between_two_rounds_reports() {
+        let start = Instant::now();
+        let reports = Mutex::new(Vec::new());
+        let report = || reports.lock().unwrap().push(start.elapsed().as_secs());
+        let cancel = CancellationToken::new();
+        let woken = wait_or_cancel(UNAVAILABLE_RETRY, &cancel, None, None, &report).await;
+        assert!(matches!(woken, Wake::Elapsed));
+        assert_eq!(start.elapsed().as_secs(), 60);
+        assert_eq!(*reports.lock().unwrap(), vec![10, 20, 30, 40, 50]);
+    }
+}

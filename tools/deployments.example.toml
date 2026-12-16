@@ -1,0 +1,110 @@
+# The deployments the fork test (tools/fork) and the provider probe (tools/probe) run against, as tools/deployments.rs
+# reads them: copy this file to tools/deployments.toml, or name another file in OLOBOOK_DEPLOYMENTS, and give it your
+# own deployment's contracts and start blocks. The contracts below are placeholders; the chains' tokens, holder
+# searches, waits and depths are those of the chains named.
+
+# A deployment's four contracts (CONFIG.md 3.4), which each deployment below names by `contracts`: one set may be
+# deployed at the same addresses on several chains.
+[contracts.example]
+book = "0x00000000000000000000000000000000000000b0"
+router = "0x00000000000000000000000000000000000000a0"
+broker_factory = "0x00000000000000000000000000000000000000bf"
+flip_strategy_factory = "0x00000000000000000000000000000000000000ff"
+
+# A store of published snapshots (STATE.md 8.2): its base URL, under which a deployment's pointer is
+# <url>/<chainId>/<book>/latest.json, and the PEM of the public key its manifests are signed with (STATE.md 8.5), as
+# in every importer's `snapshot_pubkey`. Needed only by a fork deployment with `from_snapshot`, and by
+# OLOBOOK_FORK_SNAPSHOT.
+[snapshots]
+url = "https://snapshots.example.org"
+pubkey = """
+-----BEGIN PUBLIC KEY-----
+(the store's manifest signing key, PEM)
+-----END PUBLIC KEY-----
+"""
+
+# The fork test's deployments: `tools/fork/run.sh <name>` (VERIFICATION.md 6). `start_blocks` are each contract's
+# deployment block; `wrapped_native` the chain's wrapped native token; `new_tokens` the tokens a new market may list,
+# the first one the book has not registered; `price` a price near the market's own, [mantissa, exp10] quote tokens a
+# base token (OLO_INDEXING 1.2's grid), that the run's orders rest around; `holders` where the holder search reads a
+# token's Transfers: its windows' blocks, the first one's and the widest's, and the blocks back from the head it reads
+# at most. A token that trades on mainnet logs many transfers a block, and their latest are enough; one that seldom
+# trades needs the wide windows. `from_snapshot = true` starts the run's processes from the store's published snapshot
+# of the deployment, which a deployment with a long history needs, since a replay from the start blocks would outlast
+# the fork's head; without it they replay from the start blocks.
+
+# Ethereum: its WETH; USDC, WBTC, DAI, LINK; the holder search's windows about 2 minutes, 1.7 hours and 33 hours of
+# its blocks.
+[fork.ethereum]
+chain_id = 1
+contracts = "example"
+start_blocks = { book = 24_000_000, router = 24_000_010, broker_factory = 24_000_020, flip_strategy_factory = 24_000_030 }
+wrapped_native = "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2"
+new_tokens = [
+  "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+  "0x2260FAC5E5542a773Aa44fBCfeDf7C193bc2C599",
+  "0x6B175474E89094C44Da98b954EedeAC495271d0F",
+  "0x514910771AF9Ca656af840dff83E8264EcF986CA",
+]
+price = [300_000, -2]
+holders = { windows = [10, 500], reach = 10_000 }
+from_snapshot = true
+
+# Robinhood Chain: its WETH; USDe. At its about 9.7 blocks a second Ethereum's windows would be 1 s, 52 s and 17
+# minutes: about 10 s first, at most 10,000 blocks (a common limit of one eth_getLogs, about 17 minutes), and about a
+# day.
+[fork.robinhood]
+chain_id = 4663
+contracts = "example"
+start_blocks = { book = 130_000_000, router = 130_000_100, broker_factory = 130_000_200, flip_strategy_factory = 130_000_300 }
+wrapped_native = "0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73"
+new_tokens = ["0x5d3a1Ff2b6BAb83b63cd9AD0787074081a52ef34"]
+price = [300_000, -2]
+holders = { windows = [100, 10_000], reach = 1_000_000 }
+
+# Base: its WETH; cbBTC (8 decimals), USDbC (6), DAI (18), AERO (18). At its about 5 blocks a second Ethereum's
+# windows would be 2 s, 100 s and 33 minutes: about 4 s first, at most 1,000 blocks (about 3.3 minutes), and about 67
+# minutes.
+[fork.base]
+chain_id = 8453
+contracts = "example"
+start_blocks = { book = 60_000_000, router = 60_000_100, broker_factory = 60_000_200, flip_strategy_factory = 60_000_300 }
+wrapped_native = "0x4200000000000000000000000000000000000006"
+new_tokens = [
+  "0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf",
+  "0xd9aAEc86B65D86f6A7B5B1b0c42FFA531710b6CA",
+  "0x50c5725949A6F0c72E6C4a641F24049A917DB0Cb",
+  "0x940181a94A35A4569E4529A3CDfB74e38FD98631",
+]
+price = [300_000, -2]
+holders = { windows = [20, 1_000], reach = 20_000 }
+
+# The provider probe's deployments: `tools/probe/run.sh <name>` (VERIFICATION.md 7). Only the chain and the book are
+# read (the book's owner(), the state depth's check); the other contracts name the deployment. `wait_secs` is how long
+# the WebSocket's heads are waited for, long enough for a few blocks at the chain's block time (Ethereum 12 s,
+# Robinhood Chain about 0.1 s, Base about 0.2 s); `state_depth` how far below a provider's head the state is read: the
+# depth the verification reads it at (STATE.md 9.2, the confirmed block), with room.
+
+# Ethereum, whose `finality` is "finalized": 100 blocks, below its finalized block (64 to 95 blocks behind, two to
+# three epochs), and within the 128 latest blocks whose state a geth full node keeps.
+[probe.ethereum]
+chain_id = 1
+contracts = "example"
+wait_secs = 90
+state_depth = 100
+
+# Robinhood Chain, configured with the depth 64 rather than a tag (its finalized block lags about 20 minutes): 2,000
+# blocks, about 3.4 minutes at its about 9.7 blocks a second.
+[probe.robinhood]
+chain_id = 4663
+contracts = "example"
+wait_secs = 10
+state_depth = 2_000
+
+# Base, configured with the depth 64 too (its finalized block lags 18 to 25 minutes, 5,500 to 7,600 blocks): 1,000
+# blocks, about 3.3 minutes at its about 5 blocks a second.
+[probe.base]
+chain_id = 8453
+contracts = "example"
+wait_secs = 20
+state_depth = 1_000
