@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO book_settings (dep, owner, pending_owner, fee_recipient, listing_fee, global_fee_floor_ppm,\n                                    global_maker_bps, native_fees)\n         VALUES ($1, $2, $3, $4, $5::text::numeric, $6, $7, $8::text::numeric)\n         ON CONFLICT (dep) DO UPDATE SET\n           (owner, pending_owner, fee_recipient, listing_fee, global_fee_floor_ppm, global_maker_bps, native_fees) =\n           (EXCLUDED.owner, EXCLUDED.pending_owner, EXCLUDED.fee_recipient, EXCLUDED.listing_fee,\n            EXCLUDED.global_fee_floor_ppm, EXCLUDED.global_maker_bps, EXCLUDED.native_fees)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Bytea",
+        "Bytea",
+        "Bytea",
+        "Text",
+        "Int4",
+        "Int4",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b73267c0ee262030ca31c72ebf115671197578658f95b871645e37b4acafa957"
+}

@@ -1,0 +1,119 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT market_id, version, fee_ppm, maker_bps, cause, block_number, log_index, tx_hash,\n                  extract(epoch FROM block_time)::bigint AS \"block_time!\"\n             FROM market_versions WHERE dep = $1 ORDER BY market_id, version",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "market_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "market_versions",
+            "name": "market_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "version",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "market_versions",
+            "name": "version"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "fee_ppm",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "market_versions",
+            "name": "fee_ppm"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "maker_bps",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "market_versions",
+            "name": "maker_bps"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "cause",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "market_versions",
+            "name": "cause"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "block_number",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "market_versions",
+            "name": "block_number"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "log_index",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "market_versions",
+            "name": "log_index"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "tx_hash",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "market_versions",
+            "name": "tx_hash"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "block_time!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "9afe9161ac9c2d52c3f4b003f8ec87021883b38f8d87937794d239d4ebd99c33"
+}

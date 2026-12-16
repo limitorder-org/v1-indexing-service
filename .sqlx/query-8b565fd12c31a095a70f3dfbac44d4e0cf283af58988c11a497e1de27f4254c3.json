@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM batch_orders o\n          USING UNNEST($2::bigint[], $3::integer[], $4::bytea[], $5::integer[], $6::smallint[], $7::integer[])\n             AS u(m, v, k, s, x, i)\n          WHERE o.dep = $1 AND o.market_id = u.m AND o.version = u.v AND o.maker = u.k AND o.slot = u.s\n            AND o.idx = u.x AND o.incarnation = u.i",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int8Array",
+        "Int4Array",
+        "ByteaArray",
+        "Int4Array",
+        "Int2Array",
+        "Int4Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8b565fd12c31a095a70f3dfbac44d4e0cf283af58988c11a497e1de27f4254c3"
+}

@@ -1,0 +1,212 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT block_number, log_index, extract(epoch FROM block_time)::bigint AS \"block_time!\", tx_hash, strategy,\n                  clone, owner, pair_id, kind, market_id, version, bid_pos, ask_pos, bid_tick, ask_tick,\n                  bid_amount::text AS \"bid_amount!\", ask_amount::text AS \"ask_amount!\"\n             FROM flip_pair_events\n            WHERE dep = $1 AND owner = $2 AND kind = ANY($3) AND ($4::bigint[] IS NULL OR market_id = ANY($4))\n              AND (block_number, log_index) <= ($5, $6) AND block_number >= $7\n            ORDER BY block_number DESC, log_index DESC LIMIT $8",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "block_number",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "flip_pair_events",
+            "name": "block_number"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "log_index",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "flip_pair_events",
+            "name": "log_index"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "block_time!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "tx_hash",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "flip_pair_events",
+            "name": "tx_hash"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "strategy",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "flip_pair_events",
+            "name": "strategy"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "clone",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "flip_pair_events",
+            "name": "clone"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "owner",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "flip_pair_events",
+            "name": "owner"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "pair_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "flip_pair_events",
+            "name": "pair_id"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "kind",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "flip_pair_events",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "market_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "flip_pair_events",
+            "name": "market_id"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "version",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "flip_pair_events",
+            "name": "version"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "bid_pos",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "flip_pair_events",
+            "name": "bid_pos"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "ask_pos",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "flip_pair_events",
+            "name": "ask_pos"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "bid_tick",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "flip_pair_events",
+            "name": "bid_tick"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "ask_tick",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "flip_pair_events",
+            "name": "ask_tick"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "bid_amount!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 16,
+        "name": "ask_amount!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Bytea",
+        "Int2Array",
+        "Int8Array",
+        "Int8",
+        "Int4",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "75b2a7eb11970684352b79ac0cb67930e115ac5690d1d24e9a06a6e1854401f4"
+}

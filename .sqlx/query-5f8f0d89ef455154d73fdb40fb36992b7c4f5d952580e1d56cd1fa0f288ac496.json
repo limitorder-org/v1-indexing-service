@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM warm_ranges w\n          USING UNNEST($2::bigint[], $3::integer[], $4::bigint[], $5::bigint[], $6::integer[])\n             AS u(market_id, version, from_pos, block_number, log_index)\n          WHERE w.dep = $1 AND w.market_id = u.market_id AND w.version = u.version AND w.from_pos = u.from_pos\n            AND w.block_number = u.block_number AND w.log_index = u.log_index",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int8Array",
+        "Int4Array",
+        "Int8Array",
+        "Int8Array",
+        "Int4Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5f8f0d89ef455154d73fdb40fb36992b7c4f5d952580e1d56cd1fa0f288ac496"
+}

@@ -1,0 +1,71 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT block_number, block_hash, extract(epoch FROM block_time)::bigint AS \"block_time!\",\n                  finalized_number, finalized_hash\n             FROM chain_cursor WHERE dep = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "block_number",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "chain_cursor",
+            "name": "block_number"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "block_hash",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "chain_cursor",
+            "name": "block_hash"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "block_time!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "finalized_number",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "chain_cursor",
+            "name": "finalized_number"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "finalized_hash",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "chain_cursor",
+            "name": "finalized_hash"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      false,
+      false
+    ]
+  },
+  "hash": "3b9666a1153d75fb2a004dcef34bc1d9f3ae09b09e95456c79b65974c34a3c97"
+}

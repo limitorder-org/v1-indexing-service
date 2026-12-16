@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM deployments WHERE dep = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a4e8a6fc4c12e9c92f1c1b6cc2b3807d004c2230a1380b959ae754f6706e185a"
+}

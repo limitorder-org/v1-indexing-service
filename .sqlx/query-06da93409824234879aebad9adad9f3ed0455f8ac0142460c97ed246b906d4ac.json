@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT coalesce(extract(epoch FROM now() - min(requested_at)), 0)::bigint AS \"age!\"\n             FROM commands WHERE instance = $1 AND status = 0",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "age!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "06da93409824234879aebad9adad9f3ed0455f8ac0142460c97ed246b906d4ac"
+}

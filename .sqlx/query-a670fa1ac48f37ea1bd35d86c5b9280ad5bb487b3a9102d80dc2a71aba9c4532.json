@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM pool_orders o\n          USING UNNEST($2::bigint[], $3::integer[], $4::bigint[], $5::integer[]) AS u(m, v, p, i)\n          WHERE o.dep = $1 AND o.market_id = u.m AND o.version = u.v AND o.pos = u.p AND o.incarnation = u.i",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int8Array",
+        "Int4Array",
+        "Int8Array",
+        "Int4Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a670fa1ac48f37ea1bd35d86c5b9280ad5bb487b3a9102d80dc2a71aba9c4532"
+}

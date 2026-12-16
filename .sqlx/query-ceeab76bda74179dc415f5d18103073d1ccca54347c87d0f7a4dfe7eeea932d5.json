@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM market_versions v USING UNNEST($2::bigint[], $3::integer[]) AS u(market_id, version)\n          WHERE v.dep = $1 AND v.market_id = u.market_id AND v.version = u.version",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int8Array",
+        "Int4Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ceeab76bda74179dc415f5d18103073d1ccca54347c87d0f7a4dfe7eeea932d5"
+}

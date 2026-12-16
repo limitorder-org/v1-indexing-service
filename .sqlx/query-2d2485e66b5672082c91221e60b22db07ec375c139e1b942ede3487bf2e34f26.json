@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE chain_cursor\n            SET block_number = $5, block_hash = $6, block_time = to_timestamp($7::bigint),\n                finalized_number = $8, finalized_hash = $9, status = $10,\n                live_since_block = coalesce(live_since_block, $11), updated_at = now()\n          WHERE dep = $1 AND epoch = $2 AND block_number = $3 AND block_hash = $4",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int8",
+        "Int8",
+        "Bytea",
+        "Int8",
+        "Bytea",
+        "Int8",
+        "Int8",
+        "Bytea",
+        "Int2",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2d2485e66b5672082c91221e60b22db07ec375c139e1b942ede3487bf2e34f26"
+}

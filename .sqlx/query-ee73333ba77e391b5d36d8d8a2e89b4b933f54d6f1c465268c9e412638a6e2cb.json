@@ -1,0 +1,134 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT e.block_number, e.log_index, extract(epoch FROM e.block_time)::bigint AS \"time!\",\n                  e.tx_hash AS \"tx!\", e.market_id, e.version, e.maker, e.slot AS \"slot!\",\n                  sum(e.filled_paid)::text AS \"filled!\", count(*) AS \"orders!\",\n                  (SELECT b.maker_part::text FROM batch_updates b\n                    WHERE b.dep = e.dep AND b.block_number = e.block_number AND b.log_index = e.log_index) AS maker_part\n             FROM order_events e\n            WHERE e.dep = $1 AND e.owner = $2 AND e.kind BETWEEN 10 AND 14 AND e.filled_paid > 0\n              AND ($3::bigint[] IS NULL OR e.market_id = ANY($3))\n              AND (e.block_number, e.log_index) <= ($4, $5) AND e.block_number >= $6\n            GROUP BY e.dep, e.block_number, e.log_index, e.block_time, e.tx_hash, e.market_id, e.version, e.maker,\n                     e.slot\n            ORDER BY e.block_number DESC, e.log_index DESC LIMIT $7",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "block_number",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "order_events",
+            "name": "block_number"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "log_index",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "order_events",
+            "name": "log_index"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "time!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "tx!",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "order_events",
+            "name": "tx_hash"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "market_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "order_events",
+            "name": "market_id"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "version",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "order_events",
+            "name": "version"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "maker",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "order_events",
+            "name": "maker"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "slot!",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "order_events",
+            "name": "slot"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "filled!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 9,
+        "name": "orders!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 10,
+        "name": "maker_part",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Bytea",
+        "Int8Array",
+        "Int8",
+        "Int4",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      false,
+      false,
+      false,
+      false,
+      true,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "ee73333ba77e391b5d36d8d8a2e89b4b933f54d6f1c465268c9e412638a6e2cb"
+}

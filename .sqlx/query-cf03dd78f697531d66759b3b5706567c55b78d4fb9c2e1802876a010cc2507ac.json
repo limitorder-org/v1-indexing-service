@@ -1,0 +1,38 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT k.i AS \"i!\", e.open_before::text AS \"open_before!\"\n             FROM unnest($2::bigint[], $3::bigint[], $4::integer[], $5::bigint[], $6::integer[], $7::bigint[],\n                         $8::integer[], $9::bigint[])\n                  AS k(i, market_id, version, pos, incarnation, block_number, log_index, time)\n             CROSS JOIN LATERAL (\n                   SELECT o.open_before FROM order_events o\n                    WHERE o.dep = $1 AND o.market_id = k.market_id AND o.version = k.version AND o.pos = k.pos\n                      AND o.incarnation = k.incarnation AND o.block_number = k.block_number\n                      AND o.log_index = k.log_index AND o.block_time = to_timestamp(k.time)\n                    ORDER BY o.sub_index DESC, o.seq DESC LIMIT 1) e",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "i!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "open_before!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int8Array",
+        "Int8Array",
+        "Int4Array",
+        "Int8Array",
+        "Int4Array",
+        "Int8Array",
+        "Int4Array",
+        "Int8Array"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "cf03dd78f697531d66759b3b5706567c55b78d4fb9c2e1802876a010cc2507ac"
+}

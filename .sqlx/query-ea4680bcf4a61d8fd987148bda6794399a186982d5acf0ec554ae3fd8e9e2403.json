@@ -1,0 +1,217 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT block_number, log_index, extract(epoch FROM block_time)::bigint AS \"block_time!\", tx_hash,\n                          market_id, version, taker, owner, is_buy, base::text AS \"base!\", quote::text AS \"quote!\",\n                          fee::text AS \"fee!\", fill_count, first_tick, last_tick, in_from, out_to, flows_known\n                     FROM takes WHERE dep = $1 AND market_id = $2 AND (block_number, log_index) < ($3, $4)\n                      AND block_number >= $5\n                    ORDER BY block_number DESC, log_index DESC LIMIT $6",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "block_number",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "takes",
+            "name": "block_number"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "log_index",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "takes",
+            "name": "log_index"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "block_time!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "tx_hash",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "takes",
+            "name": "tx_hash"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "market_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "takes",
+            "name": "market_id"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "version",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "takes",
+            "name": "version"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "taker",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "takes",
+            "name": "taker"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "owner",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "takes",
+            "name": "owner"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "is_buy",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "takes",
+            "name": "is_buy"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "base!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 10,
+        "name": "quote!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 11,
+        "name": "fee!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 12,
+        "name": "fill_count",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "takes",
+            "name": "fill_count"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "first_tick",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "takes",
+            "name": "first_tick"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "last_tick",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "takes",
+            "name": "last_tick"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "in_from",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "takes",
+            "name": "in_from"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
+        "name": "out_to",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "takes",
+            "name": "out_to"
+          }
+        }
+      },
+      {
+        "ordinal": 17,
+        "name": "flows_known",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "takes",
+            "name": "flows_known"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int8",
+        "Int8",
+        "Int4",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      null,
+      null,
+      null,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "ea4680bcf4a61d8fd987148bda6794399a186982d5acf0ec554ae3fd8e9e2403"
+}

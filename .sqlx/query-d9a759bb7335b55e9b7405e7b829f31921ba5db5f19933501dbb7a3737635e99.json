@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT CASE WHEN d.imported_block IS NULL THEN\n                    ((SELECT COALESCE(sum(maker_part_total), 0) FROM pool_orders\n                       WHERE dep = $1 AND owner = $2 AND status IN (3, 4) AND market_id = ANY($3))\n                   + (SELECT COALESCE(sum(maker_part_total), 0) FROM batch_orders\n                       WHERE dep = $1 AND owner = $2 AND status IN (3, 4) AND market_id = ANY($3)))::text\n                  END AS paid\n             FROM deployments d WHERE d.dep = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "paid",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Bytea",
+        "Int8Array"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "d9a759bb7335b55e9b7405e7b829f31921ba5db5f19933501dbb7a3737635e99"
+}

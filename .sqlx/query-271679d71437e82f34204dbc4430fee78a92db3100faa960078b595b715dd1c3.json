@@ -1,0 +1,213 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT block_number, log_index, extract(epoch FROM block_time)::bigint AS \"time!\", tx_hash, market_id,\n                  version, maker, owner, slot, kind, acted, word_before, set_before, word_after, set_after,\n                  fee::text AS \"fee!\", maker_part::text AS \"maker_part!\"\n             FROM batch_updates\n            WHERE dep = $1 AND ($2::bytea IS NULL OR owner = $2) AND ($3::bigint IS NULL OR market_id = $3)\n              AND ($4::bytea IS NULL OR maker = $4) AND ($5::integer IS NULL OR slot = $5)\n              AND (block_number, log_index) < ($6, $7) AND block_number >= $8\n            ORDER BY block_number DESC, log_index DESC LIMIT $9",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "block_number",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "batch_updates",
+            "name": "block_number"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "log_index",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "batch_updates",
+            "name": "log_index"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "time!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "tx_hash",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "batch_updates",
+            "name": "tx_hash"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "market_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "batch_updates",
+            "name": "market_id"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "version",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "batch_updates",
+            "name": "version"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "maker",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "batch_updates",
+            "name": "maker"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "owner",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "batch_updates",
+            "name": "owner"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "slot",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "batch_updates",
+            "name": "slot"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "kind",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "batch_updates",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "acted",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "batch_updates",
+            "name": "acted"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "word_before",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "batch_updates",
+            "name": "word_before"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "set_before",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "batch_updates",
+            "name": "set_before"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "word_after",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "batch_updates",
+            "name": "word_after"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "set_after",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "batch_updates",
+            "name": "set_after"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "fee!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 16,
+        "name": "maker_part!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Bytea",
+        "Int8",
+        "Bytea",
+        "Int4",
+        "Int8",
+        "Int4",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "271679d71437e82f34204dbc4430fee78a92db3100faa960078b595b715dd1c3"
+}
