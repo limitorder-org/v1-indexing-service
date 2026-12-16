@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT k.i AS \"i!\", e.open_before::text AS \"open_before!\"\n             FROM unnest($2::bigint[], $3::bigint[], $4::integer[], $5::bytea[], $6::integer[], $7::smallint[],\n                         $8::integer[], $9::bigint[], $10::integer[], $11::bigint[])\n                  AS k(i, market_id, version, maker, slot, idx, incarnation, block_number, log_index, time)\n             CROSS JOIN LATERAL (\n                   SELECT o.open_before FROM order_events o\n                    WHERE o.dep = $1 AND o.market_id = k.market_id AND o.version = k.version AND o.maker = k.maker\n                      AND o.slot = k.slot AND o.idx = k.idx AND o.incarnation = k.incarnation\n                      AND o.block_number = k.block_number AND o.log_index = k.log_index\n                      AND o.block_time = to_timestamp(k.time)\n                    ORDER BY o.sub_index DESC, o.seq DESC LIMIT 1) e",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "i!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "open_before!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int8Array",
+        "Int8Array",
+        "Int4Array",
+        "ByteaArray",
+        "Int4Array",
+        "Int2Array",
+        "Int4Array",
+        "Int8Array",
+        "Int4Array",
+        "Int8Array"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "5570213f3470c8e6329fba1e9d7ccb361ed0bafe9a71dc693d3c0b61b9dd55bb"
+}

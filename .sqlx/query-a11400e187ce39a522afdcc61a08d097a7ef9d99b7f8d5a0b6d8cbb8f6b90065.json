@@ -1,0 +1,272 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT f.block_number, f.log_index, f.sub_index, extract(epoch FROM f.block_time)::bigint AS \"block_time!\",\n                  f.market_id, f.version, f.pos, f.slot, f.idx, f.incarnation, f.maker, f.owner, f.is_bid, f.tick, f.q,\n                  f.units, f.open_after::text AS \"open_after!\", f.unclaimed_after::text AS \"unclaimed_after!\",\n                  f.self_trade, t.tx_hash, t.taker, t.owner AS take_owner\n             FROM fills f JOIN takes t ON t.dep = f.dep AND t.block_number = f.block_number AND t.log_index = f.log_index\n            WHERE f.dep = $1 AND f.owner = $2 AND ($3::bigint[] IS NULL OR f.market_id = ANY($3))\n              AND (f.block_number, f.log_index, f.sub_index) <= ($4, $5, $6) AND f.block_number >= $7\n            ORDER BY f.block_number DESC, f.log_index DESC, f.sub_index DESC LIMIT $8",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "block_number",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "fills",
+            "name": "block_number"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "log_index",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "fills",
+            "name": "log_index"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "sub_index",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "fills",
+            "name": "sub_index"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "block_time!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "market_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "fills",
+            "name": "market_id"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "version",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "fills",
+            "name": "version"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "pos",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "fills",
+            "name": "pos"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "slot",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "fills",
+            "name": "slot"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "idx",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "fills",
+            "name": "idx"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "incarnation",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "fills",
+            "name": "incarnation"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "maker",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "fills",
+            "name": "maker"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "owner",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "fills",
+            "name": "owner"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "is_bid",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "fills",
+            "name": "is_bid"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "tick",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "fills",
+            "name": "tick"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "q",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "fills",
+            "name": "q"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "units",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "fills",
+            "name": "units"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
+        "name": "open_after!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 17,
+        "name": "unclaimed_after!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 18,
+        "name": "self_trade",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "fills",
+            "name": "self_trade"
+          }
+        }
+      },
+      {
+        "ordinal": 19,
+        "name": "tx_hash",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "takes",
+            "name": "tx_hash"
+          }
+        }
+      },
+      {
+        "ordinal": 20,
+        "name": "taker",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "takes",
+            "name": "taker"
+          }
+        }
+      },
+      {
+        "ordinal": 21,
+        "name": "take_owner",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "takes",
+            "name": "owner"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Bytea",
+        "Int8Array",
+        "Int8",
+        "Int4",
+        "Int4",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      null,
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      null,
+      null,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "a11400e187ce39a522afdcc61a08d097a7ef9d99b7f8d5a0b6d8cbb8f6b90065"
+}

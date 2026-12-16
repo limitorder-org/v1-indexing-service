@@ -1,0 +1,64 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT status, paused_reason, reducer_version, live_since_block FROM chain_cursor WHERE dep = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "status",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "chain_cursor",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "paused_reason",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chain_cursor",
+            "name": "paused_reason"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "reducer_version",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "chain_cursor",
+            "name": "reducer_version"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "live_since_block",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "chain_cursor",
+            "name": "live_since_block"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      false,
+      true
+    ]
+  },
+  "hash": "d450e03f58964d1487674e0db1ed28ca866b935871c5ad17cb1accb96cd87807"
+}

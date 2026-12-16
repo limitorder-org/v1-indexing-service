@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE instance_writer SET heartbeat_at = now() WHERE instance = $1 AND epoch = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7896e4f7a60eabe315e94fdc12304982c1347ce2138780ed9feb2628fce3797d"
+}

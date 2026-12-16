@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM chain_cursor WHERE dep = $1 AND epoch = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7820a28bbe4173e70aa6053c8f2bd656ba74ac7a5d32c79d9b9eef43c1e1ea89"
+}

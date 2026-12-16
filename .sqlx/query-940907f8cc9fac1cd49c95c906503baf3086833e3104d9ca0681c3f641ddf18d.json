@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO chain_cursor (dep, block_number, block_hash, block_time, finalized_number, finalized_hash, epoch,\n                                   status, reducer_version, updated_at)\n         VALUES ($1, $2, $3, to_timestamp($4::bigint), $2, $3, $5, $6, $7, now())",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int8",
+        "Bytea",
+        "Int8",
+        "Int8",
+        "Int2",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "940907f8cc9fac1cd49c95c906503baf3086833e3104d9ca0681c3f641ddf18d"
+}

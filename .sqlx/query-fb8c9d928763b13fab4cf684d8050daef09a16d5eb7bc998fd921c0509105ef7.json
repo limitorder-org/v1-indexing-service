@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO take_window_seeds (dep, market_id, block_number, log_index, block_time, version, is_buy, base,\n                                        quote, fee, first_tick, last_tick)\n         SELECT DISTINCT ON (market_id) dep, market_id, block_number, log_index, block_time, version, is_buy, base,\n                quote, fee, first_tick, last_tick\n           FROM (SELECT dep, market_id, block_number, log_index, block_time, version, is_buy, base, quote, fee,\n                        first_tick, last_tick FROM takes WHERE dep = $1 AND block_time < to_timestamp($2)\n                 UNION ALL\n                 SELECT dep, market_id, block_number, log_index, block_time, version, is_buy, base, quote, fee,\n                        first_tick, last_tick FROM take_window_seeds WHERE dep = $1 AND block_time < to_timestamp($2))\n                AS t\n          ORDER BY market_id, block_number DESC, log_index DESC\n         ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Float8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "fb8c9d928763b13fab4cf684d8050daef09a16d5eb7bc998fd921c0509105ef7"
+}

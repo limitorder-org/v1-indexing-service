@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE handovers SET taken_at = now() WHERE instance = $1 AND epoch = $2 AND successor = $3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4b43124bb47341e86f758f75ee218917199d898f72917620b9aa3c2f0d0beea2"
+}

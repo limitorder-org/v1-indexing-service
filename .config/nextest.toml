@@ -1,0 +1,48 @@
+# The suite's PostgreSQL connections, bounded on every machine and in every partition of the suite that CI runs on a
+# machine of its own (check.yml). A test database's pool holds up to 8, a process of the binary up to 5 (its pool of 4,
+# tests/acceptance/support/service.rs, and the lock's own), a database's creation or drop 1 more for a moment. The
+# tests that run four runs at once, scenario A's batch sizes and kill points (tests/acceptance/scenario_a/), each hold
+# up to 64 (four databases and processes and its reference's database); every other test up to 36 (two databases,
+# three processes and a CLI command's pool). Four tests at a time with at most one of the first kind: at most
+# 64 + 3 x 36 = 172, under the 300 of CI's server (check.yml); a developer's server needs max_connections of at least
+# 200 (README.md). CI's acceptance shards are as many as the four-runs tests, which stay consecutive in name order so
+# that each lands in a shard of its own; scripts/check.sh fails a partition that holds two of them, as they would run
+# one after the other.
+[profile.default]
+test-threads = 4
+
+[test-groups]
+four-runs = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = 'binary(acceptance) & (test(/^scenario_a::batch_sizes::/) | test(/^scenario_a::kills::/))'
+test-group = 'four-runs'
+
+# The attribution harness's long run (tests/attribution/nightly.rs), which a scheduler may run as shards: a shard's
+# seeds run one after another, each within 10 minutes, and the shard fails after 85 minutes. It comes first: the first
+# override that matches a test applies.
+[[profile.default.overrides]]
+filter = 'binary(attribution) & test(=nightly)'
+slow-timeout = { period = "300s", terminate-after = 17 }
+
+# The attribution harness's corpus (tests/attribution/corpus/): every file replayed one after another, a few minutes
+# each, so that a failing seed's file the corpus gains cannot run it past a single run's limit below; it fails after 60.
+[[profile.default.overrides]]
+filter = 'binary(attribution) & test(=corpus)'
+slow-timeout = { period = "300s", terminate-after = 12 }
+
+# The attribution harness's runs (tests/attribution, VERIFICATION.md 2): a run that hangs fails after 10 minutes. Locally
+# the full set's runs of 250 transactions took about 2.5 minutes each, four at a time.
+[[profile.default.overrides]]
+filter = 'binary(attribution)'
+slow-timeout = { period = "120s", terminate-after = 5 }
+
+# scripts/mutate.sh's profile: a mutation that makes a test hang fails it after 5 minutes, and the table reports it as
+# timed out. Locally under this profile the slowest test, live_random's other run, took 62 s, and scenario A's range
+# tests at most 15 s.
+[profile.mutate]
+slow-timeout = { period = "60s", terminate-after = 5 }
+
+# Runs of the whole suite under load (the acceptance scenarios' timing): a test that hangs fails after 10 minutes.
+[profile.stress]
+slow-timeout = { period = "60s", terminate-after = 10 }

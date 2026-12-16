@@ -1,0 +1,66 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT w.endpoint, w.epoch, h.announced_at IS NOT NULL AS \"announced!\", h.successor AS \"successor?\",\n                  h.ready_at IS NOT NULL AS \"ready!\"\n             FROM instance_writer w\n             LEFT JOIN handovers h ON h.instance = w.instance AND h.epoch = w.epoch\n            WHERE w.instance = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "endpoint",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "instance_writer",
+            "name": "endpoint"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "epoch",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "instance_writer",
+            "name": "epoch"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "announced!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "successor?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "handovers",
+            "name": "successor"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "ready!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      true,
+      null
+    ]
+  },
+  "hash": "96a8ea1c141736e7de0cadcaf0e41511863a061bbd27cf18b4d814a7a853ba4e"
+}

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM brokers WHERE dep = $1 AND clone = ANY($2::bytea[])",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "ByteaArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "83411581a0f4a317cdeea41ae3e84f5ec4401c9511189b470b7fd11e674660de"
+}

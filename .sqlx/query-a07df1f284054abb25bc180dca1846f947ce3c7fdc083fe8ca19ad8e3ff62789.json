@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO tail_blocks (dep, block_number, block_hash, parent_hash, block_time, undo)\n             SELECT $1, u.n, u.h, u.p, to_timestamp(u.t), u.u\n               FROM UNNEST($2::bigint[], $3::bytea[], $4::bytea[], $5::bigint[], $6::bytea[])\n                 AS u(n, h, p, t, u)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int8Array",
+        "ByteaArray",
+        "ByteaArray",
+        "Int8Array",
+        "ByteaArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a07df1f284054abb25bc180dca1846f947ce3c7fdc083fe8ca19ad8e3ff62789"
+}

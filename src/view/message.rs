@@ -1,0 +1,165 @@
+//! The stream's messages (API.md 4.3), as JSON with the encodings of API.md 1.2: addresses lowercase `0x` + 40 hex,
+//! hashes `0x` + 64 hex, numbers below 2^53 as JSON numbers, fields camelCase and never omitted.
+
+use alloy_primitives::{Address, B256};
+use olobook_core::protocol::events::RawLog;
+use serde::{Serialize, Serializer};
+use std::collections::BTreeMap;
+
+/// A lowercase `0x` address (API.md 1.2).
+pub(crate) fn lower_address<S: Serializer>(
+    value: &Address,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&format!("{value:#x}"))
+}
+
+/// A lowercase `0x` hash (API.md 1.2).
+pub(crate) fn lower_hash<S: Serializer>(value: &B256, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&format!("{value:#x}"))
+}
+
+fn lower_hash_option<S: Serializer>(
+    value: &Option<B256>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match value {
+        Some(hash) => lower_hash(hash, serializer),
+        None => serializer.serialize_none(),
+    }
+}
+
+fn lower_hashes<S: Serializer>(values: &[B256], serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(values.iter().map(|hash| format!("{hash:#x}")))
+}
+
+fn hex_bytes<S: Serializer>(value: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&format!("0x{}", alloy_primitives::hex::encode(value)))
+}
+
+fn sender_map<S: Serializer>(
+    value: &BTreeMap<B256, Address>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_map(
+        value
+            .iter()
+            .map(|(tx, from)| (format!("{tx:#x}"), format!("{from:#x}"))),
+    )
+}
+
+/// A `Log` of a block message: the RPC's fields (API.md 4.3).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageLog {
+    /// The emitter.
+    #[serde(serialize_with = "lower_address")]
+    pub address: Address,
+    /// Its topics.
+    #[serde(serialize_with = "lower_hashes")]
+    pub topics: Vec<B256>,
+    /// Its data.
+    #[serde(serialize_with = "hex_bytes")]
+    pub data: Vec<u8>,
+    /// Its index in the block.
+    pub log_index: u32,
+    /// Its transaction.
+    #[serde(serialize_with = "lower_hash")]
+    pub tx_hash: B256,
+    /// Its transaction's index.
+    pub tx_index: u32,
+}
+
+impl From<&RawLog> for MessageLog {
+    fn from(log: &RawLog) -> Self {
+        Self {
+            address: log.address,
+            topics: log.topics.clone(),
+            data: log.data.clone(),
+            log_index: log.log_index,
+            tx_hash: log.tx_hash,
+            tx_index: log.tx_index,
+        }
+    }
+}
+
+/// A token the block registered, with the metadata the writer read (SYNC.md 5.3; API.md 4.3 `tokens`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageToken {
+    /// Its id.
+    pub token_id: u32,
+    /// Its address.
+    #[serde(serialize_with = "lower_address")]
+    pub address: Address,
+    /// `symbol()`, null when unreadable.
+    pub symbol: Option<String>,
+    /// `name()`, null when unreadable.
+    pub name: Option<String>,
+    /// `decimals()`, null when unreadable.
+    pub decimals: Option<u8>,
+    /// The head it was read at.
+    pub metadata_block: u64,
+}
+
+/// A `block` message (API.md 4.3): an applied block with every log applied in it, its senders, its tokens and the
+/// state hashes after it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockMessage {
+    /// Always `"block"`.
+    #[serde(rename = "type")]
+    pub kind: &'static str,
+    /// The block number.
+    pub number: u64,
+    /// Its hash.
+    #[serde(serialize_with = "lower_hash")]
+    pub hash: B256,
+    /// Its time.
+    pub time: u64,
+    /// Its parent's hash; null for a final block whose header was not read (SYNC.md 6.3).
+    #[serde(serialize_with = "lower_hash_option")]
+    pub parent_hash: Option<B256>,
+    /// Whether it is at or below the finalized block when published.
+    pub finalized: bool,
+    /// Its logs, every source, in position order.
+    pub logs: Vec<MessageLog>,
+    /// The senders read for it.
+    #[serde(serialize_with = "sender_map")]
+    pub senders: BTreeMap<B256, Address>,
+    /// The tokens it registered.
+    pub tokens: Vec<MessageToken>,
+    /// The book hash after it (STATE.md 9.1).
+    #[serde(serialize_with = "lower_hash")]
+    pub book_hash: B256,
+    /// The full hash after it.
+    #[serde(serialize_with = "lower_hash")]
+    pub full_hash: B256,
+}
+
+/// A `rollback` message (API.md 4.3).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RollbackMessage {
+    /// Always `"rollback"`.
+    #[serde(rename = "type")]
+    pub kind: &'static str,
+    /// The block rolled back to.
+    pub to_block: u64,
+    /// Its hash.
+    #[serde(serialize_with = "lower_hash")]
+    pub to_hash: B256,
+}
+
+/// A `finalized` message (API.md 4.3).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct FinalizedMessage {
+    /// Always `"finalized"`.
+    #[serde(rename = "type")]
+    pub kind: &'static str,
+    /// The finalized block.
+    pub block: u64,
+    /// Its hash.
+    #[serde(serialize_with = "lower_hash")]
+    pub hash: B256,
+}

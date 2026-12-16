@@ -1,0 +1,9 @@
+# olobook-core is a git dependency on v1-sdk by its https address (Cargo.toml). Cargo fetches git dependencies with
+# the git command line, so git's own configuration applies to how it reaches the repository.
+[net]
+git-fetch-with-cli = true
+
+# Builds read the queries' types from .sqlx/ (CONTRIBUTING.md R32); scripts/sqlx-prepare.sh regenerates it against a
+# temporary database. An explicit SQLX_OFFLINE in the environment wins.
+[env]
+SQLX_OFFLINE = "true"

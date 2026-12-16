@@ -1,0 +1,76 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT strategy, market_id, version, pos, pair_id\n           FROM flip_leg_bindings WHERE dep = $1 ORDER BY strategy, market_id, version, pos",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "strategy",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "flip_leg_bindings",
+            "name": "strategy"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "market_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "flip_leg_bindings",
+            "name": "market_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "version",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "flip_leg_bindings",
+            "name": "version"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "pos",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "flip_leg_bindings",
+            "name": "pos"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "pair_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "flip_leg_bindings",
+            "name": "pair_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "c1a5b47191670205fdea60345f6e20ae5987a3011052bdbc74c2fe3c5bcc088f"
+}

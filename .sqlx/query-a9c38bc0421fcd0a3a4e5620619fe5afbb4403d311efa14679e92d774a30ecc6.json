@@ -1,0 +1,68 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT clone, token_id, deposited::text AS \"deposited!\", withdrawn::text AS \"withdrawn!\",\n                  deposited_value::text AS deposited_value, withdrawn_value::text AS withdrawn_value\n             FROM hosting_totals WHERE dep = $1 ORDER BY clone, token_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "clone",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "hosting_totals",
+            "name": "clone"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "token_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "hosting_totals",
+            "name": "token_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "deposited!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "withdrawn!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "deposited_value",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "withdrawn_value",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "a9c38bc0421fcd0a3a4e5620619fe5afbb4403d311efa14679e92d774a30ecc6"
+}

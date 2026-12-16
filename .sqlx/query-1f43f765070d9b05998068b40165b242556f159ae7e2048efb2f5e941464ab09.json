@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO flip_pairs (dep, strategy, pair_id, market_id, version, bid_pos, ask_pos, bid_tick, ask_tick,\n                                 bid_flips, ask_flips)\n         SELECT $1, u.* FROM UNNEST($2::bytea[], $3::bigint[], $4::bigint[], $5::integer[], $6::bigint[],\n                                    $7::bigint[], $8::integer[], $9::integer[], $10::bigint[], $11::bigint[])\n           AS u(strategy, pair_id, market_id, version, bid_pos, ask_pos, bid_tick, ask_tick, bid_flips, ask_flips)\n         ON CONFLICT (dep, strategy, pair_id) DO UPDATE SET\n           (market_id, version, bid_pos, ask_pos, bid_tick, ask_tick, bid_flips, ask_flips) =\n           (EXCLUDED.market_id, EXCLUDED.version, EXCLUDED.bid_pos, EXCLUDED.ask_pos, EXCLUDED.bid_tick,\n            EXCLUDED.ask_tick, EXCLUDED.bid_flips, EXCLUDED.ask_flips)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "ByteaArray",
+        "Int8Array",
+        "Int8Array",
+        "Int4Array",
+        "Int8Array",
+        "Int8Array",
+        "Int4Array",
+        "Int4Array",
+        "Int8Array",
+        "Int8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1f43f765070d9b05998068b40165b242556f159ae7e2048efb2f5e941464ab09"
+}

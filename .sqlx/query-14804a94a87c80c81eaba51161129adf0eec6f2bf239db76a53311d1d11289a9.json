@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO mismatch_carry (dep, clone) SELECT $1, * FROM UNNEST($2::bytea[])",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "ByteaArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "14804a94a87c80c81eaba51161129adf0eec6f2bf239db76a53311d1d11289a9"
+}
