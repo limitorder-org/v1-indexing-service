@@ -6,9 +6,10 @@ implementation of the book's state machine that every SDK and the backend also r
 PostgreSQL, and serves what a client cannot compute itself: a snapshot to start from, the event stream to follow it,
 and what depends on history (trades, fills, a wallet's orders and history, rebates, Hosting, book balances).
 
-Each release replaces this repository's history with a single commit, so a commit an earlier release published, and
-the `v1-sdk` commit it pins, may no longer be fetched: build the current one. The repository takes no pull requests and
-has no issue tracker.
+Each release is a commit on `main` with a tag named for its version, such as `v0.11.0`; a release published again
+with only its `v1-sdk` pin or its public text changed adds a build number, such as `v0.11.0+1`. Tags are never moved
+or deleted, so every release, and the `v1-sdk` commit it pins, stays fetchable: build a release by its tag. What each
+release changes is in [CHANGELOG.md](CHANGELOG.md). The repository takes no pull requests and has no issue tracker.
 
 ## The design
 
