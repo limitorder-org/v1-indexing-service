@@ -289,7 +289,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_start_stops_following_once_caught_up_or_after_one_second() {
         let following = Following::default();
-        let dropped = crate::follow::follow_forever(&following, "31337");
+        let dropped = crate::follow::tests::follow_forever(&following, "31337");
         let started = tokio::time::Instant::now();
         // the follower holds no state of the deployment: it never reaches the cursor
         let waited = tokio::time::timeout(
@@ -312,7 +312,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_first_start_stops_following_at_once() {
         let following = Following::default();
-        let dropped = crate::follow::follow_forever(&following, "31337");
+        let dropped = crate::follow::tests::follow_forever(&following, "31337");
         let started = tokio::time::Instant::now();
         let registry = Registry::default();
         caught_up(&following, (&registry, "31337"), (31_337, None), None).await;

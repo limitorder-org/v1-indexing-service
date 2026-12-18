@@ -40,6 +40,8 @@ struct Inner {
     hanging: AtomicBool,
     /// The requests taken while hung.
     hung: AtomicU64,
+    /// The next read of this block's header by its number answers this header.
+    once: Mutex<Option<(u64, Value)>>,
 }
 
 impl Scripted {
@@ -57,6 +59,7 @@ impl Scripted {
             numbered_refused: AtomicBool::new(false),
             hanging: AtomicBool::new(false),
             hung: AtomicU64::new(0),
+            once: Mutex::new(None),
         }));
         scripted.serve(stream);
         scripted
@@ -93,6 +96,17 @@ impl Scripted {
     /// an HTTP provider's request does (SYNC.md 2.5).
     pub(crate) fn hang(&self, hang: bool) {
         self.0.hanging.store(hang, Ordering::SeqCst);
+    }
+
+    /// The next read of block `number`'s header by its number answers `header` (another branch's), the reads after it
+    /// the chain's again: a short reorg undone at once.
+    pub(crate) fn answer_header_once(&self, number: u64, header: Value) {
+        *self.0.once.lock().unwrap() = Some((number, header));
+    }
+
+    /// Whether the header `answer_header_once` set is still to be read.
+    pub(crate) fn header_once_pending(&self) -> bool {
+        self.0.once.lock().unwrap().is_some()
     }
 
     /// How many requests it took while hung.
@@ -172,6 +186,15 @@ impl Scripted {
                 }
                 if tag.starts_with("0x") && self.0.numbered_refused.load(Ordering::SeqCst) {
                     return not_served(id);
+                }
+                let once = self
+                    .0
+                    .once
+                    .lock()
+                    .unwrap()
+                    .take_if(|(number, _)| tag == format!("{number:#x}"));
+                if let Some((_, header)) = once {
+                    return json!({ "jsonrpc": "2.0", "id": id, "result": header });
                 }
                 let delay = *self.0.delayed.lock().unwrap();
                 if let Some((number, delay)) = delay

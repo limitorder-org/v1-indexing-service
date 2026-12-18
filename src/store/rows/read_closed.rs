@@ -1,12 +1,15 @@
 //! An owner's closed orders (API.md 6.2, list 6; SCHEMA.md 3.5, 3.6): the `pool_orders` and `batch_orders` rows of the
 //! owner with status claimed, settled or cancelled, read by their `*_owner_closed` indexes below a key `(closedBlock,
 //! closedLogIndex, createdBlock, createdLogIndex, createdSub)`, newest closed first, and turned into the core's records
-//! (the fields of STATE.md 2 each row holds) so the derived layer reads them as it reads the state's; and the rebates
-//! those rows were paid in some markets, summed (API.md 6.4 `lifetime.paid`), unless the deployment was imported.
+//! by the core's own mapping (the fields of STATE.md 2 each row holds) so the derived layer reads them as it reads the
+//! state's; and the rebates those rows were paid in some markets, summed (API.md 6.4 `lifetime.paid`), unless the
+//! deployment was imported.
 
-use olobook_core::protocol::ids::{Ordinal, Slot};
-use olobook_core::state::tables::rows::{BatchOrderRow, PoolOrderRow};
-use olobook_core::state::types::{BatchOrder, Decimal, FillRef, PoolOrder, SvtReference};
+use olobook_core::state::tables::{
+    self,
+    rows::{BatchOrderRow, PoolOrderRow},
+};
+use olobook_core::state::types::{BatchOrder, PoolOrder};
 use olobook_core::state::{PositionKey, SlotKey};
 use sqlx::PgConnection;
 
@@ -189,152 +192,18 @@ pub fn key_of(closed: &Closed) -> (u64, u32, u64, u32, u32) {
     )
 }
 
-fn ordinal(block: Option<u64>, log: Option<u32>, sub: Option<u32>) -> Option<Ordinal> {
-    Some(Ordinal {
-        block: block?,
-        log_index: log?,
-        sub_index: sub?,
-    })
-}
-
-fn closed_at(
-    row_block: Option<u64>,
-    row_log: Option<u32>,
-    time: Option<u64>,
-) -> Option<(Ordinal, u64)> {
-    Some((
-        Ordinal {
-            block: row_block?,
-            log_index: row_log?,
-            sub_index: 0,
-        },
-        time?,
-    ))
-}
-
-fn last_fill(
-    (block, log, sub): (Option<u64>, Option<u32>, Option<u32>),
-    time: Option<u64>,
-    tx: Option<alloy_primitives::B256>,
-) -> Option<FillRef> {
-    Some(FillRef {
-        ordinal: ordinal(block, log, sub)?,
-        time: time?,
-        tx: tx?,
-    })
-}
-
-/// A `pool_orders` row as its record (STATE.md 2), its nullable column groups whole or null by the table's checks.
+/// A `pool_orders` row as its record (STATE.md 2), by olobook-core's mapping: a row whose nullable column groups are
+/// half null, which the table's checks refuse, is no record.
 fn pool_record(row: &PoolOrderRow) -> Result<Closed, StoreError> {
-    let svt = match (
-        row.svt_best_tick,
-        row.svt_walk_base,
-        &row.svt_walk_quote_num,
-        row.svt_walk_quote_exp,
-    ) {
-        (Some(best_tick), Some(walk_base), Some(num), Some(exp)) => Some(SvtReference {
-            best_tick,
-            walk_base,
-            walk_quote: Decimal {
-                num: num.clone(),
-                exp,
-            },
-        }),
-        (None, None, None, None) => None,
-        _ => return Err(StoreError::Column("svt_*", "half null".to_owned())),
-    };
-    let record = PoolOrder {
-        pos: row.pos,
-        incarnation: row.incarnation,
-        maker: row.maker,
-        owner: row.owner,
-        is_bid: row.is_bid,
-        tick: row.tick,
-        q: row.q,
-        placed_tick: row.placed_tick,
-        placed_amount: row.placed_amount,
-        open: row.open,
-        unclaimed: row.unclaimed,
-        filled_total: row.filled_total,
-        claimed_total: row.claimed_total,
-        proceeds_base_total: row.proceeds_base_total,
-        proceeds_quote_total: row.proceeds_quote_total,
-        refunded_base_total: row.refunded_base_total,
-        refunded_quote_total: row.refunded_quote_total,
-        maker_part_total: row.maker_part_total,
-        status: row.status,
-        modifications: row.modifications,
-        queue: ordinal(row.queue_block, row.queue_log_index, row.queue_sub_index),
-        crossing: row.crossing,
-        svt,
-        last_fill: last_fill(
-            (
-                row.last_fill_block,
-                row.last_fill_log_index,
-                row.last_fill_sub_index,
-            ),
-            row.last_fill_time,
-            row.last_fill_tx,
-        ),
-        created: Ordinal {
-            block: row.created_block,
-            log_index: row.created_log_index,
-            sub_index: row.created_sub_index,
-        },
-        created_tx: row.created_tx,
-        created_time: row.created_time,
-        closed: closed_at(row.closed_block, row.closed_log_index, row.closed_time),
-    };
-    Ok(Closed::Pool((row.market_id, row.version, row.pos), record))
+    let (key, record) = tables::pool_record(row)
+        .ok_or_else(|| StoreError::Column("svt_*", "half null".to_owned()))?;
+    Ok(Closed::Pool(key, record))
 }
 
-/// A `batch_orders` row as its sub-order (STATE.md 2): its created position's sub-index is its slot index.
+/// A `batch_orders` row as its sub-order (STATE.md 2), by olobook-core's mapping, with its slot's key.
 fn batch_record(row: &BatchOrderRow) -> Result<Closed, StoreError> {
-    let record = BatchOrder {
-        idx: row.idx,
-        incarnation: row.incarnation,
-        owner: row.owner,
-        is_bid: row.is_bid,
-        tick: row.tick,
-        q: row.q,
-        placed_tick: row.placed_tick,
-        placed_amount: row.placed_amount,
-        open: row.open,
-        unclaimed: row.unclaimed,
-        filled_total: row.filled_total,
-        claimed_total: row.claimed_total,
-        proceeds_base_total: row.proceeds_base_total,
-        proceeds_quote_total: row.proceeds_quote_total,
-        refunded_base_total: row.refunded_base_total,
-        refunded_quote_total: row.refunded_quote_total,
-        maker_part_total: row.maker_part_total,
-        status: row.status,
-        modifications: row.modifications,
-        queue: ordinal(row.queue_block, row.queue_log_index, row.queue_sub_index),
-        crossing: row.crossing,
-        last_fill: last_fill(
-            (
-                row.last_fill_block,
-                row.last_fill_log_index,
-                row.last_fill_sub_index,
-            ),
-            row.last_fill_time,
-            row.last_fill_tx,
-        ),
-        created: Ordinal {
-            block: row.created_block,
-            log_index: row.created_log_index,
-            sub_index: u32::from(row.idx),
-        },
-        created_tx: row.created_tx,
-        created_time: row.created_time,
-        closed: closed_at(row.closed_block, row.closed_log_index, row.closed_time),
-    };
-    let slot: Slot = row.slot;
-    Ok(Closed::Batch(
-        (row.market_id, row.version, row.maker, slot),
-        record,
-    ))
+    let key = (row.market_id, row.version, row.maker, row.slot);
+    Ok(Closed::Batch(key, tables::batch_record(row)))
 }
 
 /// The `pool_orders` records of `keys` (`(market, version, pos, incarnation)`): the orders a fill or a settle names,

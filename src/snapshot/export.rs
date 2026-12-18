@@ -3,9 +3,11 @@
 //! deployment's generation and that it is not `resyncing`; step 2 encodes and compresses the snapshot (zstd 19); step 3
 //! uploads the immutable object (`If-None-Match: *`, a precondition failure being success) and reads it back; step 4
 //! writes the stack's manifest monotonically by compare-and-write, after checking the generation again and clearing
-//! the object's tag; the published pointer follows when `publish` is set. A write that stops naming an object tags it
-//! for expiry when neither the manifest nor the pointer names it; after a success the sweep tags the stack's unnamed
-//! objects older than 24 hours. Which day an export is for, and whether it is done, is `Daily`'s (by block times only).
+//! the object's tag; then the published pointer, which a stack writes only while it names that stack's manifest, or,
+//! with `publish` set, while there is none: another stack's pointer moves only by `publish-stack` (SYNC.md 7.7 step 4).
+//! A write that stops naming an object tags it for expiry when neither the manifest nor the pointer names it; after a
+//! success the sweep tags the stack's unnamed objects older than 24 hours, and nothing when the pointer does not read.
+//! Which day an export is for, and whether it is done, is `Daily`'s (by block times only).
 
 use alloy_primitives::Address;
 use olobook_core::state::DeploymentState;
@@ -91,15 +93,17 @@ pub struct Exporter {
     pub daily: Mutex<Daily>,
 }
 
-/// Day `D`'s progress: the stack manifest's block time, whether the pointer is that manifest, the attempts per day.
+/// Day `D`'s progress: the stack manifest's block time, whether the pointer owes that manifest anything, the attempts
+/// per day.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Daily {
     /// The time of the block the stack's manifest names; none before any.
     pub manifest_time: Option<u64>,
     /// The block the stack's manifest names.
     pub manifest_block: Option<u64>,
-    /// Whether the published pointer is the stack's manifest.
-    pub pointer_current: bool,
+    /// Whether the published pointer owes the stack's manifest nothing (STATE.md 8.2, "Publishing"): it names that
+    /// manifest or a later one of the stack, or it is another stack's, or there is none and `publish` is not set.
+    pub pointer_settled: bool,
     /// Attempts per day number.
     pub attempts: std::collections::BTreeMap<u64, u32>,
 }
@@ -123,8 +127,8 @@ pub enum Due {
 
 impl Daily {
     /// What a commit whose finalized block has time `finalized_time` owes, with the export time `at` (seconds after
-    /// midnight UTC) and `publish`.
-    pub fn due(&self, finalized_time: u64, at: u64, (publish, max_attempts): (bool, u32)) -> Due {
+    /// midnight UTC).
+    pub fn due(&self, finalized_time: u64, at: u64, max_attempts: u32) -> Due {
         let Some(day) = finalized_time.checked_sub(at).map(|t| t / DAY_SECS) else {
             return Due::Nothing;
         };
@@ -135,10 +139,10 @@ impl Daily {
         }
         match self.manifest_time {
             Some(time) if time >= export_time => {
-                if publish && !self.pointer_current {
-                    Due::Pointer { day }
-                } else {
+                if self.pointer_settled {
                     Due::Nothing
+                } else {
+                    Due::Pointer { day }
                 }
             }
             _ => Due::Export { day },
@@ -177,28 +181,151 @@ fn created_at() -> String {
     )
 }
 
-impl Exporter {
-    fn prefix(&self) -> String {
-        format!("{}/{:#x}", self.chain.chain_id, self.chain.book.address.0)
-    }
+/// The deployment's prefix in the bucket: `<chainId>/<book>` (STATE.md 8.2).
+fn prefix(chain: &ChainConfig) -> String {
+    format!("{}/{:#x}", chain.chain_id, chain.book.address.0)
+}
 
+/// The stack's own prefix of the deployment.
+fn stack_prefix(chain: &ChainConfig, stack: &str) -> String {
+    format!("{}/stacks/{stack}", prefix(chain))
+}
+
+/// The stack's manifest of the deployment.
+fn manifest_key(chain: &ChainConfig, stack: &str) -> String {
+    format!("{}/latest.json", stack_prefix(chain, stack))
+}
+
+/// The deployment's published pointer.
+fn pointer_key(chain: &ChainConfig) -> String {
+    format!("{}/latest.json", prefix(chain))
+}
+
+/// The manifest at `key` and its ETag; none when there is none.
+async fn read_manifest(
+    objects: &Objects,
+    key: &str,
+) -> Result<Option<(Manifest, String)>, ExportError> {
+    match objects.get(key).await? {
+        Some((bytes, etag)) => Ok(Some((Manifest::parse(&bytes)?, etag))),
+        None => Ok(None),
+    }
+}
+
+/// Whether `manifest` replaces the published pointer `current` (STATE.md 8.2, "Publishing"): the stack whose manifest
+/// the pointer names moves it to a later block of its own; with none there, a stack with `publish` set creates it;
+/// another stack's pointer is replaced only by a handover (`take_over`, SYNC.md 7.7 step 4), whatever its block.
+fn replaces(
+    current: Option<&Manifest>,
+    manifest: &Manifest,
+    (publish, take_over): (bool, bool),
+) -> bool {
+    match current {
+        None => publish || take_over,
+        Some(pointer) if pointer.stack == manifest.stack => pointer.block < manifest.block,
+        Some(_) => take_over,
+    }
+}
+
+/// What a write of the published pointer did.
+enum Pointed {
+    /// It replaced this pointer (none: there was none).
+    Replaced(Option<Manifest>),
+    /// It wrote nothing: the pointer is this one (none: there is none).
+    Kept(Option<Manifest>),
+}
+
+/// Writes `manifest` to the published pointer of `chain` by compare-and-write (`If-Match` the ETag just read, or
+/// `If-None-Match: *` when there is none) while [`replaces`] lets it, the expiry tag of the object it names cleared
+/// first; a precondition failure reads the pointer again.
+async fn point(
+    objects: &Objects,
+    chain: &ChainConfig,
+    manifest: &Manifest,
+    rule: (bool, bool),
+) -> Result<Pointed, ExportError> {
+    let (key, bytes) = (pointer_key(chain), manifest.to_bytes()?);
+    loop {
+        let current = read_manifest(objects, &key).await?;
+        if !replaces(current.as_ref().map(|(pointer, _)| pointer), manifest, rule) {
+            return Ok(Pointed::Kept(current.map(|(pointer, _)| pointer)));
+        }
+        objects.clear_tag(&manifest.object).await?;
+        let etag = current.as_ref().map(|(_, etag)| etag.as_str());
+        if objects.put_if(&key, bytes.clone(), etag).await? {
+            return Ok(Pointed::Replaced(current.map(|(pointer, _)| pointer)));
+        }
+    }
+}
+
+/// What `publish-stack` did for one deployment (SYNC.md 7.7 step 4).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Handed {
+    /// The pointer now names the stack's manifest of block `block`, in place of the pointer of stack `from` (none:
+    /// there was none).
+    Published {
+        /// The manifest's block.
+        block: u64,
+        /// The object it names.
+        object: String,
+        /// The stack whose pointer it replaced.
+        from: Option<String>,
+    },
+    /// The pointer named the stack's manifest of block `block`, or of a later one, already: nothing written.
+    Already {
+        /// The pointer's block.
+        block: u64,
+    },
+    /// The stack has no manifest of the deployment: the pointer is left as it is.
+    NoManifest,
+}
+
+/// `publish-stack` for one deployment (SYNC.md 7.7 step 4): the stack's signed manifest written to the published
+/// pointer by compare-and-write, whichever stack's it names. Done again while the stack's manifest moved meanwhile: an
+/// export of the stack that wrote its manifest while the pointer was still another stack's left the pointer to it.
+pub async fn publish_stack(
+    objects: &Objects,
+    config: &ExportConfig,
+    chain: &ChainConfig,
+) -> Result<Handed, ExportError> {
+    let key = manifest_key(chain, &config.stack);
+    loop {
+        let Some((manifest, _)) = read_manifest(objects, &key).await? else {
+            return Ok(Handed::NoManifest);
+        };
+        let pointed = point(objects, chain, &manifest, (config.publish, true)).await?;
+        let latest = read_manifest(objects, &key).await?;
+        if latest.is_some_and(|(latest, _)| latest.block > manifest.block) {
+            continue;
+        }
+        return Ok(match pointed {
+            Pointed::Replaced(from) => Handed::Published {
+                block: manifest.block,
+                object: manifest.object,
+                from: from.map(|pointer| pointer.stack),
+            },
+            Pointed::Kept(pointer) => Handed::Already {
+                block: pointer.map_or(manifest.block, |pointer| pointer.block),
+            },
+        });
+    }
+}
+
+impl Exporter {
     fn stack_prefix(&self) -> String {
-        format!("{}/stacks/{}", self.prefix(), self.config.stack)
+        stack_prefix(&self.chain, &self.config.stack)
     }
 
     fn manifest_key(&self) -> String {
-        format!("{}/latest.json", self.stack_prefix())
+        manifest_key(&self.chain, &self.config.stack)
     }
 
     fn pointer_key(&self) -> String {
-        format!("{}/latest.json", self.prefix())
+        pointer_key(&self.chain)
     }
 
     async fn read_manifest(&self, key: &str) -> Result<Option<(Manifest, String)>, ExportError> {
-        match self.objects.get(key).await? {
-            Some((bytes, etag)) => Ok(Some((Manifest::parse(&bytes)?, etag))),
-            None => Ok(None),
-        }
+        read_manifest(&self.objects, key).await
     }
 
     /// Reads the stack's manifest and the pointer (STATE.md 8.2: at the writer's start).
@@ -208,10 +335,9 @@ impl Exporter {
         let mut daily = self.daily.lock().unwrap_or_else(PoisonError::into_inner);
         daily.manifest_time = manifest.as_ref().map(|(m, _)| m.block_time);
         daily.manifest_block = manifest.as_ref().map(|(m, _)| m.block);
-        daily.pointer_current = match (&manifest, &pointer) {
-            (Some((m, _)), Some((p, _))) => m.object == p.object,
-            _ => false,
-        };
+        let pointer = pointer.as_ref().map(|(p, _)| p);
+        daily.pointer_settled =
+            manifest.is_some_and(|(m, _)| !replaces(pointer, &m, (self.config.publish, false)));
         Ok(())
     }
 
@@ -317,9 +443,7 @@ impl Exporter {
     /// Step 4, then the pointer and the sweep: what the manifest names after.
     pub async fn name(&self, manifest: Manifest, generation: i64) -> Result<Exported, ExportError> {
         let named = self.write_manifest(&manifest, generation).await?;
-        if self.config.publish {
-            self.write_pointer(&named).await?;
-        }
+        self.write_pointer(&named).await?;
         self.sweep(&named).await;
         Ok(Exported {
             block: named.block,
@@ -361,29 +485,23 @@ impl Exporter {
         }
     }
 
-    /// The published pointer: the stack's manifest, replacing another stack's whatever its block.
+    /// The published pointer (STATE.md 8.2, "Publishing"): the stack's manifest, written while the pointer names one of
+    /// the stack's own at a lower block, or, with `publish`, while there is none; another stack's is left as it is.
     pub async fn write_pointer(&self, manifest: &Manifest) -> Result<(), ExportError> {
-        let key = self.pointer_key();
-        let bytes = manifest.to_bytes()?;
-        loop {
-            let current = self.read_manifest(&key).await?;
-            if current
-                .as_ref()
-                .is_some_and(|(p, _)| p.stack == manifest.stack && p.block >= manifest.block)
-            {
-                self.known(manifest, Some(true));
-                return Ok(());
-            }
-            self.objects.clear_tag(&manifest.object).await?;
-            let etag = current.as_ref().map(|(_, etag)| etag.as_str());
-            if self.objects.put_if(&key, bytes.clone(), etag).await? {
-                self.known(manifest, Some(true));
-                if let Some((replaced, _)) = current.filter(|(p, _)| p.stack == self.config.stack) {
-                    self.retire(&replaced.object, &self.manifest_key()).await;
-                }
-                return Ok(());
-            }
+        let pointed = point(
+            &self.objects,
+            &self.chain,
+            manifest,
+            (self.config.publish, false),
+        )
+        .await?;
+        self.known(manifest, Some(true));
+        if let Pointed::Replaced(Some(replaced)) = pointed
+            && replaced.stack == self.config.stack
+        {
+            self.retire(&replaced.object, &self.manifest_key()).await;
         }
+        Ok(())
     }
 
     /// The pointer alone, for a day whose manifest is written (STATE.md 8.2, "Publishing").
@@ -400,10 +518,10 @@ impl Exporter {
         if daily.manifest_block.is_none_or(|b| manifest.block >= b) {
             daily.manifest_block = Some(manifest.block);
             daily.manifest_time = Some(manifest.block_time);
-            daily.pointer_current = pointer.unwrap_or(false) || !self.config.publish;
+            daily.pointer_settled = pointer.unwrap_or(false);
         }
-        if let Some(current) = pointer {
-            daily.pointer_current = current;
+        if let Some(settled) = pointer {
+            daily.pointer_settled = settled;
         }
     }
 
@@ -426,9 +544,15 @@ impl Exporter {
     }
 
     /// Tags every untagged object of the stack that neither the manifest nor the pointer names and that is older
-    /// than 24 hours (STATE.md 8.2, "Sweep").
+    /// than 24 hours (STATE.md 8.2, "Sweep"); none when the pointer does not read, as `retire` tags nothing then.
     async fn sweep(&self, manifest: &Manifest) {
-        let pointer = self.read_manifest(&self.pointer_key()).await.ok().flatten();
+        let pointer = match self.read_manifest(&self.pointer_key()).await {
+            Ok(pointer) => pointer,
+            Err(error) => {
+                tracing::warn!(%error, "retention: the pointer did not read: the sweep tags nothing");
+                return;
+            }
+        };
         let listed = match self
             .objects
             .list(&format!("{}/snapshots/", self.stack_prefix()))
@@ -486,11 +610,7 @@ impl Exporting {
             .daily
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .due(
-                finalized_time,
-                self.at,
-                (config.publish, config.max_attempts),
-            );
+            .due(finalized_time, self.at, config.max_attempts);
         let day = match due {
             Due::Nothing => return,
             Due::Export { day } | Due::Pointer { day } => day,
@@ -577,53 +697,5 @@ pub async fn current_generation(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Spec: STATE 8.2 (day D's export time `T` = D at `at`; the export is done when the manifest names a block whose
-    /// time is ≥ T and, with `publish`, the pointer is it; the pointer alone when the manifest is written; a day's
-    /// attempts run out at `max_attempts`)
-    #[test]
-    fn a_day_is_due_until_its_manifest_and_pointer_are_written() {
-        let at = 3_600; // 01:00Z
-        let mut daily = Daily::default();
-        let day = 20_000;
-        let t = day * DAY_SECS + at;
-        assert_eq!(
-            daily.due(t - 1, at, (true, 5)),
-            Due::Export { day: day - 1 }
-        );
-        assert_eq!(daily.due(t, at, (true, 5)), Due::Export { day });
-        daily.manifest_time = Some(t - 10);
-        assert_eq!(
-            daily.due(t + 5, at, (true, 5)),
-            Due::Export { day },
-            "the manifest is the day before's"
-        );
-        daily.manifest_time = Some(t);
-        assert_eq!(
-            daily.due(t + 5, at, (true, 5)),
-            Due::Pointer { day },
-            "a manifest at the export time itself is the day's"
-        );
-        daily.manifest_time = Some(t + 1);
-        assert_eq!(daily.due(t + 5, at, (true, 5)), Due::Pointer { day });
-        assert_eq!(daily.due(t + 5, at, (false, 5)), Due::Nothing);
-        daily.pointer_current = true;
-        assert_eq!(daily.due(t + 5, at, (true, 5)), Due::Nothing);
-        let mut failing = Daily::default();
-        for _ in 0..4 {
-            assert!(!failing.attempted(day, 5));
-        }
-        assert!(failing.attempted(day, 5));
-        assert_eq!(
-            failing.due(t, at, (true, 5)),
-            Due::Nothing,
-            "attempts ran out for the day"
-        );
-        assert_eq!(
-            failing.due(t + DAY_SECS, at, (true, 5)),
-            Due::Export { day: day + 1 }
-        );
-    }
-}
+#[path = "export_tests.rs"]
+mod tests;

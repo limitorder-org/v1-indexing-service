@@ -1,8 +1,9 @@
 //! Rolling the tail back (SYNC.md 4.3) and a reorg deeper than finality (4.4). The fork point is the newest tail row
 //! whose hash the chain still has at its number, else the cursor's finalized block when the chain still has its hash;
-//! otherwise a block applied as final was replaced. The rollback commits first (the undo records of every tail block
-//! above the fork point, from the journal), then the in-memory state and the events window follow, then the `rollback`
-//! message.
+//! otherwise a block applied as final was replaced. When that newest row is the cursor block, with the hash the state
+//! holds, the chain undid the reorg before the walk: nothing rolls back. The rollback commits first (the undo records
+//! of every tail block above the fork point, from the journal), then the in-memory state and the events window follow,
+//! then the `rollback` message.
 
 use alloy_primitives::B256;
 use olobook_core::state::DeploymentState;
@@ -19,6 +20,9 @@ use crate::view::{PublishedView, RollbackMessage};
 /// Where a reorg leaves the state.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Fork {
+    /// The chain has the cursor block again, as the state holds it: a reorg undone before its fork point was looked
+    /// for; nothing to roll back (4.3 step 1).
+    Healed,
     /// Roll back to this block; the tail blocks above it, newest first.
     At {
         /// The fork point.
@@ -28,6 +32,24 @@ pub enum Fork {
     },
     /// A block applied as final was replaced (4.4).
     Deep,
+}
+
+/// SYNC.md 4.3 step 1: the rounds in a row that found a reorg the chain undid after which a warning says that the
+/// providers keep switching between two branches.
+pub const HEALED_WARN_AFTER: u32 = 10;
+
+/// Warns when `in_a_row` rounds in a row found a reorg the chain undid, from the [`HEALED_WARN_AFTER`]th on; whether it
+/// warned.
+pub(super) fn warn_switching(dep: i16, in_a_row: u32) -> bool {
+    let warns = in_a_row >= HEALED_WARN_AFTER;
+    if warns {
+        tracing::warn!(
+            dep,
+            in_a_row,
+            "reorgs undone before their fork point was found, round after round: the providers keep switching"
+        );
+    }
+    warns
 }
 
 /// Finds the fork point of the reorg that replaced the cursor block (SYNC.md 4.3 step 1).
@@ -45,6 +67,9 @@ pub async fn fork_point<T: RpcTransport>(
     let mut undone = Vec::new();
     for (number, hash) in rows {
         if context.rpc.agree_hash(number).await? == hash {
+            if undone.is_empty() && (number, hash) == (cursor.block, cursor.hash) {
+                return Ok(Fork::Healed);
+            }
             return Ok(Fork::At { to: number, undone });
         }
         undone.push(number);
@@ -170,4 +195,16 @@ fn publish<T>(context: &Context<'_, T>, target: &NewCursor, hash: B256) -> Resul
         rolled,
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Spec: SYNC 4.3 step 1 (a warning once 10 rounds in a row found a reorg the chain undid)
+    #[test]
+    fn rounds_that_keep_finding_a_reorg_undone_warn_from_the_tenth() {
+        let warned: Vec<bool> = (1..=11).map(|n| warn_switching(1, n)).collect();
+        assert_eq!(warned, [[false; 9].as_slice(), &[true, true]].concat());
+    }
 }

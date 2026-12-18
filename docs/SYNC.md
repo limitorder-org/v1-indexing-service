@@ -406,6 +406,12 @@ commit rule of 4.1 keeps `fc` on the chain meanwhile.
    - Equal: `to = fc`, and the whole tail rolls back.
    - Different: the reorg is deeper than finality (4.4).
 
+   When the newest row is the cursor block itself, with the hash the writer holds for it in memory (a short reorg the
+   chain undid between the round's check, 4.2, and the walk), nothing rolls back: nothing is written, no message is
+   published, and the next round, after `fetch.poll_ms`, starts over from 4.2; after 10 such rounds in a row it logs a
+   warning, its providers switching between two branches. A row the chain still has with nothing above it to roll back
+   is otherwise a defect of the journal, as is a tail block without its undo record.
+
    In the live mode the rollback handler finds it, reading the headers in batches (10.5), and sends the
    task a rollback to `to`, which runs steps 2 to 5.
 2. In one transaction (SCHEMA.md 6): the fencing update moves the cursor to `to`, its hash and its time (the `cursor`
@@ -432,8 +438,8 @@ The deployment pauses with reason `deep_reorg` and an alert. An operator resyncs
 ### 5.1 Balances
 
 The status of a deployment is `backfill` from its first start until a range ends at the agreed head `H`; it is `live`
-after (and `chain_cursor.live_since_block` is set by that batch, whose transaction also ends the deployment's running
-resync when this writer holds it, 7.4), until a resync.
+after (and `chain_cursor.live_since_block` is set by that batch; a running resync of the deployment ends at the
+executor's next poll, 7.4), until a resync.
 
 1. **Touched pairs**, in either status: `olobook-core`, as it applies each block, sets `touched_block` = that block on
    each of the block's `touched` pairs (EVENTS.md 1.6) in `DeploymentState.accounts` (`balance` and `read_block`
@@ -662,11 +668,12 @@ and 3 only):
    both data of the chain, EVENTS.md 1.5; `reducer_defect` for a state the reducer cannot hold or that breaks an
    invariant of STATE.md 2, a defect of this code, so `/v1/health` tells an operator which side to look at; a block
    input the core refuses as malformed pauses nothing: the batch fails), with the fencing check and only `WHERE status <> 3` (a `resyncing` deployment is never paused over,
-   7.4). A pause during a resync's replay ends that command failed (`paused`) in the same transaction when this writer
-   holds the command; otherwise the resync ends so once claimed (7.4);
+   7.4);
 3. an alert fires; `/v1/health` reports the deployment as paused; its stream sends heartbeats only, with status
    `paused` (API.md 4.3): the published view's status is set once the row is written, and set back to the
-   pipeline's status when an `rpc_unavailable` pause is lifted (3.6).
+   pipeline's status when an `rpc_unavailable` pause is lifted (3.6). A writer that starts a deployment paused with
+   `rpc_unavailable` (a restart, a takeover, a planned handover's successor, 7.3) serves it `paused` too until a round
+   lifts the pause.
 
 A pause ends the live mode; the pipeline that runs again after it starts in catch-up mode (10.1).
 
@@ -820,6 +827,7 @@ back. A follower never runs a command. `verify` is not one: it only reads (below
 | `export-snapshot --chain <chain>` | the daily export (STATE.md 8.2), now |
 | `retire-chain --chain <chainId>:<book>` | removes a deployment the config no longer names: every row of it, its cursor and its `deployments` row |
 | `verify --chain <chain> [--api <url>]` | not a command: reads the service's snapshot over its API and compares it with the chain at the snapshot's own `(block, hash)` (STATE.md 9.2); reports differences, changes nothing, queues nothing and takes no lock; exits 0 when the state agrees, 1 with differences, 2 with no verdict |
+| `publish-stack` | not a command: hands each deployment's published snapshot pointer to this stack at a rebuild's switch (7.7 step 4); queues nothing, takes no lock and reads no database |
 
 `<chain>` is API.md 1.7's `{chain}`: the chain id, or `{chainId}:{book}` when the instance has more than one deployment
 on that chain. The CLI resolves it with the config and queues `(chain_id, book)`. It refuses, queuing nothing, a
@@ -868,11 +876,9 @@ finished, not left.
    the writer's for it, 7.2). A command's effect and the update of its row (its `progress`, or its end) are written in
    the same transaction, so neither is ever without the other. A check that fails rolls the transaction back, and the
    writer exits with code 3 (7.2): it is no longer the writer, and it never writes `failed`, nor anything else, for a
-   command it may no longer hold. One exception: the batch commit that sets a deployment's `live_since_block` (5.1)
-   and a pause's transaction (6.4) end the deployment's running resync in the same transaction only when this writer
-   holds it (`commands.epoch = $mine`). When it does not (a writer that took over and has not claimed it yet), they
-   commit without it, fenced by their `chain_cursor` compare-and-set as always, and the resync, once claimed, ends by
-   the rules for a resumed run (`resync-chain`, below). That is no fencing failure.
+   command it may no longer hold. The batch commit that sets a deployment's `live_since_block` (5.1) and a pause's
+   transaction (6.4) write no `commands` row: a resync waiting for either is ended by the executor's poll
+   (`resync-chain`, step 5, below).
 4. **Running.** A command acts on a deployment only between two of the deployment's batches (each command below says
    how). A long one runs in the background, and its `progress` holds the step it has reached (SCHEMA.md 2.5, the
    shapes below).
@@ -892,7 +898,11 @@ Only a takeover continues a command (step 7). The end the executor writes in a t
 `too_many_attempts`, step 7) is no effect's: a database error on it leaves its outcome unknown, the writer exits with
 code 3, and the writer that takes over continues the command (step 7). An end written in the transaction of the
 command's effect is that transaction's: a database error on it ends the command failed (`database_error`), as above, and
-if it committed after all, the executor's end matches no row, a fencing failure (step 3).
+if it committed after all, the executor's end matches no row, a fencing failure (step 3). A transaction that records
+only the command's `progress` with its effect is no end: a database error before its `COMMIT` leaves nothing
+committed and ends the command failed as above; a `COMMIT` that fails leaves its outcome unknown, and where the run's
+next move depends on it (a resync's steps 2 and 4, below) the writer exits with code 3 and the writer that takes over
+continues the command (step 7).
 
 **Without a writer.** From 7.2 step 2 on, the writer sets `instance_writer.heartbeat_at = now()` every 5 s, fenced
 (`WHERE instance = $1 AND epoch = $mine`; a write that matches no row: exit code 3), so the heartbeat stands for a
@@ -977,8 +987,9 @@ whether or not a block follows, so an idle deployment exports at once. A deploym
 be taken ends the command failed (`paused`). Then the build, the upload, the manifest and the pointer (STATE.md 8.2),
 all inside the command; the carries are read, and the manifest written, only while the deployment's generation is still
 the clone's and it is not `resyncing` (`generation_changed`; STATE.md 8.2). A deployment runs one export at a time, so a
-daily export in progress is waited for first. The command succeeds once the stack's manifest (and the published pointer,
-when `publish` is set) names its object. A run after a stop takes a new target and does it all again: an upload again is
+daily export in progress is waited for first. The command succeeds once the stack's manifest names its object, and the
+published pointer owes it nothing (STATE.md 8.2, "Publishing": it names it, or it is another stack's, or there is none
+and `publish` is not set). A run after a stop takes a new target and does it all again: an upload again is
 harmless, and the manifest never moves back (STATE.md 8.2). The deployment's status does not change.
 
 **`drop-history-month --month M`** keeps the history a contiguous range ending at the head, and never lets a number or
@@ -1038,9 +1049,12 @@ change.
    its running verification pass (STATE.md 9.2) and daily export are abandoned, and the step waits until both have
    ended, so neither can publish anything afterwards; its streams close with 4410 `reload_snapshot` (API.md 4.3), its
    events window empties, and its state leaves memory. Then one transaction, fenced, sets `chain_cursor.status` =
-   `resyncing` and `progress` = `deleting`. When that transaction fails, the deployment is loaded again as 7.3 does and
-   its pipeline restarted before the command ends failed: as a refusal in step 1, a failure here leaves the deployment
-   as it was.
+   `resyncing` and `progress` = `deleting`. When that transaction fails before its `COMMIT`, the deployment is loaded
+   again as 7.3 does and its pipeline restarted before the command ends failed: as a refusal in step 1, a failure here
+   leaves the deployment as it was. When its `COMMIT` fails (its outcome unknown) or its fencing check does, the
+   writer exits with code 3 and restarts nothing: a deposed writer's start would raise the epoch another writer
+   holds, and the writer that takes over finds the deployment `resyncing` or not and goes on by the rules for a
+   resumed run (below).
 3. **Delete** (`deleting`). Every row of the deployment (history, state, `book_accounts`, `wallet_hourly`,
    `tail_blocks`, seeds and carries) is deleted in the background, in chunks of at most 50,000 rows, each chunk one
    transaction, fenced, that also sets `progress.rowsLeft`; the history tables first. The database never holds one
@@ -1051,13 +1065,16 @@ change.
    config names now; with
    `--snapshot`, the checked snapshot's rows, STATE.md 8.3 step 5), and sets `progress` = `replaying`. The new
    `chain_cursor` row carries `epoch = $e`, so the writer's later commits are fenced as before. The deployment always
-   has a row, so the API never answers it with `404`.
+   has a row, so the API never answers it with `404`. Its pipeline starts once the transaction has committed; a
+   `COMMIT` of unknown outcome makes the writer exit with code 3, and the writer that takes over starts the deployment
+   or finds it still `resyncing`.
 5. **Replay** (`replaying`). Its pipeline runs again from the new cursor (and takes on the sources a `config_changed`
-   pause was about). The command succeeds in the transaction of the commit that sets the deployment's
-   `live_since_block` (5.1); `progress` holds its synced and target blocks meanwhile. A pause during the replay ends
-   the command failed (`paused`) in the pause's transaction (6.4); the deployment stays paused. Both hold only when
-   this writer holds the command (Fencing, above), so the executor also checks the deployment at each of its polls
-   while the command waits here: live, it ends the command succeeded; paused, failed (`paused`).
+   pause was about); `progress` holds its synced and target blocks meanwhile. The executor's poll, every second, ends
+   the command: succeeded once the commit that sets the deployment's `live_since_block` (5.1) has committed, failed
+   (`paused`) once a pause has (6.4; the deployment stays paused), each in a transaction of its own (Lifecycle step
+   5), at most about a second after the deployment's own commit. A writer that stops or dies between that commit and
+   the poll leaves the command running; the writer that takes over claims it and ends it at once by the same check
+   (a run after a stop, below).
 
 A resync claimed for a deployment that is already `resyncing` (an earlier resync failed in steps 3 or 4) runs its
 step 1, then goes on from step 3. A run after a stop reads where it is from `progress.step` and the deployment's
@@ -1068,8 +1085,7 @@ status, both written in the same transactions as the effects they name, never fr
 - a `resyncing` deployment: it runs step 1 again (it changes nothing, and the stopped writer's checked snapshot is
   gone), then goes on from step 3;
 - `replaying`, which step 4 writes in the transaction of the new rows: it is in step 5. It ends at once when the
-  deployment is already live (succeeded) or paused (failed, `paused`: a pause a writer made before claiming it, 7.3,
-  4.2 or its pipeline, could not end it), and waits otherwise.
+  deployment is already live (succeeded) or paused (failed, `paused`), and waits otherwise.
 
 The deployment's status is `resyncing` in steps 2 to 4, `backfill` in step 5 and `live` at the end. While it is
 `resyncing`, every one of its endpoints answers `503 syncing`; in step 5, every one but `anomalies`, as for a first
@@ -1112,11 +1128,20 @@ which opens the deployments' providers to prepare and writes its claim and its r
    every second, and at once when the writer closes its stream with 1012 (7.6, 7.8); with no row (no writer yet), it
    waits. A handover it finds announced goes by 7.8;
 2. it loads the writer's snapshot (`GET /v1/{chainId}/snapshot`, API.md 4.1) and subscribes to its stream from
-   the snapshot's block (`/v1/{chainId}/stream`), with the snapshot's block, hash and generation (API.md 4.2);
+   the snapshot's block (`/v1/{chainId}/stream`), with the snapshot's block, hash and generation (API.md 4.2). Its
+   view starts with the status the writer last wrote, `chain_cursor.status`, read once the snapshot is in with the
+   cursor's block, never `live` by default; a status it cannot read is a failed load;
 3. it applies each `block` message exactly as the writer applied the block (the same prologue, logs, epilogues and
    touched pairs: `olobook-core` applies them all, 5.1 step 1), from the message's logs, senders and token metadata,
    with no RPC. It checks the state hash against the message's and appends the message to its own events window. It
-   applies `rollback` and `finalized` messages as a client does;
+   applies `rollback` and `finalized` messages as a client does, and takes each `heartbeat`'s `chainHead` and
+   `status` for its view (a heartbeat without a `status`, or with one it does not know, keeps the view's, API.md 1.8),
+   so that its own heartbeats carry the writer's pause and its lift (6.4 step 3). A paused writer publishes no block
+   above the block its pause stands at (6.4): for the follower, the cursor's block when it loaded the deployment
+   paused (step 2), or the `syncedBlock` of the writer's heartbeat that said `paused`. A `block` message above it
+   makes the view `live`, since on a chain whose blocks keep coming no heartbeat comes, so that a lift shows with the
+   first block after it; one at or below it, published before the pause and replayed by a resume, after a cold start
+   above all, leaves the view paused;
 4. a dropped stream resumes from its last applied block (`after`, `hash`, `generation`, API.md 4.2 case 1), with no
    reload, at the endpoint of the row as last read (step 1): at once after a close with 1012 (a writer's announcement or
    stop, 7.8, 7.6, which sends every message it published before ahead of the close; a process that ends otherwise
@@ -1177,6 +1202,12 @@ migrations; SCHEMA.md, opening section):
 stream or the snapshot encoding. A deploy should compare the two labels with the running service's image and refuse a
 rolling deploy when they differ: the release is a rebuild.
 
+The image also carries `olobook.switch_fence="1"`: its exports write the published snapshot pointer only while it names
+their own stack's manifest, or, with `publish` set, while there is none, and the pointer moves from one stack to another
+only by `publish-stack` (STATE.md 8.2, "Publishing"; step 4 below). A rebuild relies on it on both stacks: an image
+without it replaces another stack's pointer whenever its `publish` is set, so a rebuild is prepared only once every
+running image of the instance carries it (a rolling release first).
+
 **Chains added or dropped.** A rolling release may change which chains the config names. Its new tasks follow the chains
 of their own config: one the running writer does not serve holds up nothing (7.5), and the new writer starts it as it
 takes over, by 7.1, or by 7.3 when an earlier writer left it a `deployments` row. A chain the release drops is neither
@@ -1213,7 +1244,8 @@ one database:
      in another database, so it never contends with blue's, and its replay never loads blue's database. Commands
      for green (7.4) go to green's database, whose `commands` table is its own.
    - Give it a new `snapshots.export.stack` and `publish = false` (CONFIG.md 3.3): its snapshots go under its own
-     prefix, and the published pointer stays blue's (STATE.md 8.2).
+     prefix, and the published pointer stays blue's: a stack's export never replaces another stack's pointer
+     (STATE.md 8.2, "Publishing"). The switch writes it `true` for green's next start (step 4).
    - Give every deployment `snapshot_import = "none"`, or the URL of a manifest an earlier stack of the same
      `REDUCER_VERSION` and rebuild epoch made. Snapshots of another reducer version are refused (STATE.md 8.3).
 2. **Catch up.** Green replays every chain from its start while blue keeps serving. Green is ready when:
@@ -1225,13 +1257,26 @@ one database:
    streams.
 4. **Switch.**
    - Traffic moves from blue's clients to green's: one change.
-   - Green is redeployed with `publish = true`, then blue with `publish = false` (two rolling deploys of the same
-     images). Green's writer writes its manifest to the published pointer at its first commit (STATE.md 8.2,
-     "Publishing").
+   - Green's `publish-stack` hands each deployment's published pointer to green: a one-off task of green's image
+     and config writes green's manifest there (STATE.md 8.2, "Publishing"); from then on green's exports move it, and
+     blue's leave it as it is. It takes no lock and reads no database. It prints one JSON line per deployment,
+     `chainId`, `book`, `stack` and `result`: `published` (with the manifest's `block`, its `object` and `from`, the
+     stack whose pointer it replaced, null when there was none), `already` (the pointer names this stack's manifest
+     of `block`, or a later one: nothing written), `no_manifest` (this stack has no manifest of the deployment yet:
+     its pointer is left as it is; `export-snapshot`, 7.4, then the run again) or `error` (`message`). It exits 0
+     when every deployment's pointer names this stack's manifest, 1 otherwise, 4 without `[snapshots.export]`. Run
+     again, it writes nothing more, so a run that failed or stopped is run again. Two runs for different stacks must
+     not overlap (a switch back waits until the switch's run has ended): a run that read the pointer before the other
+     wrote it finds its ETag changed and reads again, but one that started before a switch back and ends after it
+     hands the pointer back to its stack.
+   - The switch also writes each stack's `publish` for its next start, `true` for green and `false` for blue, and
+     redeploys neither: `publish` only says whether a stack creates the pointer of a deployment that has none. Green is
+     the stack that serves with `publish = true` only from its next start on; until then the pointer of a chain a
+     rolling release adds is created by green's `publish-stack`, run again once green has exported that chain.
    - Clients' WebSockets close and reconnect to green. Their list cursors and event resumes carry blue's generation,
      and green's generations never repeat blue's (SCHEMA.md 2.1), so they get `410` and reload (API.md 1.5).
-5. **Keep blue for 24 hours** as the rollback target: switching back is the reverse traffic change and the reverse
-   `publish` move. Then, for every deployment, check that the published pointer names green's stack and that the
+5. **Keep blue for 24 hours** as the rollback target: switching back is the reverse traffic change and blue's
+   `publish-stack`. Then, for every deployment, check that the published pointer names green's stack and that the
    object it names reads back with the pointer's size and SHA-256; while one does not, blue stays. Then remove
    blue's stack, its database and processes, and delete its own stack prefix,
    `<chainId>/<book>/stacks/<blue's stack>/`: never the pointer, never green's prefix.

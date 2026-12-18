@@ -59,6 +59,10 @@ pub enum Stop {
     Failure(Failure),
     /// A fenced write matched no row: this process is no longer the writer (exit code 3), and writes nothing more.
     Fenced(crate::store::StoreError),
+    /// The `COMMIT` of an effect failed, its outcome unknown, where what the run does next depends on it (a resync's
+    /// steps 2 and 4, SYNC.md 7.4): the writer role ends (exit code 3), and the writer that takes over continues the
+    /// command from the database (Lifecycle step 7).
+    Unknown(crate::store::StoreError),
 }
 
 impl From<Failure> for Stop {

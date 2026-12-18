@@ -5,6 +5,33 @@ names: `vX.Y.Z` for a release, and `vX.Y.Z+N` for the same release published aga
 public text changed. A new reducer version (`olobook.reducer_version`, the image's label) means an existing database is
 built again from the chains (`docs/SYNC.md` 7.7).
 
+## v0.12.0
+
+- `olobook-core` from `v1-sdk` v0.6.0, the same reducer (version 5). No migration changes, so an existing database is
+  kept and the release is rolling (`docs/SYNC.md` 7.7).
+- The published snapshot pointer (`latest.json`) is written only by the stack it names: an export replaces a pointer
+  only while it names its own stack's manifest, or, with `publish` set, while there is none, and never another stack's,
+  whatever its block. `publish` now only says whether a stack creates the pointer of a deployment that has none
+  (`docs/CONFIG.md` 3.3, `docs/STATE.md` 8.2). The new `publish-stack` subcommand hands each deployment's pointer to
+  its own stack at a rebuild's switch, as a one-off task, and prints one JSON line per deployment (`docs/SYNC.md` 7.7
+  step 4); the switch no longer redeploys either stack to move `publish`. The image carries the label
+  `olobook.switch_fence="1"`, and a rebuild is prepared only once every running image of the instance has it.
+- A follower follows the writer's status: its view takes each heartbeat's status and starts from the status the writer
+  last wrote, so its heartbeats and reads show the writer's pause and its lift. A writer that starts a deployment under
+  an `rpc_unavailable` pause serves it paused until a round lifts the pause (`docs/SYNC.md` 6.4, 7.5).
+- `GET /v1/info` reads each deployment's `progress` and `command` from the database, so a follower reports what its
+  writer does. `progress.targetBlock` is null while the process does not hold the deployment (`docs/API.md` 2.1).
+- An events page and a snapshot each come from the one view their response names: a page whose window has been replaced
+  by a rollback since the view was read starts again from the published view, and 20 attempts end in `503 busy`; a
+  snapshot's carries are read in the transaction that found the database at the view (`docs/API.md` 4.1, 4.2).
+- A resync whose stop step fails before its `COMMIT` starts the deployment again before the command ends failed. A
+  `COMMIT` of unknown outcome in its stop or start step, or a fencing failure, ends the writer role with exit code 3,
+  and the writer that takes over continues the command. A waiting resync ends at the executor's poll, at most about a
+  second after the deployment's own commit (`docs/SYNC.md` 7.4).
+- When the chain has undone a reorg by the time the writer looks for its fork point, nothing rolls back and nothing is
+  written; the next round starts after `fetch.poll_ms`. From the tenth such round in a row the writer logs a warning
+  that its providers keep switching between two branches (`docs/SYNC.md` 4.3).
+
 ## v0.11.0+1
 
 - `olobook-core` from `v1-sdk` v0.5.1, the same reducer (version 5). The README says how the releases are tagged, and

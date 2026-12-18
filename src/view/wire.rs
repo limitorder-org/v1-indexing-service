@@ -6,6 +6,8 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 
 use super::message::{BlockMessage, MessageLog, MessageToken};
+use crate::api::meta::status_name;
+use crate::store::cursor::CursorStatus;
 
 /// A message of the stream.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,6 +39,8 @@ pub enum Incoming {
         chain_head: u64,
         /// Its synced block.
         synced_block: u64,
+        /// Its status; none when the message has none, or one this service does not know (API.md 1.8).
+        status: Option<CursorStatus>,
     },
 }
 
@@ -85,7 +89,24 @@ enum Wire {
     #[serde(rename = "finalized")]
     Finalized { block: u64, hash: B256 },
     #[serde(rename = "heartbeat", rename_all = "camelCase")]
-    Heartbeat { chain_head: u64, synced_block: u64 },
+    Heartbeat {
+        chain_head: u64,
+        synced_block: u64,
+        #[serde(default)]
+        status: Option<String>,
+    },
+}
+
+/// The status a name of SCHEMA.md 1.3 names (API.md 4.3 `heartbeat`); none for any other.
+fn status_named(name: &str) -> Option<CursorStatus> {
+    [
+        CursorStatus::Backfill,
+        CursorStatus::Live,
+        CursorStatus::Paused,
+        CursorStatus::Resyncing,
+    ]
+    .into_iter()
+    .find(|status| status_name(*status) == name)
 }
 
 /// The message a text frame carries; none for a message this service does not know (API.md 1.8: clients accept
@@ -150,9 +171,11 @@ pub fn parse(text: &str) -> Result<Option<Incoming>, serde_json::Error> {
         Wire::Heartbeat {
             chain_head,
             synced_block,
+            status,
         } => Incoming::Heartbeat {
             chain_head,
             synced_block,
+            status: status.as_deref().and_then(status_named),
         },
     }))
 }

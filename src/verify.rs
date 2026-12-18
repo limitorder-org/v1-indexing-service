@@ -46,11 +46,8 @@ fn hex(bytes: &[u8]) -> String {
 /// The difference of a read the state gives no answer for: STATE.md 9.2 compares every one of its reads, so one the
 /// state cannot answer for never agrees, and it is not made.
 fn unanswered(what: String) -> Difference {
-    Difference {
-        what,
-        ours: None,
-        chain: None,
-    }
+    let (ours, chain) = (None, None);
+    Difference { what, ours, chain }
 }
 
 /// Every read of the pass with the answers the state expects (STATE.md 9.2, olobook-core's list), and the differences

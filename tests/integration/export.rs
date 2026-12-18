@@ -102,7 +102,7 @@ async fn an_export_publishes_its_object_manifest_and_pointer() {
     );
     let daily = exporter.daily.lock().unwrap().clone();
     assert_eq!(daily.manifest_block, Some(manifest.block));
-    assert!(daily.pointer_current);
+    assert!(daily.pointer_settled);
 
     // again at the same block: the manifest is not rewritten
     let again = exporter.run(clone()).await.unwrap();

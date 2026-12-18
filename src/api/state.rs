@@ -421,6 +421,8 @@ pub struct ApiState {
     pub limiter: super::limit::RateLimiter,
     /// The release this process is (API.md 2.1; `crate::version`).
     pub version: String,
+    /// `service.instance`: whose commands `/v1/info` reports (API.md 2.1; SYNC.md 7.4).
+    pub instance: String,
 }
 
 impl ApiState {

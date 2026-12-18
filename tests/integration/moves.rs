@@ -3,19 +3,25 @@
 //! those of its own state.
 
 use alloy_primitives::B256;
-use olobook_core::state::DeploymentState;
+use axum::extract::{Path, Query, State};
+use axum::http::HeaderMap;
+use axum::response::Response;
+use olobook_core::state::{DeploymentState, StateHashes};
+use olobook_indexer::api::error::ApiError;
+use olobook_indexer::api::snapshot::snapshot;
 use olobook_indexer::api::state::ApiState;
 use olobook_indexer::fetch::sizer::RangeSizer;
 use olobook_indexer::pipeline::batch::{Deployment, run_final};
 use olobook_indexer::rpc::agree::Pool;
-use serde_json::Value;
-use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::future::poll_fn;
+use std::pin::Pin;
+use std::sync::{Arc, mpsc};
+use std::task::Poll;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 use crate::api::{get, serving, tls};
+use crate::one_view::commit;
 use crate::orders::expected;
 use crate::round_trip::scenario_a_then;
 use crate::support::fake_chain::FakeChain;
@@ -77,6 +83,11 @@ impl Chain {
         .await;
         result.unwrap();
         *state = Some(after);
+    }
+
+    /// The working state's hashes, after the last block published.
+    async fn hashes(&self) -> StateHashes {
+        self.working.lock().await.state.as_ref().unwrap().hashes()
     }
 }
 
@@ -215,20 +226,13 @@ async fn every_read_of_rows_then_the_served_state_during_a_publish_answers_the_n
     chain.cancel.cancel();
 }
 
-/// A snapshot's block and hash headers, and the block and hashes of the state its body imports to (STATE.md 8.3).
-async fn snapshot_of(
-    base: &str,
-    chain: &Chain,
-) -> (u16, Option<((String, String), (String, String))>) {
-    let response = reqwest::get(format!("{base}/v1/31337/snapshot"))
-        .await
-        .unwrap();
-    let status = response.status().as_u16();
-    if status != 200 {
-        return (status, None);
-    }
-    let header = |name: &str| response.headers()[name].to_str().unwrap().to_owned();
-    let headers = (
+/// A state's block, and its book and full hashes as the snapshot's headers write them (API.md 4.1).
+type Named = (String, String);
+
+/// What a snapshot's block and hash headers name, and the state its body imports to (STATE.md 8.3).
+fn named_and_held(chain: &Chain, headers: &HeaderMap, body: &[u8]) -> (Named, Named) {
+    let header = |name: &str| headers[name].to_str().unwrap().to_owned();
+    let named = (
         header("x-olobook-block"),
         format!(
             "{}/{}",
@@ -236,19 +240,36 @@ async fn snapshot_of(
             header("x-olobook-full-hash")
         ),
     );
-    let bytes = response.bytes().await.unwrap();
-    let raw = zstd::stream::decode_all(&bytes[..]).unwrap();
+    let raw = zstd::stream::decode_all(body).unwrap();
     let served = chain.api.registry.get("31337").unwrap();
     let config = served.publisher.with_served(|s| *s.state().config());
     let (imported, _carries) = DeploymentState::import_snapshot(config, &raw).unwrap();
+    let held = (
+        imported.book().cursor().block.to_string(),
+        hashes_text(imported.hashes()),
+    );
+    (named, held)
+}
+
+/// The book and full hashes as the snapshot's headers write them.
+fn hashes_text(hashes: StateHashes) -> String {
     let word =
         |value: alloy_primitives::U256| format!("{:#x}", B256::from(value.to_be_bytes::<32>()));
-    let hashes = imported.hashes();
-    let state = (
-        imported.book().cursor().block.to_string(),
-        format!("{}/{}", word(hashes.book), word(hashes.full)),
-    );
-    (status, Some((headers, state)))
+    format!("{}/{}", word(hashes.book), word(hashes.full))
+}
+
+/// A snapshot asked for over HTTP: its status, and when it is 200 what [`named_and_held`] reads.
+async fn snapshot_of(base: &str, chain: &Chain) -> (u16, Option<(Named, Named)>) {
+    let response = reqwest::get(format!("{base}/v1/31337/snapshot"))
+        .await
+        .unwrap();
+    let status = response.status().as_u16();
+    if status != 200 {
+        return (status, None);
+    }
+    let headers = response.headers().clone();
+    let body = response.bytes().await.unwrap();
+    (status, Some(named_and_held(chain, &headers, &body)))
 }
 
 /// Spec: API 1.3 (a block published before the snapshot's copy of the served state starts the read again from the
@@ -284,96 +305,95 @@ async fn a_snapshot_read_during_a_publish_answers_the_new_view() {
     chain.cancel.cancel();
 }
 
-/// Scenario A's own blocks published back to back while snapshots are asked for: each changes the state's hashes.
-const HELD: usize = 30;
-/// How many ask at once.
-const ASKERS: usize = 8;
-/// The runs, each on a database of its own: a run publishes a block while a file is encoded about three times in four.
-const ROUNDS: usize = 5;
-
-/// A snapshot's block, book hash and full hash headers.
-async fn headers_of(base: &str) -> (u64, String, String) {
-    let response = reqwest::get(format!("{base}/v1/31337/snapshot"))
+/// The snapshot's handler, polled by the test alone, up to the encoding of its file: the copy of the served state is
+/// taken, and the file is not encoded, as the runtime's one blocking thread is held until the returned sender is
+/// dropped.
+async fn up_to_the_encoding(
+    (db, chain): (&TestDb, &Chain),
+) -> (
+    Pin<Box<impl Future<Output = Result<Response, ApiError>>>>,
+    mpsc::Sender<()>,
+) {
+    // the request waits for its carries, the last it reads of the database, behind the test's lock
+    let mut locked = db.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE mismatch_carry, account_mismatches IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *locked)
         .await
         .unwrap();
-    assert_eq!(response.status().as_u16(), 200);
-    let header = |name: &str| response.headers()[name].to_str().unwrap().to_owned();
-    (
-        header("x-olobook-block").parse().unwrap(),
-        header("x-olobook-book-hash"),
-        header("x-olobook-full-hash"),
-    )
+    let mut request = Box::pin(snapshot(
+        State(Arc::clone(&chain.api)),
+        Path("31337".to_owned()),
+        Query(Vec::new()),
+    ));
+    tokio::select! {
+        _ = &mut request => panic!("answered before its carries were read"),
+        () = waiting_on_a_lock(db) => {}
+    }
+    let (release, held) = mpsc::channel::<()>();
+    drop(tokio::task::spawn_blocking(move || held.recv()));
+    locked.rollback().await.unwrap();
+    // the poll that gives the request's connection back copies the served state and asks for the encoding
+    let copied = async {
+        while db.pool.num_idle() < usize::try_from(db.pool.size()).unwrap() {
+            let polled = poll_fn(|cx| Poll::Ready(request.as_mut().poll(cx))).await;
+            assert!(polled.is_pending(), "answered before its file was encoded");
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), copied)
+        .await
+        .expect("the request never ended its transaction");
+    (request, release)
 }
 
-/// One run: snapshots asked for while scenario A's last `HELD` blocks are published back to back; the headers of each
-/// answer, and the state hashes of each block, as its `block` message carries them or, for the block the server
-/// starts at, as its state has them.
-async fn asked_while_published(
-    db: &TestDb,
-) -> (Vec<(u64, String, String)>, BTreeMap<u64, (String, String)>) {
-    let chain = Chain::new(db, (HELD, 0)).await;
-    let served = chain.api.registry.get("31337").unwrap();
-    let word =
-        |value: alloy_primitives::U256| format!("{:#x}", B256::from(value.to_be_bytes::<32>()));
-    let start = served.publisher.view().block;
-    let at_start = served.publisher.with_served(|s| s.state().hashes());
-    let done = AtomicBool::new(false);
-    let publishing = async {
-        for _ in 0..HELD {
-            chain.publish_next(db).await;
-        }
-        done.store(true, Ordering::SeqCst);
-    };
-    let asker = || async {
-        let mut answers = Vec::new();
-        while !done.load(Ordering::SeqCst) {
-            answers.push(headers_of(&chain.base).await);
-        }
-        answers
-    };
-    let asking = futures_util::future::join_all((0..ASKERS).map(|_| asker()));
-    let (_, answers) = tokio::time::timeout(Duration::from_secs(120), async {
-        tokio::join!(publishing, asking)
-    })
-    .await
-    .expect("the publishes and the snapshots ended");
-    let mut published: BTreeMap<u64, (String, String)> = served
-        .publisher
-        .window()
-        .into_iter()
-        .map(|b| {
-            let message: Value = serde_json::from_str(&b.json).unwrap();
-            let hash = |name: &str| message[name].as_str().unwrap().to_owned();
-            (b.number, (hash("bookHash"), hash("fullHash")))
-        })
-        .collect();
-    published.insert(start, (word(at_start.book), word(at_start.full)));
-    assert_eq!(published.len(), HELD + 1);
-    chain.cancel.cancel();
-    (answers.into_iter().flatten().collect(), published)
-}
-
-/// Spec: API 4.1 (`x-olobook-book-hash` and `x-olobook-full-hash` are the hashes of the file's state, at
-/// `x-olobook-block`, whatever is published while the file is encoded), 4.3 (a `block` message carries the state
-/// hashes after its block), 1.3
-#[tokio::test]
-async fn a_snapshots_headers_name_its_state_while_blocks_are_published() {
+/// Spec: API 4.1 (the file at the published view's block; `x-olobook-book-hash` and `x-olobook-full-hash` are the
+/// hashes of the file's state, whatever is published while it is encoded, in the answer it is encoded for and in one
+/// from the cache), 1.3; STATE 8.3 (the state the file holds)
+#[test]
+fn a_snapshots_headers_name_its_state_when_a_block_is_published_while_it_is_encoded() {
     tls();
-    let (mut answered, mut apart) = (0, Vec::new());
-    for _ in 0..ROUNDS {
+    // one blocking thread: while the test holds it, no file is encoded
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
         let Some(db) = TestDb::new().await else {
             return;
         };
-        let (answers, published) = asked_while_published(&db).await;
-        answered += answers.len();
-        apart.extend(answers.into_iter().filter(|(block, book, full)| {
-            published.get(block) != Some(&(book.clone(), full.clone()))
-        }));
-    }
-    assert!(
-        apart.is_empty(),
-        "{} of {answered} snapshots' headers name another state: {apart:?}",
-        apart.len()
-    );
-    assert!(answered > 0, "no snapshot was answered");
+        // scenario A's last two blocks are left: the first of them changes both hashes
+        let chain = Chain::new(&db, (2, 0)).await;
+        let publisher = Arc::clone(&chain.api.registry.get("31337").unwrap().publisher);
+        let (view, before) = (publisher.view(), chain.hashes().await);
+        let (request, release) = up_to_the_encoding((&db, &chain)).await;
+        drop(release);
+        chain.publish_next(&db).await;
+        let after = chain.hashes().await;
+        assert!(publisher.view().block > view.block, "a block was published");
+        assert!(before.book != after.book && before.full != after.full);
+
+        let response = tokio::time::timeout(Duration::from_secs(30), request)
+            .await
+            .expect("the request was answered")
+            .unwrap();
+        assert_eq!(response.status().as_u16(), 200);
+        let headers = response.headers().clone();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let (named, held) = named_and_held(&chain, &headers, &body);
+        assert_eq!(held, (view.block.to_string(), hashes_text(before)));
+        assert_eq!(named, held, "the headers name the file's state");
+
+        // the view and the cursor at the file's block again, the served state after it: only the cache has the file
+        commit(&db, (view.block, view.hash)).await;
+        publisher.update_view(|current| *current = (*view).clone());
+        let (status, cached) = snapshot_of(&chain.base, &chain).await;
+        assert_eq!(status, 200, "answered from the cache");
+        let (named, held) = cached.unwrap();
+        assert_eq!(held, (view.block.to_string(), hashes_text(before)));
+        assert_eq!(named, held, "a cached file's headers name its state");
+        chain.cancel.cancel();
+    });
 }

@@ -172,7 +172,8 @@ v1-indexing-service/
   src/
     main.rs                   CLI: `run` (default); `unpause`, `resync-chain`, `drop-history-month`, `export-snapshot`,
                               `retire-chain` (each queues a command and waits for its result, SYNC.md 7.4);
-                              `command-status`, `cancel`; `verify`; `health` (API.md 2.2)
+                              `command-status`, `cancel`; `verify`; `health` (API.md 2.2); `publish-stack`, the
+                              published pointers handed to this stack (SYNC.md 7.7 step 4)
     config/                   CONFIG.md: the source (`--config` or `OLOBOOK_CONFIG`), `${VAR}` (env.rs), the keys
                               (keys.rs), validation (validate.rs)
     clock.rs, shutdown.rs     the wall clock as a test seam (never in the state, STATE.md 1); stopping (SYNC.md 7.6,

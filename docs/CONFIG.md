@@ -144,7 +144,7 @@ Omit the table to export nothing.
 | `at` | `"HH:MMZ"` | `"00:00Z"` | the daily export time, UTC (SYNC.md 8) |
 | `max_attempts` | integer | 5 | how many times a day's export is tried before it raises an alert and waits for the next day (STATE.md 8.2) |
 | `stack` | string | required | this stack's name, `[a-z0-9-]{1,32}`, new for every rebuild (SYNC.md 7.7); its snapshots live under it (STATE.md 8.2) |
-| `publish` | boolean | false | whether this stack also writes the published pointer `latest.json` (STATE.md 8.2): true on the stack that serves, false on the other during a rebuild |
+| `publish` | boolean | false | whether this stack creates the published pointer `latest.json` of a deployment that has none (STATE.md 8.2, "Publishing"): true on the stack that serves, false on a rebuild's new one; a rebuild's switch writes it for each stack's next start, with no redeploy (SYNC.md 7.7 step 4). A stack moves a pointer that names its own manifest whatever this says, and never another stack's: `publish-stack` hands it over |
 
 ### 3.4 `[[chains]]`
 

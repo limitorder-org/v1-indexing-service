@@ -392,7 +392,7 @@ fn spawn_executor(
 
 /// `[snapshots.export]` with the AWS configuration its S3 and KMS clients use: none for a local stand-in of both
 /// (a `fault-injection` build's), loaded once otherwise.
-pub(crate) async fn export_setup(config: &Config) -> Option<Arc<ExportSetup>> {
+pub async fn export_setup(config: &Config) -> Option<Arc<ExportSetup>> {
     let export = config.snapshots.export.clone()?;
     let local = export.bucket.starts_with("file://") && export.kms_key.starts_with("file://");
     let aws = if local {

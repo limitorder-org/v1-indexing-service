@@ -38,8 +38,9 @@ pub enum RoleEnd {
     /// A fenced write matched no row: this process is no longer the writer (Fencing).
     #[error("fenced: {0}")]
     Fenced(StoreError),
-    /// A write whose outcome is unknown: a claim's `UPDATE`, or the write the executor makes to end a command (or the
-    /// connection for it), failed (Lifecycle step 2, Failures).
+    /// A write whose outcome is unknown: a claim's `UPDATE`, the write the executor makes to end a command (or the
+    /// connection for it), or the `COMMIT` of an effect a command's next step depends on, failed (Lifecycle step 2,
+    /// Failures).
     #[error("a write's outcome is unknown: {0}")]
     Unknown(StoreError),
 }
@@ -363,6 +364,7 @@ async fn execute(
             (status::FAILED, failure.result())
         }
         Err(Stop::Fenced(error)) => return Err(RoleEnd::Fenced(error)),
+        Err(Stop::Unknown(error)) => return Err(RoleEnd::Unknown(error)),
     };
     let mut conn = executor
         .pool

@@ -564,9 +564,9 @@ or a snapshot list's keys, that do not strictly ascend; an array whose count is 
 
 Daily per deployment, by the writer, while the deployment is `live` (SYNC.md 5.1; a backfill exports nothing), when
 `snapshots.export` is configured. Day D's export time is `T` = D at `snapshots.export.at` (default `00:00Z`). Day D's
-export is **done** when the stack's manifest (8.5) names a block whose time is `≥ T` and, when `publish` is set
-(CONFIG.md 3.3), the published pointer is that manifest. The writer reads both from S3 at its start, and knows them
-from its own writes after.
+export is **done** when the stack's manifest (8.5) names a block whose time is `≥ T` and the published pointer owes
+it nothing ("Publishing", below): it names that manifest, or it is another stack's, or there is none and `publish` is
+not set (CONFIG.md 3.3). The writer reads both from S3 at its start, and knows them from its own writes after.
 
 The `export-snapshot` command (SYNC.md 7.4) runs an export at once: its target is the deployment's finalized block at
 the moment the command takes it, between two of the deployment's batches, with no commit awaited and whatever that
@@ -615,12 +615,16 @@ Nothing is written for the target and nothing is held: the clone has all it need
    the expiry tag of the object the manifest is to name (`DeleteObjectTagging`; retention, below), so a manifest never
    names an object that carries it.
 
-**Publishing.** When `publish` is set, step 4 is followed by writing the stack's signed manifest to the **published
-pointer** `<chainId>/<book>/latest.json`, by the same compare-and-write, except that a pointer naming another `stack`
-is replaced whatever its block: only the publishing stack writes it, and the rebuild switch moves `publish` from one
-stack to the other (SYNC.md 7.7). Right before it, the expiry tag of the object it is to name is cleared, as for the
-manifest. A commit that finds day D's manifest written but the pointer not yet that manifest
-(a stop between the two writes, or a stack that `publish` just moved to) writes only the pointer: nothing is built
+**Publishing.** Step 4 is followed by writing the stack's signed manifest to the **published pointer**
+`<chainId>/<book>/latest.json`, by the same compare-and-write (`If-Match` the ETag just read, or `If-None-Match: *`
+when there is none; on a precondition failure, read it again and decide again), but only while the pointer is the
+stack's own: it names a manifest of the same `stack` at a lower block, or there is none and `publish` is set (CONFIG.md
+3.3). An export never replaces another stack's pointer, whatever its block and whatever `publish` says, so a stack
+that no longer serves, or one late with a write or started again, cannot move it back. The pointer moves from one stack
+to another only by `publish-stack`, run explicitly at a switch of a rebuild (SYNC.md 7.7 step 4), which writes its
+stack's manifest there by the same compare-and-write whichever stack's the pointer names. Right before a write, the
+expiry tag of the object it is to name is cleared, as for the manifest. A commit that finds day D's manifest written
+but the pointer still owed that manifest (a stop between the two writes) writes only the pointer: nothing is built
 again.
 
 **Failures.** A failure or a stop at any step leaves the previous manifest, naming a complete object, and the clone is
@@ -640,19 +644,25 @@ rewritten in place and is where every import starts (8.3).
   pointer write replacing the pointer's `P`. The writer then reads the other of the two (the pointer, or its stack's
   manifest) and tags `P` when neither names it. It tags only objects under its own stack's prefix, never another
   stack's.
-- **Sweep.** After each export of the stack that succeeds (its manifest written and, when `publish` is set, the
-  pointer too), the writer lists its stack's `snapshots/` prefix and tags every untagged object that neither its
-  manifest nor the pointer names and that was uploaded more than 24 hours ago: objects a failed or interrupted export
-  left unnamed, and objects whose tagging failed. The 24 hours spare an object that an export still running is about
-  to name.
+- **Sweep.** After each export of the stack that succeeds (its manifest written, and the pointer when it is the stack's
+  to write, "Publishing"), the writer lists its stack's `snapshots/` prefix and tags every untagged object that neither
+  its manifest nor the pointer names and that was uploaded more than 24 hours ago: objects a failed or interrupted
+  export left unnamed, and objects whose tagging failed. The 24 hours spare an object that an export still running is
+  about to name. A pointer that does not read (an error, or bytes that are no manifest) tags nothing, as for "When":
+  what it names is not known.
 - **Failures.** A tagging that fails, or a stop before it, leaves the object untagged: it only stays longer, until the
   next sweep, a day later while exports succeed. An object is tagged only when neither its stack's manifest nor the
   pointer names it, and neither names it again after: the manifest only moves to a higher block (step 4), and the
-  pointer only ever names a stack's current manifest object (after a switch back too, SYNC.md 7.7), which that stack
-  has not tagged. Even so, every write of a manifest or of the pointer first clears the tag of the object it names
-  (step 4, "Publishing"), so no race of a tagging with a naming, a deposed writer's included, can leave a named object
-  tagged. So the object the pointer names is never deleted, however long exports fail; a day without an export raises
-  the alert above.
+  pointer only ever names a stack's current manifest object (after a switch back too, SYNC.md 7.7), which that stack has
+  not tagged. Even so, every write of a manifest or of the pointer first clears the tag of the object it names (step 4,
+  "Publishing"), so a named object is left tagged only when a tagging lands between that clear and the write itself: a
+  `publish-stack` run (SYNC.md 7.7 step 4) that writes its stack's manifest as it read it while the stack's export,
+  which still found another stack's pointer, wrote a newer manifest and tagged the object of the one it replaced, the
+  very one the run writes. The run reads the stack's manifest again after its write and writes the newer one, so the
+  pointer is left naming a tagged object only when the run fails before that second write: it exits 1 and is run again,
+  and the stack's next export moves the pointer on in any case, both long before the lifecycle's 30 days from the
+  object's upload. So the object the pointer names is not deleted while exports or a run of `publish-stack` succeed
+  within those days; a day without an export raises the alert above.
 
 ### 8.3 Import
 

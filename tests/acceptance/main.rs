@@ -11,6 +11,7 @@ mod fork_tool;
 mod hourly;
 mod live_check;
 mod live_random;
+mod paused_start;
 mod pipeline;
 mod reads;
 mod scenario_a;

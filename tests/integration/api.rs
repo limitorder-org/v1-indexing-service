@@ -121,6 +121,7 @@ pub(crate) async fn serving(
         max_streams: 10,
         limiter: RateLimiter::new(rate),
         version: VERSION.to_owned(),
+        instance: "acceptance".to_owned(),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());

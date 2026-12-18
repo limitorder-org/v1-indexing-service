@@ -178,12 +178,24 @@ pub(super) async fn act<T: RpcTransport>(
 pub(super) struct Retries {
     failures: u32,
     disagreeing_since: Option<u64>,
+    /// The rounds in a row that found a reorg the chain undid (SYNC.md 4.3 step 1).
+    healed: u32,
 }
 
 impl Retries {
     pub(super) fn reset(&mut self) {
         self.failures = 0;
         self.disagreeing_since = None;
+        self.healed = 0;
+    }
+
+    /// Counts a round that found a reorg the chain undid, no failure: how many came in a row.
+    fn healed(&mut self) -> u32 {
+        // one a round, far below u32::MAX
+        let healed = self.healed.saturating_add(1);
+        self.reset();
+        self.healed = healed;
+        healed
     }
 
     fn backoff(&mut self) -> Duration {
@@ -351,6 +363,12 @@ async fn rounds<T: RpcTransport>(
             }
             Ok(Step::Idle) => {
                 retries.reset();
+                waits.poll
+            }
+            // a reorg the chain undid: the next round after the poll's wait, so that a chain that keeps switching is
+            // not read without a pause, and a warning once it has gone on for long
+            Ok(Step::Healed) => {
+                super::reorg::warn_switching(pipeline.context.deployment.dep, retries.healed());
                 waits.poll
             }
             Ok(Step::Paused(row)) => return (state, Ok(Ended::Paused(row))),

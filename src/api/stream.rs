@@ -1,5 +1,6 @@
 //! The event stream (API.md 4.2, 4.3). `GET /events` resumes a client from its last applied block out of the events
-//! window, within the response's view. The WebSocket `/stream` sends, in order, a resume as `/events` would (or a
+//! window, within the response's view: a window whose block at the view's height is not the view's is read again from
+//! the published view (1.3). The WebSocket `/stream` sends, in order, a resume as `/events` would (or a
 //! `hello` frame without one) and then every published message, each block once; a heartbeat after 10 s without a
 //! message; it closes with 1013 when the client falls 1,000 messages behind, 4410 `reload_snapshot` for a resume the
 //! service cannot continue, and 1012 when a writer stops (SYNC.md 7.6), once it has sent every message published
@@ -19,10 +20,11 @@ use std::time::Duration;
 use tokio::sync::broadcast::error::RecvError;
 
 use super::error::ApiError;
-use super::meta::{Attempts, Needs, consistent};
+use super::meta::{Needs, at_one_view, consistent};
 use super::params::Params;
 use super::server::json_response;
 use super::state::{ApiState, Refused, Served, paths};
+use crate::view::Resumed;
 
 /// API.md 4.2: the events' parameters.
 pub const EVENTS_PARAMS: &[&str] = &["after", "hash", "generation", "limit"];
@@ -89,27 +91,33 @@ pub async fn events(
     let limit = params
         .number("limit", 1, MAX_LIMIT)?
         .unwrap_or(DEFAULT_LIMIT);
-    let view = || served.publisher.view();
-    let (meta, tx) = consistent(
-        &state.pool,
-        served.target,
-        view,
-        Needs::Live,
-        params.min_block()?,
-        &Attempts::default(),
-    )
-    .await?;
-    drop(tx);
-    if from.generation != meta.generation {
-        return Err(ApiError::reload_snapshot().with_meta(meta));
-    }
     let limit = usize::try_from(limit).unwrap_or(usize::MAX);
-    let Some(resume) = served
-        .publisher
-        .resume(from.after, from.hash, meta.synced_block, limit)
-    else {
-        return Err(ApiError::reload_snapshot().with_meta(meta));
-    };
+    let min_block = params.min_block()?;
+    let (state, served) = (&*state, &*served);
+    let (meta, resume) = at_one_view(|attempts| async move {
+        let view = || served.publisher.view();
+        let (meta, tx) = consistent(
+            &state.pool,
+            served.target,
+            view,
+            Needs::Live,
+            min_block,
+            &attempts,
+        )
+        .await?;
+        drop(tx);
+        if from.generation != meta.generation {
+            return Err(ApiError::reload_snapshot().with_meta(meta));
+        }
+        // the page is of the view the meta names: a window that moved since starts the read again (API.md 1.3)
+        let upto = Some((meta.synced_block, meta.synced_hash));
+        match served.publisher.resume(from.after, from.hash, upto, limit) {
+            Resumed::Page(resume) => Ok((meta, resume)),
+            Resumed::Reload => Err(ApiError::reload_snapshot().with_meta(meta)),
+            Resumed::Moved => Err(ApiError::moved()),
+        }
+    })
+    .await?;
     let meta = serde_json::to_string(&meta).map_err(|e| ApiError::internal(e.to_string()))?;
     let next = resume
         .next
@@ -198,14 +206,14 @@ async fn start(socket: &mut WebSocket, served: &Served, from: Option<From>) -> O
         socket.send(Message::Text(hello.into())).await.ok()?;
         return Some(view.block);
     };
-    let resume = (from.generation == view.generation)
-        .then(|| {
-            served
-                .publisher
-                .resume(from.after, from.hash, u64::MAX, usize::MAX)
-        })
-        .flatten();
-    let Some(resume) = resume else {
+    let resume = if from.generation == view.generation {
+        served
+            .publisher
+            .resume(from.after, from.hash, None, usize::MAX)
+    } else {
+        Resumed::Reload
+    };
+    let Resumed::Page(resume) = resume else {
         let _closed = socket.send(close(4410, "reload_snapshot")).await;
         return None;
     };

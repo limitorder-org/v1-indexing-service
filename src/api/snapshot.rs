@@ -1,13 +1,15 @@
 //! `GET /v1/{chain}/snapshot` (API.md 4.1): the snapshot file of STATE.md 8.4 at the published view's block, its
-//! carries read at that block (8.6), zstd level 3, with the headers that name it. Encoded on the first request for a
-//! block, from a copy of the served state taken at exactly the view, and cached with that copy's hashes until the next
-//! block is published; a block published before the copy starts the read again (API.md 1.3).
+//! carries read at that block (8.6) in the transaction that found the database at the view (1.3), zstd level 3, with
+//! the headers that name it. Encoded on the first request for a block, from a copy of the served state taken at exactly
+//! the view, and cached with that copy's hashes until the next block is published; a block published before the copy
+//! starts the read again (API.md 1.3). The transaction ends before the encoding and the compression.
 
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::Response;
 use olobook_core::state::StateHashes;
+use sqlx::{Postgres, Transaction};
 use std::sync::{Arc, PoisonError};
 
 use super::error::ApiError;
@@ -20,12 +22,12 @@ use crate::store::{carries, undo};
 /// API.md 4.1: the snapshot takes none (but `minBlock`).
 pub const PARAMS: &[&str] = &[];
 
-/// The cached file of the view `meta` names, or a new one, with the hashes of the state it holds; [`ApiError::moved`]
-/// when a block was published since the view.
+/// The cached file of the view `meta` names, or a new one, its carries read in `tx`, the transaction that found the
+/// database at that view, with the hashes of the state it holds; [`ApiError::moved`] when a block was published since
+/// the view.
 async fn file(
-    state: &ApiState,
     served: &Served,
-    meta: &Meta,
+    (meta, mut tx): (&Meta, Transaction<'static, Postgres>),
 ) -> Result<(Arc<Vec<u8>>, StateHashes), ApiError> {
     let key = (meta.generation, meta.synced_block, meta.synced_hash);
     let cached = (served
@@ -38,11 +40,6 @@ async fn file(
     if let Some(file) = cached {
         return Ok(file);
     }
-    let mut tx = state
-        .pool
-        .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        .await
-        .map_err(internal)?;
     let router = served.chain.router.as_ref().map(|s| s.address.0);
     let carries = carries::at(&mut tx, (served.target.dep, meta.synced_block), router)
         .await
@@ -91,8 +88,7 @@ async fn snapshot_at(
         &attempts,
     )
     .await?;
-    drop(tx);
-    let file = file(state, served, &meta).await?;
+    let file = file(served, (&meta, tx)).await?;
     Ok((meta, file))
 }
 

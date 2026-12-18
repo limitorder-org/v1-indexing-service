@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT c.status, c.paused_reason, c.block_number,\n                  extract(epoch FROM now() - c.updated_at)::bigint AS \"idle_secs!\"\n             FROM chain_cursor c JOIN deployments d ON d.dep = c.dep\n            WHERE d.chain_id = $1 AND d.book = $2",
+  "query": "SELECT c.status, c.paused_reason, c.block_number, c.live_since_block,\n                  extract(epoch FROM now() - c.updated_at)::bigint AS \"idle_secs!\"\n             FROM chain_cursor c JOIN deployments d ON d.dep = c.dep\n            WHERE d.chain_id = $1 AND d.book = $2",
   "describe": {
     "columns": [
       {
@@ -38,6 +38,17 @@
       },
       {
         "ordinal": 3,
+        "name": "live_since_block",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "chain_cursor",
+            "name": "live_since_block"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
         "name": "idle_secs!",
         "type_info": "Int8",
         "origin": "Expression"
@@ -53,8 +64,9 @@
       false,
       true,
       false,
+      true,
       null
     ]
   },
-  "hash": "6bca95d742fd1551e2b9fbc512c309a53d4883aea62b71d6a16a98600d92071f"
+  "hash": "42747af04a359106801b9dcfa05285f0297f3bf6d766b9f02d691517a0f40eb7"
 }

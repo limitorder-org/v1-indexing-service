@@ -45,7 +45,7 @@ fault-injection = []
 [dependencies]
 # The protocol and state rules, pinned to a commit (docs/ARCHITECTURE.md, "Repositories"). This rev moves only with a
 # commit that says which documents it follows.
-olobook-core = { git = "https://github.com/limitorder-org/v1-sdk", rev = "e32eeae0f548e716754bea405dddff50d5fafbbf" }
+olobook-core = { git = "https://github.com/limitorder-org/v1-sdk", rev = "f515417a91eea4dac401b96c50e52d71ef49f9d3" }
 alloy-primitives = { version = "1.7.3", default-features = false, features = ["std", "serde", "rlp"] }
 # A pushed header's hash (docs/SYNC.md 10.4, "Pushed blocks") is that of its RLP.
 alloy-rlp = { version = "0.3.17", default-features = false, features = ["std"] }

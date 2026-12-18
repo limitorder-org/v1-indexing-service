@@ -3,7 +3,8 @@
 //!
 //! 1. Check (`checking`), changing nothing: the reads of 7.1 phase 1, and with `--snapshot` STATE.md 8.3 steps 1 to 4.
 //! 2. Stop (`stopping`): the pipeline stops after its current batch, a daily export is waited for, its streams close
-//!    with 4410 and its state leaves memory; then one fenced transaction sets the cursor `resyncing`.
+//!    with 4410 and its state leaves memory; then one fenced transaction sets the cursor `resyncing`. A failure before
+//!    its `COMMIT` starts the pipeline again; a `COMMIT` of unknown outcome or a fencing failure ends the writer role.
 //! 3. Delete (`deleting`): every row of the deployment, history first, in chunks of at most 50,000 rows, each chunk a
 //!    transaction fenced by the deployment's epoch that also sets `rowsLeft`.
 //! 4. Start again (`starting`): one fenced transaction under the partitions lock deletes its cursor and row and writes
@@ -168,7 +169,10 @@ fn progress(generation: i64, step: &str) -> Value {
     json!({ "generation": generation, "step": step })
 }
 
-/// Step 2: the pipeline stopped and out of memory, then the cursor `resyncing`, fenced.
+/// Step 2: the pipeline stopped and out of memory, then the cursor `resyncing`, fenced. Once the pipeline has stopped,
+/// a failure of that transaction restarts it, the deployment loaded again as a start does, before the command ends
+/// failed; a fencing failure or a `COMMIT` of unknown outcome ends the writer role instead, the pipeline left stopped,
+/// and the writer that takes over continues the command from what the database holds.
 async fn stop(run: &Run<'_>, (path, dep, generation): (&str, i16, i64)) -> Result<i64, Stop> {
     run.progress(&progress(generation, "stopping")).await?;
     let handle = run.handle(path).await?;
@@ -182,27 +186,38 @@ async fn stop(run: &Run<'_>, (path, dep, generation): (&str, i16, i64)) -> Resul
         // its daily export is waited for: nothing publishes afterwards
         drop(exporting.busy.lock().await);
     }
+    match set_resyncing(run, (dep, handle.epoch, generation)).await {
+        Err(Stop::Failure(failure)) => {
+            // nothing committed: as a refusal in step 1, the deployment is left as it was
+            drop(handle.sender.send(Control::Start).await);
+            Err(Stop::Failure(failure))
+        }
+        // a deposed writer never starts the deployment again: its start would raise the epoch the new writer holds
+        set => set.map(|()| handle.epoch),
+    }
+}
+
+/// Step 2's transaction: the cursor `resyncing` and `progress` = `deleting`, fenced by the deployment's `epoch`.
+async fn set_resyncing(
+    run: &Run<'_>,
+    (dep, epoch, generation): (i16, i64, i64),
+) -> Result<(), Stop> {
     let mut tx = run.executor.pool.begin().await.map_err(StoreError::from)?;
     let set = sqlx::query!(
         "UPDATE chain_cursor SET status = 3, updated_at = now() WHERE dep = $1 AND epoch = $2",
         dep,
-        handle.epoch
+        epoch
     )
     .execute(&mut *tx)
     .await
     .map_err(StoreError::from)?;
     if set.rows_affected() != 1 {
-        drop(tx);
-        // as a refusal in step 1, a failure here leaves the deployment as it was
-        drop(handle.sender.send(Control::Start).await);
-        return Err(Stop::Fenced(StoreError::Fenced {
-            dep,
-            epoch: handle.epoch,
-        }));
+        return Err(Stop::Fenced(StoreError::Fenced { dep, epoch }));
     }
     commands::progress(&mut tx, run.fence(), &progress(generation, "deleting")).await?;
-    tx.commit().await.map_err(StoreError::from)?;
-    Ok(handle.epoch)
+    tx.commit()
+        .await
+        .map_err(|error| Stop::Unknown(error.into()))
 }
 
 /// Step 3: every row of the deployment, in chunks, each fenced by the deployment's epoch with `rowsLeft`.
@@ -290,7 +305,8 @@ pub(super) async fn delete_rows(
     Ok(())
 }
 
-/// Step 4: the deployment written anew, a new generation, fenced, `progress` = `replaying`; then its task starts it.
+/// Step 4: the deployment written anew, a new generation, fenced, `progress` = `replaying`; then its task starts it. A
+/// `COMMIT` of unknown outcome ends the writer role: whether the task is to start depends on it.
 async fn start_again(
     run: &Run<'_>,
     (chain, path): (&ChainConfig, &str),
@@ -334,7 +350,9 @@ async fn start_again(
         }
     }
     commands::progress(&mut tx, run.fence(), &progress(generation, "replaying")).await?;
-    tx.commit().await.map_err(StoreError::from)?;
+    tx.commit()
+        .await
+        .map_err(|error| Stop::Unknown(error.into()))?;
     if let Some(handle) = run.executor.controls.get(path) {
         drop(handle.sender.send(Control::Start).await);
     }

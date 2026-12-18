@@ -53,7 +53,7 @@ async fn a_stop_applies_the_frames_already_received_first() {
     let applied = Arc::clone(&publisher);
     tokio::spawn(async move {
         let work = async {
-            let ended = frames(&mut socket, &applied, &stop, &|| {}).await;
+            let ended = frames(&mut socket, (&applied, &mut None), &stop, &|| {}).await;
             assert_eq!(ended, Session::Cancelled);
         };
         until_stopped(&stop, work).await;
@@ -62,6 +62,107 @@ async fn a_stop_applies_the_frames_already_received_first() {
     .unwrap();
     assert_eq!(publisher.view().chain_head, 200, "every frame received");
     drop(server);
+}
+
+/// Spec: SYNC 7.5 step 3 (each heartbeat's `chainHead` and `status` are the writer's: the follower's view takes them,
+/// so that its readers and its own heartbeats see the writer's pause and its lift, at the same block too; a heartbeat
+/// without a `status`, or with one it does not know, keeps the view's, API 1.8), 6.4 step 3, API 4.3
+#[test]
+fn a_heartbeat_carries_the_writers_status() {
+    let publisher = publisher();
+    let mut paused = None;
+    let mut beat = |text: &str| {
+        let incoming = wire::parse(text).unwrap().unwrap();
+        apply((&publisher, &mut paused), incoming).unwrap();
+    };
+    let seen = || (publisher.view().chain_head, publisher.view().status);
+    beat(r#"{"type":"heartbeat","chainHead":10,"syncedBlock":9,"status":"paused"}"#);
+    assert_eq!(seen(), (10, CursorStatus::Paused), "the writer's pause");
+    beat(r#"{"type":"heartbeat","chainHead":11,"syncedBlock":9}"#);
+    assert_eq!(seen(), (11, CursorStatus::Paused), "no status: kept");
+    beat(r#"{"type":"heartbeat","chainHead":11,"syncedBlock":9,"status":"halted"}"#);
+    assert_eq!(
+        seen(),
+        (11, CursorStatus::Paused),
+        "an unknown status: kept"
+    );
+    beat(r#"{"type":"heartbeat","chainHead":11,"syncedBlock":9,"status":"live"}"#);
+    assert_eq!(seen(), (11, CursorStatus::Live), "lifted at the same block");
+}
+
+/// An empty block `number` after the publisher's served state, its message with the hashes the core gives the state
+/// after it, as the writer's publish carries them.
+fn empty_block(publisher: &Publisher, number: u64) -> Incoming {
+    let hash = B256::repeat_byte(u8::try_from(number).unwrap());
+    let mut state = publisher.with_served(|served| served.state().clone());
+    let parent = state.book().cursor().hash;
+    let senders = BTreeMap::new();
+    let input = olobook_core::state::BlockInput {
+        number,
+        hash,
+        time: 1_000 + number,
+        logs: &[],
+        senders: &senders,
+    };
+    let hashes = state.apply_block(&input).unwrap().hashes;
+    Incoming::Block(Box::new(crate::view::BlockMessage {
+        kind: "block",
+        number,
+        hash,
+        time: 1_000 + number,
+        parent_hash: Some(parent),
+        finalized: false,
+        logs: Vec::new(),
+        senders,
+        tokens: Vec::new(),
+        book_hash: B256::from(hashes.book.to_be_bytes::<32>()),
+        full_hash: B256::from(hashes.full.to_be_bytes::<32>()),
+    }))
+}
+
+/// Spec: SYNC 7.5 step 3 (a paused writer publishes no block above the block its pause stands at, the cursor's when
+/// the follower loaded the deployment paused, step 2, or the synced block of the heartbeat that said paused: a block
+/// above it makes the follower's view `live`, as on a chain whose blocks keep coming no heartbeat comes; one at or
+/// below it, published before the pause and replayed by the resume after a cold start, keeps it paused), 6.4
+#[test]
+fn only_a_block_above_the_pause_lifts_it() {
+    // loaded paused while the cursor was at block 11, its snapshot at 9: the resume replays 10 and 11
+    let state = publisher().with_served(|served| served.state().clone());
+    let (view, mut paused) = loaded_at(&state, 5, (CursorStatus::Paused, 11));
+    let publisher = Publisher::new(view, state, 3_600);
+    let mut seen = |incoming: Incoming| {
+        apply((&publisher, &mut paused), incoming).unwrap();
+        let view = publisher.view();
+        (view.block, view.status)
+    };
+    assert_eq!(
+        seen(empty_block(&publisher, 10)),
+        (10, CursorStatus::Paused)
+    );
+    assert_eq!(
+        seen(empty_block(&publisher, 11)),
+        (11, CursorStatus::Paused)
+    );
+    assert_eq!(
+        seen(empty_block(&publisher, 12)),
+        (12, CursorStatus::Live),
+        "lifted"
+    );
+    // paused again, the writer at 13 while the follower is at 12
+    let beat = r#"{"type":"heartbeat","chainHead":13,"syncedBlock":13,"status":"paused"}"#;
+    assert_eq!(
+        seen(wire::parse(beat).unwrap().unwrap()),
+        (12, CursorStatus::Paused)
+    );
+    assert_eq!(
+        seen(empty_block(&publisher, 13)),
+        (13, CursorStatus::Paused)
+    );
+    assert_eq!(
+        seen(empty_block(&publisher, 14)),
+        (14, CursorStatus::Live),
+        "lifted again"
+    );
 }
 
 /// Spec: SYNC 7.5 (a follower stopped, as its process takes over or stops, does not wait for the writer's answer;
@@ -217,7 +318,7 @@ async fn a_stream_to_a_writer_that_never_answers_gives_up_after_5_s() {
     let ended = connected(
         &follower,
         session,
-        &publisher,
+        (&publisher, &mut None),
         &CancellationToken::new(),
         &|| {},
     )
@@ -364,4 +465,28 @@ async fn a_snapshot_the_writer_lacks_is_asked_again_later_and_any_other_refusal_
         );
     });
     futures_util::future::join_all(asked).await;
+}
+
+/// A following of the deployment at `path` that never ends and never looks at its stop, as one awaiting a connect or a
+/// snapshot's body that never comes: whether it was dropped.
+pub(crate) fn follow_forever(following: &Following, path: &str) -> Arc<AtomicBool> {
+    /// Sets its flag when dropped.
+    struct Dropped(Arc<AtomicBool>);
+    impl Drop for Dropped {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+    let (stop, ended) = following.register(path, &CancellationToken::new());
+    let dropped = Arc::new(AtomicBool::new(false));
+    let guard = Dropped(Arc::clone(&dropped));
+    tokio::spawn(async move {
+        let work = async move {
+            let _guard = guard;
+            std::future::pending::<()>().await;
+        };
+        until_stopped(&stop, work).await;
+        ended.send_replace(true);
+    });
+    dropped
 }

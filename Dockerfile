@@ -72,6 +72,11 @@ COPY --from=build /src/target/aarch64-unknown-linux-gnu/release/olobook-indexer 
 # number of rebuild migrations. A test holds them to the code (tests/integration/image.rs).
 LABEL olobook.reducer_version="5" \
       olobook.rebuild_epoch="1"
+# What a rebuild's switch reads to tell an image that defers to the stack the switch makes the publishing one (SYNC.md
+# 7.7 step 4): its exports write the published snapshot pointer only while it names their own stack's manifest, or,
+# with publish set, while there is none, and the pointer moves from one stack to another only by publish-stack
+# (STATE.md 8.2, "Publishing"). A test holds it (tests/integration/image.rs).
+LABEL olobook.switch_fence="1"
 # The release this image is, which /v1/info reports (API.md 2.1): the build argument OLOBOOK_VERSION, 0.0.0-dev
 # without it. Last, after every step that makes a layer, so that no layer depends on it and a release's image shares
 # every layer with the same commit's build without a version. A test holds this to the code

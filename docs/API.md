@@ -204,12 +204,14 @@ except `/v1/health` and `/v1/live`.
 ```
 
 `status` is `backfill`, `live`, `paused` or `resyncing` (SCHEMA.md 1.3). `progress` is null when the deployment answers
-reads (1.5); else `{ "phase": "starting" }` while a resync stops it or starts it again (SYNC.md 7.4 steps 2 and 4), or
-while the process does not hold the deployment yet (1.5), `{ "phase": "deleting", "rowsLeft" }` while a resync deletes
-its rows (step 3), and `{ "phase": "replaying", "syncedBlock", "targetBlock" }` while a first start or a resync replays
-toward `targetBlock`, the head. `command` is the deployment's running command (SYNC.md 7.4), `{ "id", "command",
-"status", "startedAt" }`, or null; `drop-history-month`, which acts on every deployment, is shown on each. A follower
-reports what the writer's `/v1/info` reports for a deployment it does not hold yet.
+reads (1.5); else `{ "phase": "starting" }` before its first start commits, while a resync stops it or starts it again
+(SYNC.md 7.4 steps 2 and 4), or while the process does not hold the deployment yet (1.5), `{ "phase": "deleting",
+"rowsLeft" }` while a resync deletes its rows (step 3), and `{ "phase": "replaying", "syncedBlock", "targetBlock" }`
+while a first start or a resync replays toward `targetBlock`, the head the process last saw (null when it does not
+hold the deployment). `command` is the deployment's running command (SYNC.md 7.4), `{ "id", "command", "status":
+"running", "startedAt" }` (`startedAt` in unix seconds), or null; `drop-history-month`, which acts on every deployment,
+is shown on each that runs no command of its own. Both are read from the database, the cursor and the running
+command's row (SCHEMA.md 2.2, 2.5), so a follower reports the same as its writer.
 
 `role` is `writer` or `follower`. `rebuildEpoch` is the image's number of `rebuild` migrations (SCHEMA.md); a follower
 compares it and `reducerVersion` with its own before following (SYNC.md 7.7). Providers are listed by their index in
@@ -357,7 +359,8 @@ No parameters. v1 serves the **whole book** only: the stream carries every marke
 checks are over the whole book (STATE.md 9.1), so a client that held some markets could neither apply the stream nor
 check it. A market subset needs a filtered stream and per-market hashes, which v1 does not define.
 
-Body: the snapshot file of STATE.md 8.4 at the published view's block, zstd level 3, `application/octet-stream`.
+Body: the snapshot file of STATE.md 8.4 at the published view's block, its carries (STATE.md 8.6) read in the
+transaction that found the database at the view (1.3), zstd level 3, `application/octet-stream`.
 Headers: `x-olobook-generation`, `x-olobook-block`, `x-olobook-block-hash`, `x-olobook-book-hash`,
 `x-olobook-full-hash`, `x-olobook-format`, `x-olobook-reducer`, `etag: "<generation>-<block>-<hash>"`; the two hashes
 are those of the file's state. Encoded on the first request for a block and cached until the next block is published.
@@ -384,7 +387,10 @@ differ. Otherwise the service decides by `(after, hash)`:
    `rollback` message live (4.3); one that comes back after it reloads, since the service keeps no record of the
    replaced blocks to tell it where its chain forks.
 
-Then up to `limit` blocks in order; `next` is the last block's number when more follow.
+Then up to `limit` blocks in order; `next` is the last block's number when more follow. Every page is of the response's
+view, whatever page of a read it is: when the window's last block at or below the view's block is not the view's block
+(a rollback, and another branch's blocks at the same heights, published since the view was read), the read starts
+again from the published view, an attempt of 1.3's 20, as a read of the served state that finds it moved does.
 
 ### 4.3 WS /v1/{chain}/stream
 

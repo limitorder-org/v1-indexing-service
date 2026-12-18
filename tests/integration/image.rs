@@ -1,5 +1,6 @@
 //! The image's labels (SYNC.md 7.7): a deploy compares them with the running image's to tell a rolling release from a
-//! rebuild, so they must be this build's.
+//! rebuild, so they must be this build's; and `olobook.switch_fence` is `1`, an image whose exports defer to the stack
+//! a rebuild's switch makes the publishing one (7.7 step 4).
 
 /// The Dockerfile the tests read: the one `OLOBOOK_DOCKERFILE` names, else the repository's.
 fn dockerfile() -> String {
@@ -20,7 +21,8 @@ fn label(dockerfile: &str, key: &str) -> String {
 }
 
 /// Spec: SYNC 7.7 (the labels olobook.reducer_version and olobook.rebuild_epoch: olobook-core's REDUCER_VERSION and
-/// the number of rebuild migrations); SCHEMA (opening section)
+/// the number of rebuild migrations; olobook.switch_fence 1: the image defers to the publishing stack at a switch, step
+/// 4); SCHEMA (opening section)
 #[test]
 fn the_labels_are_this_builds() {
     let dockerfile = dockerfile();
@@ -33,6 +35,7 @@ fn the_labels_are_this_builds() {
         label(&dockerfile, "olobook.rebuild_epoch"),
         epoch.to_string()
     );
+    assert_eq!(label(&dockerfile, "olobook.switch_fence"), "1");
 }
 
 /// Spec: API 2.1 (`version`: the image's `OLOBOOK_VERSION`, `0.0.0-dev` when its build passed none, set in the build's

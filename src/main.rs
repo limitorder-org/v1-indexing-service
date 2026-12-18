@@ -1,6 +1,6 @@
 //! The `olobook-indexer` binary (ARCHITECTURE.md, "Code layout"): `run`, the default, starts the service from its
-//! configuration (CONFIG.md 1: `--config <path>` or `OLOBOOK_CONFIG`). The operators' commands, `verify` and `health`
-//! (SYNC.md 7.4, API.md 2.2) are subcommands of the same binary.
+//! configuration (CONFIG.md 1: `--config <path>` or `OLOBOOK_CONFIG`). The operators' commands, `verify`, `health`
+//! and `publish-stack` (SYNC.md 7.4, API.md 2.2, SYNC.md 7.7) are subcommands of the same binary.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(
@@ -103,6 +103,8 @@ enum Action {
     },
     /// The container health check: `GET /v1/live` of this process (API.md 2.2).
     Health,
+    /// Hands each deployment's published snapshot pointer to this stack (SYNC.md 7.7 step 4).
+    PublishStack,
 }
 
 /// Every command's queueing options (SYNC.md 7.4).
@@ -148,6 +150,7 @@ fn main() -> anyhow::Result<()> {
             0
         }
         Action::Health => runtime.block_on(health(&config)),
+        Action::PublishStack => runtime.block_on(publish_stack(&config))?,
         Action::Verify { chain, api } => runtime.block_on(verify(&config, &chain, api))?,
         other @ (Action::Unpause { .. }
         | Action::ResyncChain { .. }
@@ -229,6 +232,58 @@ async fn verify(config: &config::Config, chain: &str, api: Option<String>) -> an
     Ok(code)
 }
 
+/// `publish-stack` (SYNC.md 7.7 step 4): one JSON line per deployment of the config, in its order; exit code 0 when the
+/// published pointer of every one names this stack's manifest, 1 when one does not (no manifest of this stack, or an
+/// error), 4 without `[snapshots.export]`. It takes no lock and touches no database.
+async fn publish_stack(config: &config::Config) -> anyhow::Result<i32> {
+    use olobook_indexer::snapshot::export::{self, Handed};
+    let Some(setup) = writer::export_setup(config).await else {
+        return Ok(olobook_indexer::commands::cli::refused(
+            "export_not_configured",
+            "the config has no [snapshots.export]",
+        ));
+    };
+    let objects =
+        olobook_indexer::snapshot::objects::Objects::of(&setup.config.bucket, setup.aws.as_ref())?;
+    let mut code = 0;
+    for chain in &config.chains {
+        let deployment = serde_json::json!({
+            "chainId": chain.chain_id,
+            "book": format!("{:#x}", chain.book.address.0),
+            "stack": setup.config.stack,
+        });
+        let (outcome, done) = match export::publish_stack(&objects, &setup.config, chain).await {
+            Ok(Handed::Published {
+                block,
+                object,
+                from,
+            }) => (
+                serde_json::json!({ "result": "published", "block": block, "object": object, "from": from }),
+                true,
+            ),
+            Ok(Handed::Already { block }) => (
+                serde_json::json!({ "result": "already", "block": block }),
+                true,
+            ),
+            Ok(Handed::NoManifest) => (serde_json::json!({ "result": "no_manifest" }), false),
+            Err(error) => (
+                serde_json::json!({ "result": "error", "message": error.to_string() }),
+                false,
+            ),
+        };
+        let mut line = deployment;
+        if let (Some(line), serde_json::Value::Object(outcome)) = (line.as_object_mut(), outcome) {
+            line.extend(outcome);
+        }
+        use std::io::Write;
+        writeln!(std::io::stdout().lock(), "{line}").ok();
+        if !done {
+            code = 1;
+        }
+    }
+    Ok(code)
+}
+
 /// An operator's command or table subcommand (SYNC.md 7.4): its exit code.
 async fn operate(config: &config::Config, command: Action) -> anyhow::Result<i32> {
     use olobook_indexer::commands::{cli, names};
@@ -289,7 +344,7 @@ async fn operate(config: &config::Config, command: Action) -> anyhow::Result<i32
         }
         Action::CommandStatus { id } => cli::command_status(&pool, id).await?,
         Action::Cancel { id } => cli::cancel(&pool, id).await?,
-        Action::Run | Action::Health | Action::Verify { .. } => cli::REFUSED,
+        Action::Run | Action::Health | Action::Verify { .. } | Action::PublishStack => cli::REFUSED,
     };
     pool.close().await;
     Ok(code)

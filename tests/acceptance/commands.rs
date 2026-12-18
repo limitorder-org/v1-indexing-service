@@ -404,6 +404,132 @@ async fn a_resync_stopped_before_its_step_2_starts_again_at_step_1() {
     drop(tokio::fs::remove_dir_all(&dir).await);
 }
 
+/// A writer on `db` with the acceptance chain at scenario A's step 7, live, and a resync of it from the start under
+/// `key` (not queued); none without anvil.
+async fn live_writer(
+    db: &TestDb,
+    key: &str,
+) -> Option<(
+    Anvil,
+    Fixture,
+    Arc<Config>,
+    (
+        CancellationToken,
+        tokio::task::JoinHandle<Result<writer::Exit, StoreError>>,
+    ),
+    Request,
+    std::path::PathBuf,
+)> {
+    let fixture = Fixture::load();
+    let anvil = Anvil::start(&fixture).await?;
+    drop(rustls::crypto::ring::default_provider().install_default());
+    let dir = store_and_key().await;
+    for label in &fixture.params["scenarioA"].as_array().unwrap()[0..7] {
+        anvil.send(fixture.step(label.as_str().unwrap())).await;
+    }
+    let config = Arc::new(config_with_export(&fixture, &anvil.url, &dir));
+    let running = writer(&config, db).await;
+    wait_for_cursor(db, anvil.head().await).await;
+    wait_until_live(db).await;
+    let mut resync = request(names::RESYNC, key, 0);
+    resync.params = json!({ "fromStart": true });
+    Some((anvil, fixture, config, running, resync, dir))
+}
+
+/// Spec: SYNC 7.4 (`resync-chain` step 2: once the pipeline has stopped, a transaction that fails before its `COMMIT`
+/// starts the deployment again, loaded as 7.3 does, before the command ends failed, `database_error`: the deployment
+/// goes on as it was)
+#[tokio::test]
+async fn a_resync_whose_step_2_fails_starts_the_deployment_again() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let Some((anvil, fixture, config, (cancel, task), mut resync, dir)) =
+        live_writer(&db, "r3").await
+    else {
+        return;
+    };
+    // the database refuses the cursor's move to `resyncing`: step 2's transaction fails, nothing committed
+    for statement in [
+        "CREATE FUNCTION refuse_resyncing() RETURNS trigger LANGUAGE plpgsql AS
+         $$ BEGIN RAISE EXCEPTION 'refused'; END $$",
+        "CREATE TRIGGER refuse_resyncing BEFORE UPDATE ON chain_cursor FOR EACH ROW
+         WHEN (NEW.status = 3) EXECUTE FUNCTION refuse_resyncing()",
+    ] {
+        sqlx::query(statement).execute(&db.pool).await.unwrap();
+    }
+    resync.wait_secs = 120;
+    let code = cli::queue_and_wait(&config, &db.pool, &resync, Timing::default())
+        .await
+        .unwrap();
+    let (_, status, result, _, _) = row(&db, "r3").await;
+    assert_eq!(
+        (code, status, result.unwrap()["error"].clone()),
+        (cli::FAILED, 3, json!("database_error"))
+    );
+    // the deployment runs again: it follows the chain on
+    anvil.send(fixture.step("A8")).await;
+    wait_for_cursor(&db, anvil.head().await).await;
+    cancel.cancel();
+    task.await.unwrap().unwrap();
+    drop(tokio::fs::remove_dir_all(&dir).await);
+}
+
+/// Spec: SYNC 7.4 (`resync-chain` step 2: a `COMMIT` that fails, its outcome unknown, ends the writer role, exit code
+/// 3, the command left running and the deployment not started again; Failures; Lifecycle step 7: the writer that takes
+/// over continues the command from its progress and the deployment's status, and rebuilds the deployment)
+#[tokio::test]
+async fn a_resync_whose_step_2_commit_fails_is_continued_by_the_next_writer() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let Some((_anvil, _fixture, config, (_cancel, task), mut resync, dir)) =
+        live_writer(&db, "r4").await
+    else {
+        return;
+    };
+    let before: i64 = sqlx::query_scalar("SELECT generation FROM deployments")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    // step 2's transaction fails at its COMMIT, as one whose answer is lost
+    for statement in [
+        "CREATE FUNCTION refuse_at_commit() RETURNS trigger LANGUAGE plpgsql AS
+         $$ BEGIN RAISE EXCEPTION 'refused at commit'; END $$",
+        "CREATE CONSTRAINT TRIGGER refuse_at_commit AFTER UPDATE ON chain_cursor DEFERRABLE INITIALLY DEFERRED
+         FOR EACH ROW WHEN (NEW.status = 3) EXECUTE FUNCTION refuse_at_commit()",
+    ] {
+        sqlx::query(statement).execute(&db.pool).await.unwrap();
+    }
+    cli::queue_and_wait(&config, &db.pool, &resync, Timing::default())
+        .await
+        .unwrap();
+    let exit = tokio::time::timeout(Duration::from_secs(60), task).await;
+    assert!(
+        matches!(exit, Ok(Ok(Ok(writer::Exit::Deposed)))),
+        "the writer role ends: {exit:?}"
+    );
+    assert_eq!(row(&db, "r4").await.1, 1, "the command is left running");
+    sqlx::query("DROP TRIGGER refuse_at_commit ON chain_cursor")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let (cancel, task) = writer(&config, &db).await;
+    resync.wait_secs = 120;
+    let code = cli::queue_and_wait(&config, &db.pool, &resync, Timing::default())
+        .await
+        .unwrap();
+    assert_eq!(code, cli::SUCCEEDED);
+    let after: i64 = sqlx::query_scalar("SELECT generation FROM deployments")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert!(after > before, "the deployment rebuilt, a new life");
+    cancel.cancel();
+    task.await.unwrap().unwrap();
+    drop(tokio::fs::remove_dir_all(&dir).await);
+}
+
 /// SYNC 9: the exporter serves the deployment's and the instance's metrics, and the series at 0 from the start of
 /// events the run never has.
 async fn check_metrics(metrics: std::net::SocketAddr) {

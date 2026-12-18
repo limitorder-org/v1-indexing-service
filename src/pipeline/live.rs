@@ -656,7 +656,7 @@ impl<T: RpcTransport> Loop<'_, T> {
                 (state, end)
             }
             Ok(Step::Paused(row)) => (state, Some(LiveEnd::End(Ok(Ended::Paused(row))))),
-            Ok(Step::Idle | Step::RolledBack { .. }) => (state, None),
+            Ok(Step::Idle | Step::RolledBack { .. } | Step::Healed) => (state, None),
             Err(error) => {
                 for input in run {
                     // the inputs stay valid while their hashes do (SYNC.md 10.6)

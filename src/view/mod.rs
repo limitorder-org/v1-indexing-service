@@ -74,6 +74,18 @@ pub struct Resume {
     pub next: Option<u64>,
 }
 
+/// What a resume finds (API.md 4.2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Resumed {
+    /// Case 1: the page after the client's block.
+    Page(Resume),
+    /// Case 2: `410 reload_snapshot`.
+    Reload,
+    /// The window's last block at or below the response's view is not the view's block: the window moved since the
+    /// view was read, a rollback and the blocks after it (API.md 1.3: the read starts again from the published view).
+    Moved,
+}
+
 impl EventsWindow {
     /// An empty window whose base is the cursor `(block, hash)` it starts at.
     pub fn starting_at(block: u64, hash: B256) -> Self {
@@ -121,17 +133,31 @@ impl EventsWindow {
         self.blocks.iter()
     }
 
-    /// API.md 4.2: the blocks after `(after, hash)` up to block `upto` (the response's view), when `(after, hash)` is
-    /// the base or a block in the window with that hash, at most `limit`; none when it is neither (`410
-    /// reload_snapshot`).
-    pub fn resume(&self, after: u64, hash: B256, upto: u64, limit: usize) -> Option<Resume> {
+    /// API.md 4.2: the blocks after `(after, hash)` up to the response's view `upto` (`(block, hash)`; none for every
+    /// block of the window, a stream's start), when `(after, hash)` is the base or a block in the window with that
+    /// hash, at most `limit`. The view is the whole read's target, whatever page this is: the window's last block at or
+    /// below its height MUST be the view's block, else the window moved since the view was read.
+    pub fn resume(
+        &self,
+        after: u64,
+        hash: B256,
+        upto: Option<(u64, B256)>,
+        limit: usize,
+    ) -> Resumed {
+        let last = upto.map_or(u64::MAX, |(block, _)| block);
+        if upto.is_some_and(|view| self.newest_up_to(last) != Some(view)) {
+            return Resumed::Moved;
+        }
         let start = if self.base == Some((after, hash)) {
             0
         } else {
-            let at = self
+            let Some(at) = self
                 .blocks
                 .iter()
-                .position(|block| block.number == after && block.hash == hash)?;
+                .position(|block| block.number == after && block.hash == hash)
+            else {
+                return Resumed::Reload;
+            };
             // an index below the window's length, so one more fits
             at.saturating_add(1)
         };
@@ -139,10 +165,10 @@ impl EventsWindow {
             .blocks
             .iter()
             .skip(start)
-            .take_while(|block| block.number <= upto);
+            .take_while(|block| block.number <= last);
         let page: Vec<&WindowBlock> = rest.clone().take(limit).collect();
         let more = rest.count() > page.len();
-        Some(Resume {
+        Resumed::Page(Resume {
             next: if more {
                 page.last().map(|block| block.number)
             } else {
@@ -150,6 +176,14 @@ impl EventsWindow {
             },
             blocks: page.iter().map(|block| Arc::clone(&block.json)).collect(),
         })
+    }
+
+    /// The window's last block at or below `block`, else its base when that is: `(number, hash)`.
+    fn newest_up_to(&self, block: u64) -> Option<(u64, B256)> {
+        let newest = self.blocks.iter().rev().find(|b| b.number <= block);
+        newest
+            .map(|b| (b.number, b.hash))
+            .or(self.base.filter(|(base, _)| *base <= block))
     }
 }
 
@@ -252,8 +286,8 @@ impl Publisher {
         read(&self.served.read().unwrap_or_else(PoisonError::into_inner))
     }
 
-    /// Closes every stream with 4410 `reload_snapshot` and empties the events window, its base the view's block (SYNC.md
-    /// 7.3, 7.5): its clients hold a state the service cannot continue.
+    /// Closes every stream with 4410 `reload_snapshot` and empties the events window, its base the view's block
+    /// (SYNC.md 7.3, 7.5): its clients hold a state the service cannot continue.
     pub fn reload_streams(&self) {
         let view = self.view();
         self.window
@@ -312,9 +346,15 @@ impl Publisher {
         self.stream.subscribe()
     }
 
-    /// API.md 4.2: the window's blocks after the client's `(after, hash)` up to block `upto`, at most `limit`; none:
-    /// `410 reload_snapshot`.
-    pub fn resume(&self, after: u64, hash: B256, upto: u64, limit: usize) -> Option<Resume> {
+    /// API.md 4.2: the window's blocks after the client's `(after, hash)` up to the response's view `upto` (none: every
+    /// block), at most `limit`, read under the window's lock ([`EventsWindow::resume`]).
+    pub fn resume(
+        &self,
+        after: u64,
+        hash: B256,
+        upto: Option<(u64, B256)>,
+        limit: usize,
+    ) -> Resumed {
         self.window
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -445,11 +485,13 @@ mod tests {
     #[test]
     fn a_resume_continues_from_the_base_or_a_block_in_the_window() {
         let hash = |n: u64| B256::repeat_byte(u8::try_from(n % 256).unwrap());
+        let page = |resumed: Resumed| match resumed {
+            Resumed::Page(page) => Some(page),
+            Resumed::Reload | Resumed::Moved => None,
+        };
         let mut window = EventsWindow::starting_at(1, hash(1));
         assert_eq!(
-            window
-                .resume(1, hash(1), u64::MAX, 10)
-                .map(|r| r.blocks.len()),
+            page(window.resume(1, hash(1), None, 10)).map(|r| r.blocks.len()),
             Some(0),
             "the cursor, nothing yet"
         );
@@ -458,22 +500,22 @@ mod tests {
         }
         // 2 and 3 dropped as too old: 3 is the base
         assert_eq!(
-            window.resume(1, hash(1), u64::MAX, 10),
+            page(window.resume(1, hash(1), None, 10)),
             None,
             "older than the window"
         );
-        let from_base = window.resume(3, hash(3), u64::MAX, 1).unwrap();
+        let from_base = page(window.resume(3, hash(3), None, 1)).unwrap();
         assert_eq!((from_base.blocks.len(), from_base.next), (1, Some(4)));
-        let from_four = window.resume(4, hash(4), u64::MAX, 10).unwrap();
+        let from_four = page(window.resume(4, hash(4), None, 10)).unwrap();
         assert_eq!((from_four.blocks.len(), from_four.next), (1, None));
         assert_eq!(
-            window.resume(4, B256::repeat_byte(0xaa), u64::MAX, 10),
+            page(window.resume(4, B256::repeat_byte(0xaa), None, 10)),
             None,
             "a hash never published"
         );
         window.truncate_above(4, hash(4));
         assert_eq!(
-            window.resume(5, hash(5), u64::MAX, 10),
+            page(window.resume(5, hash(5), None, 10)),
             None,
             "a block rolled back"
         );
@@ -481,23 +523,86 @@ mod tests {
         let mut started = EventsWindow::starting_at(7, hash(7));
         started.truncate_above(6, hash(6));
         assert_eq!(
-            started.resume(7, hash(7), u64::MAX, 10),
+            page(started.resume(7, hash(7), None, 10)),
             None,
             "the old base"
         );
         assert_eq!(
-            started
-                .resume(6, hash(6), u64::MAX, 10)
-                .map(|r| r.blocks.len()),
+            page(started.resume(6, hash(6), None, 10)).map(|r| r.blocks.len()),
             Some(0),
             "the rollback's target"
         );
         window.clear(9, hash(9));
         assert_eq!(
-            window
-                .resume(9, hash(9), u64::MAX, 10)
-                .map(|r| r.blocks.len()),
+            page(window.resume(9, hash(9), None, 10)).map(|r| r.blocks.len()),
             Some(0)
+        );
+    }
+
+    /// Spec: API 4.2, 1.3 (a page is of the response's view, whatever page of the read it is: when the window's block
+    /// at the view's height is not the view's, a rollback and another branch's blocks since the view was read, the read
+    /// starts again; blocks published above the view are not served; the view at the window's base serves nothing)
+    #[test]
+    fn a_resume_serves_the_view_or_finds_the_window_moved() {
+        let base = B256::repeat_byte(0x64);
+        let on = |branch: u8, number: u64| WindowBlock {
+            number,
+            hash: B256::repeat_byte(branch.wrapping_add(u8::try_from(number).unwrap())),
+            time: number,
+            json: Arc::from(format!("{branch}:{number}")),
+        };
+        let hash = |branch: u8, number: u64| on(branch, number).hash;
+        let page = |blocks: &[(u8, u64)], next: Option<u64>| {
+            Resumed::Page(Resume {
+                blocks: blocks
+                    .iter()
+                    .map(|(branch, number)| Arc::from(format!("{branch}:{number}")))
+                    .collect(),
+                next,
+            })
+        };
+        let mut window = EventsWindow::starting_at(100, base);
+        window.push(on(0, 101), 3_600);
+        window.push(on(0, 102), 3_600);
+        let a102 = Some((102, hash(0, 102)));
+        assert_eq!(
+            window.resume(100, base, a102, 1),
+            page(&[(0, 101)], Some(101))
+        );
+        assert_eq!(
+            window.resume(101, hash(0, 101), a102, 1),
+            page(&[(0, 102)], None)
+        );
+        // a rollback to 100, then another branch at the same heights
+        window.truncate_above(100, base);
+        assert_eq!(window.resume(100, base, a102, 1), Resumed::Moved);
+        window.push(on(1, 101), 3_600);
+        window.push(on(1, 102), 3_600);
+        assert_eq!(window.resume(100, base, a102, 1), Resumed::Moved);
+        assert_eq!(
+            window.resume(101, hash(0, 101), a102, 1),
+            Resumed::Moved,
+            "a moved window before the client's block"
+        );
+        let b102 = Some((102, hash(1, 102)));
+        assert_eq!(
+            window.resume(100, base, b102, 1),
+            page(&[(1, 101)], Some(101))
+        );
+        window.push(on(1, 103), 3_600);
+        assert_eq!(
+            window.resume(100, base, b102, 10),
+            page(&[(1, 101), (1, 102)], None),
+            "a block published above the view"
+        );
+        assert_eq!(
+            window.resume(100, base, Some((100, base)), 10),
+            page(&[], None)
+        );
+        assert_eq!(
+            window.resume(101, hash(0, 101), b102, 10),
+            Resumed::Reload,
+            "the client's block rolled back"
         );
     }
 

@@ -250,7 +250,14 @@ impl Running<'_> {
                 unavailable,
                 kept,
             } => {
-                let publisher = self.serve(&deployment, &state, (status, kept));
+                // SYNC.md 6.4 step 3: paused under `rpc_unavailable` until a round lifts it (3.6), which sets the view
+                // back to the pipeline's status; the heartbeats say so meanwhile
+                let served = if unavailable {
+                    CursorStatus::Paused
+                } else {
+                    status
+                };
+                let publisher = self.serve(&deployment, &state, (served, kept));
                 let (prepared, exporting) = self.prepared_and_exporting(deployment.dep).await;
                 self.reachable(&deployment, exporting.clone());
                 // SYNC.md 9: paused under `rpc_unavailable` alone, until a round lifts it (3.6); the pipeline sets it

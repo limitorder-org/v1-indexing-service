@@ -32,6 +32,9 @@ pub enum Step {
         /// The fork point.
         to: u64,
     },
+    /// The chain undid a reorg before its fork point was looked for: nothing rolled back, nothing written (SYNC.md 4.3
+    /// step 1); the next round starts over.
+    Healed,
     /// The deployment paused (SYNC.md 6.4).
     Paused(PauseRow),
 }
@@ -172,6 +175,14 @@ impl<T: RpcTransport> Pipeline<'_, T> {
         let cursor = *state.book().cursor();
         let fork = reorg::fork_point(&self.context, &cursor);
         match batch::unless_cancelled(&self.context.cancel, fork).await? {
+            Fork::Healed => {
+                tracing::info!(
+                    dep = self.context.deployment.dep,
+                    block = cursor.block,
+                    "a reorg undone before its fork point was found: nothing rolled back"
+                );
+                Ok(Step::Healed)
+            }
             Fork::At { to, undone } => {
                 tracing::warn!(
                     dep = self.context.deployment.dep,

@@ -211,5 +211,6 @@ fn api_state(
         max_streams: usize::try_from(config.service.max_stream_connections).unwrap_or(usize::MAX),
         limiter: RateLimiter::new(config.service.rate_per_sec),
         version,
+        instance: config.service.instance.clone(),
     })
 }
