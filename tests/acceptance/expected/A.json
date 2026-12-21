@@ -3628,7 +3628,8 @@
          "taker": "W1",
          "takerOwner": "W1",
          "selfTrade": false,
-         "rebate": "0"
+         "rebate": "0",
+         "legPair": null
         }
        ]
       },
@@ -3734,7 +3735,8 @@
          "taker": "W1",
          "takerOwner": "W1",
          "selfTrade": false,
-         "rebate": "0"
+         "rebate": "0",
+         "legPair": null
         }
        ]
       },
@@ -4072,7 +4074,8 @@
          "taker": "W2",
          "takerOwner": "W2",
          "selfTrade": false,
-         "rebate": "116999"
+         "rebate": "116999",
+         "legPair": null
         }
        ]
       },
@@ -4178,7 +4181,8 @@
          "taker": "W2",
          "takerOwner": "W2",
          "selfTrade": false,
-         "rebate": "116999"
+         "rebate": "116999",
+         "legPair": null
         }
        ]
       },
@@ -4284,7 +4288,8 @@
          "taker": "W2",
          "takerOwner": "W2",
          "selfTrade": false,
-         "rebate": "116999"
+         "rebate": "116999",
+         "legPair": null
         }
        ]
       },
@@ -4436,7 +4441,8 @@
          "taker": "W2",
          "takerOwner": "W2",
          "selfTrade": false,
-         "rebate": "829259"
+         "rebate": "829259",
+         "legPair": null
         }
        ]
       },
@@ -4542,7 +4548,12 @@
          "taker": "W2",
          "takerOwner": "W2",
          "selfTrade": false,
-         "rebate": "56362"
+         "rebate": "56362",
+         "legPair": {
+          "strategy": "S",
+          "clone": "C",
+          "pairId": 0
+         }
         }
        ]
       },
@@ -4648,7 +4659,8 @@
          "taker": "W2",
          "takerOwner": "W2",
          "selfTrade": false,
-         "rebate": "0"
+         "rebate": "0",
+         "legPair": null
         },
         {
          "cursor": {
@@ -4684,7 +4696,8 @@
          "taker": "W2",
          "takerOwner": "W2",
          "selfTrade": false,
-         "rebate": "0"
+         "rebate": "0",
+         "legPair": null
         },
         {
          "cursor": {
@@ -4720,7 +4733,8 @@
          "taker": "W2",
          "takerOwner": "W2",
          "selfTrade": false,
-         "rebate": "1"
+         "rebate": "1",
+         "legPair": null
         }
        ]
       },
@@ -4839,7 +4853,12 @@
            "taker": "router",
            "takerOwner": "W2",
            "selfTrade": false,
-           "rebate": "182890"
+           "rebate": "182890",
+           "legPair": {
+            "strategy": "S",
+            "clone": "C",
+            "pairId": 0
+           }
           }
          ]
         }
@@ -4946,7 +4965,12 @@
          "taker": "W2",
          "takerOwner": "W2",
          "selfTrade": false,
-         "rebate": "176045"
+         "rebate": "176045",
+         "legPair": {
+          "strategy": "S",
+          "clone": "C",
+          "pairId": 0
+         }
         }
        ]
       },
@@ -5052,7 +5076,8 @@
          "taker": "W2",
          "takerOwner": "W2",
          "selfTrade": false,
-         "rebate": "151853"
+         "rebate": "151853",
+         "legPair": null
         }
        ]
       },
@@ -5158,7 +5183,8 @@
          "taker": "W2",
          "takerOwner": "W2",
          "selfTrade": false,
-         "rebate": "865908"
+         "rebate": "865908",
+         "legPair": null
         }
        ]
       },
@@ -5264,7 +5290,8 @@
          "taker": "W2",
          "takerOwner": "W2",
          "selfTrade": false,
-         "rebate": "328278"
+         "rebate": "328278",
+         "legPair": null
         }
        ]
       },
@@ -5464,7 +5491,8 @@
          "taker": "C",
          "takerOwner": "O",
          "selfTrade": false,
-         "rebate": "3375000"
+         "rebate": "3375000",
+         "legPair": null
         }
        ]
       },
@@ -6575,6 +6603,838 @@
       "pair": null,
       "flip": null,
       "legs": null
+     }
+    }
+   ]
+  },
+  "feed": {
+   "about": "API.md 5.2 with flips=true from the book's start, 1.6 list 10: each row's full key and kind in the list's order, and the rows of each kind (3.3, 3.5)",
+   "keys": [
+    [
+     29,
+     0,
+     0,
+     "fill"
+    ],
+    [
+     31,
+     0,
+     0,
+     "fill"
+    ],
+    [
+     37,
+     0,
+     0,
+     "fill"
+    ],
+    [
+     41,
+     0,
+     0,
+     "fill"
+    ],
+    [
+     42,
+     2,
+     0,
+     "flip"
+    ],
+    [
+     42,
+     5,
+     0,
+     "fill"
+    ],
+    [
+     45,
+     0,
+     0,
+     "fill"
+    ],
+    [
+     45,
+     0,
+     1,
+     "fill"
+    ],
+    [
+     45,
+     0,
+     2,
+     "fill"
+    ],
+    [
+     47,
+     2,
+     0,
+     "flip"
+    ],
+    [
+     49,
+     0,
+     0,
+     "fill"
+    ],
+    [
+     50,
+     3,
+     0,
+     "flip"
+    ],
+    [
+     52,
+     0,
+     0,
+     "fill"
+    ],
+    [
+     52,
+     1,
+     0,
+     "fill"
+    ],
+    [
+     53,
+     0,
+     0,
+     "fill"
+    ],
+    [
+     54,
+     0,
+     0,
+     "fill"
+    ],
+    [
+     58,
+     0,
+     0,
+     "fill"
+    ],
+    [
+     59,
+     0,
+     0,
+     "fill"
+    ],
+    [
+     60,
+     0,
+     0,
+     "fill"
+    ]
+   ],
+   "fills": [
+    {
+     "cursor": {
+      "compare": "presence and form",
+      "form": "cursor"
+     },
+     "ordinal": "31885837205504",
+     "block": 29,
+     "logIndex": 0,
+     "subIndex": 0,
+     "time": 1800000348,
+     "tx": {
+      "compare": "presence and form",
+      "form": "hash"
+     },
+     "marketId": 3,
+     "version": 1,
+     "kind": "pool",
+     "pos": 5,
+     "slot": null,
+     "index": null,
+     "incarnation": 1,
+     "maker": "W1",
+     "owner": "W1",
+     "side": "ask",
+     "tick": 26212300,
+     "q": 10,
+     "units": 41234567,
+     "base": "412345670000000000",
+     "quote": "875409857",
+     "openAfter": "1087654340000000000",
+     "unclaimedAfter": "412345670000000000",
+     "taker": "W2",
+     "takerOwner": "W2",
+     "selfTrade": false,
+     "rebate": "328278",
+     "legPair": null
+    },
+    {
+     "cursor": {
+      "compare": "presence and form",
+      "form": "cursor"
+     },
+     "ordinal": "34084860461056",
+     "block": 31,
+     "logIndex": 0,
+     "subIndex": 0,
+     "time": 1800000372,
+     "tx": {
+      "compare": "presence and form",
+      "form": "hash"
+     },
+     "marketId": 3,
+     "version": 1,
+     "kind": "pool",
+     "pos": 5,
+     "slot": null,
+     "index": null,
+     "incarnation": 1,
+     "maker": "W1",
+     "owner": "W1",
+     "side": "ask",
+     "tick": 26212300,
+     "q": 10,
+     "units": 108765434,
+     "base": "1087654340000000000",
+     "quote": "2309090163",
+     "openAfter": "0",
+     "unclaimedAfter": "1087654340000000000",
+     "taker": "W2",
+     "takerOwner": "W2",
+     "selfTrade": false,
+     "rebate": "865908",
+     "legPair": null
+    },
+    {
+     "cursor": {
+      "compare": "presence and form",
+      "form": "cursor"
+     },
+     "ordinal": "40681930227712",
+     "block": 37,
+     "logIndex": 0,
+     "subIndex": 0,
+     "time": 1800000444,
+     "tx": {
+      "compare": "presence and form",
+      "form": "hash"
+     },
+     "marketId": 3,
+     "version": 1,
+     "kind": "batch",
+     "pos": null,
+     "slot": 0,
+     "index": 0,
+     "incarnation": 1,
+     "maker": "C",
+     "owner": "O",
+     "side": "bid",
+     "tick": 26190700,
+     "q": 9,
+     "units": 212345677,
+     "base": "212345677000000000",
+     "quote": "404943206",
+     "openAfter": "300000001000000000",
+     "unclaimedAfter": "212345677000000000",
+     "taker": "W2",
+     "takerOwner": "W2",
+     "selfTrade": false,
+     "rebate": "151853",
+     "legPair": null
+    },
+    {
+     "cursor": {
+      "compare": "presence and form",
+      "form": "cursor"
+     },
+     "ordinal": "45079976738816",
+     "block": 41,
+     "logIndex": 0,
+     "subIndex": 0,
+     "time": 1800000492,
+     "tx": {
+      "compare": "presence and form",
+      "form": "hash"
+     },
+     "marketId": 3,
+     "version": 1,
+     "kind": "pool",
+     "pos": 9,
+     "slot": null,
+     "index": null,
+     "incarnation": 1,
+     "maker": "C",
+     "owner": "O",
+     "side": "bid",
+     "tick": 26150300,
+     "q": 9,
+     "units": 312345678,
+     "base": "312345678000000000",
+     "quote": "469455554",
+     "openAfter": "0",
+     "unclaimedAfter": "312345678000000000",
+     "taker": "W2",
+     "takerOwner": "W2",
+     "selfTrade": false,
+     "rebate": "176045",
+     "legPair": {
+      "strategy": "S",
+      "clone": "C",
+      "pairId": 0
+     }
+    },
+    {
+     "cursor": {
+      "compare": "presence and form",
+      "form": "cursor"
+     },
+     "ordinal": "46179488694272",
+     "block": 42,
+     "logIndex": 5,
+     "subIndex": 0,
+     "time": 1800000504,
+     "tx": {
+      "compare": "presence and form",
+      "form": "hash"
+     },
+     "marketId": 3,
+     "version": 1,
+     "kind": "pool",
+     "pos": 10,
+     "slot": null,
+     "index": null,
+     "incarnation": 1,
+     "maker": "C",
+     "owner": "O",
+     "side": "ask",
+     "tick": 26151300,
+     "q": 9,
+     "units": 322345678,
+     "base": "322345678000000000",
+     "quote": "487709010",
+     "openAfter": "0",
+     "unclaimedAfter": "322345678000000000",
+     "taker": "router",
+     "takerOwner": "W2",
+     "selfTrade": false,
+     "rebate": "182890",
+     "legPair": {
+      "strategy": "S",
+      "clone": "C",
+      "pairId": 0
+     }
+    },
+    {
+     "cursor": {
+      "compare": "presence and form",
+      "form": "cursor"
+     },
+     "ordinal": "49478023249920",
+     "block": 45,
+     "logIndex": 0,
+     "subIndex": 0,
+     "time": 1800000540,
+     "tx": {
+      "compare": "presence and form",
+      "form": "hash"
+     },
+     "marketId": 3,
+     "version": 1,
+     "kind": "batch",
+     "pos": null,
+     "slot": 1,
+     "index": 1,
+     "incarnation": 1,
+     "maker": "C",
+     "owner": "O",
+     "side": "bid",
+     "tick": 26160700,
+     "q": 4,
+     "units": 150030000,
+     "base": "1500300000000",
+     "quote": "2410",
+     "openAfter": "0",
+     "unclaimedAfter": "1500300000000",
+     "taker": "W2",
+     "takerOwner": "W2",
+     "selfTrade": false,
+     "rebate": "0",
+     "legPair": null
+    },
+    {
+     "cursor": {
+      "compare": "presence and form",
+      "form": "cursor"
+     },
+     "ordinal": "49478023249921",
+     "block": 45,
+     "logIndex": 0,
+     "subIndex": 1,
+     "time": 1800000540,
+     "tx": {
+      "compare": "presence and form",
+      "form": "hash"
+     },
+     "marketId": 3,
+     "version": 1,
+     "kind": "batch",
+     "pos": null,
+     "slot": 1,
+     "index": 2,
+     "incarnation": 1,
+     "maker": "C",
+     "owner": "O",
+     "side": "bid",
+     "tick": 26140300,
+     "q": 4,
+     "units": 200070000,
+     "base": "2000700000000",
+     "quote": "2806",
+     "openAfter": "0",
+     "unclaimedAfter": "2000700000000",
+     "taker": "W2",
+     "takerOwner": "W2",
+     "selfTrade": false,
+     "rebate": "0",
+     "legPair": null
+    },
+    {
+     "cursor": {
+      "compare": "presence and form",
+      "form": "cursor"
+     },
+     "ordinal": "49478023249922",
+     "block": 45,
+     "logIndex": 0,
+     "subIndex": 2,
+     "time": 1800000540,
+     "tx": {
+      "compare": "presence and form",
+      "form": "hash"
+     },
+     "marketId": 3,
+     "version": 1,
+     "kind": "batch",
+     "pos": null,
+     "slot": 1,
+     "index": 3,
+     "incarnation": 1,
+     "maker": "C",
+     "owner": "O",
+     "side": "bid",
+     "tick": 26190100,
+     "q": 4,
+     "units": 300010000,
+     "base": "3000100000000",
+     "quote": "5703",
+     "openAfter": "1999900000000",
+     "unclaimedAfter": "3000100000000",
+     "taker": "W2",
+     "takerOwner": "W2",
+     "selfTrade": false,
+     "rebate": "1",
+     "legPair": null
+    },
+    {
+     "cursor": {
+      "compare": "presence and form",
+      "form": "cursor"
+     },
+     "ordinal": "53876069761024",
+     "block": 49,
+     "logIndex": 0,
+     "subIndex": 0,
+     "time": 1800000588,
+     "tx": {
+      "compare": "presence and form",
+      "form": "hash"
+     },
+     "marketId": 3,
+     "version": 1,
+     "kind": "pool",
+     "pos": 9,
+     "slot": null,
+     "index": null,
+     "incarnation": 2,
+     "maker": "C",
+     "owner": "O",
+     "side": "bid",
+     "tick": 26150300,
+     "q": 9,
+     "units": 100000000,
+     "base": "100000000000000000",
+     "quote": "150300000",
+     "openAfter": "224490359000000000",
+     "unclaimedAfter": "100000000000000000",
+     "taker": "W2",
+     "takerOwner": "W2",
+     "selfTrade": false,
+     "rebate": "56362",
+     "legPair": {
+      "strategy": "S",
+      "clone": "C",
+      "pairId": 0
+     }
+    },
+    {
+     "cursor": {
+      "compare": "presence and form",
+      "form": "cursor"
+     },
+     "ordinal": "57174604644352",
+     "block": 52,
+     "logIndex": 0,
+     "subIndex": 0,
+     "time": 1800000624,
+     "tx": {
+      "compare": "presence and form",
+      "form": "hash"
+     },
+     "marketId": 3,
+     "version": 1,
+     "kind": "batch",
+     "pos": null,
+     "slot": 1,
+     "index": 0,
+     "incarnation": 1,
+     "maker": "C",
+     "owner": "O",
+     "side": "ask",
+     "tick": 26180300,
+     "q": 6,
+     "units": 1000000,
+     "base": "1000000000000",
+     "quote": "1803",
+     "openAfter": "999000000000000",
+     "unclaimedAfter": "1000000000000",
+     "taker": "W1",
+     "takerOwner": "W1",
+     "selfTrade": false,
+     "rebate": "0",
+     "legPair": null
+    },
+    {
+     "cursor": {
+      "compare": "presence and form",
+      "form": "cursor"
+     },
+     "ordinal": "57174604709888",
+     "block": 52,
+     "logIndex": 1,
+     "subIndex": 0,
+     "time": 1800000624,
+     "tx": {
+      "compare": "presence and form",
+      "form": "hash"
+     },
+     "marketId": 3,
+     "version": 1,
+     "kind": "batch",
+     "pos": null,
+     "slot": 1,
+     "index": 3,
+     "incarnation": 1,
+     "maker": "C",
+     "owner": "O",
+     "side": "bid",
+     "tick": 26190100,
+     "q": 4,
+     "units": 100000000,
+     "base": "1000000000000",
+     "quote": "1901",
+     "openAfter": "999900000000",
+     "unclaimedAfter": "1000000000000",
+     "taker": "W1",
+     "takerOwner": "W1",
+     "selfTrade": false,
+     "rebate": "0",
+     "legPair": null
+    },
+    {
+     "cursor": {
+      "compare": "presence and form",
+      "form": "cursor"
+     },
+     "ordinal": "58274116272128",
+     "block": 53,
+     "logIndex": 0,
+     "subIndex": 0,
+     "time": 1800000636,
+     "tx": {
+      "compare": "presence and form",
+      "form": "hash"
+     },
+     "marketId": 3,
+     "version": 1,
+     "kind": "pool",
+     "pos": 5,
+     "slot": null,
+     "index": null,
+     "incarnation": 2,
+     "maker": "W1",
+     "owner": "W1",
+     "side": "ask",
+     "tick": 26223900,
+     "q": 9,
+     "units": 987654321,
+     "base": "987654321000000000",
+     "quote": "2211358024",
+     "openAfter": "0",
+     "unclaimedAfter": "987654321000000000",
+     "taker": "W2",
+     "takerOwner": "W2",
+     "selfTrade": false,
+     "rebate": "829259",
+     "legPair": null
+    },
+    {
+     "cursor": {
+      "compare": "presence and form",
+      "form": "cursor"
+     },
+     "ordinal": "59373627899904",
+     "block": 54,
+     "logIndex": 0,
+     "subIndex": 0,
+     "time": 1800000648,
+     "tx": {
+      "compare": "presence and form",
+      "form": "hash"
+     },
+     "marketId": 3,
+     "version": 2,
+     "kind": "pool",
+     "pos": 16,
+     "slot": null,
+     "index": null,
+     "incarnation": 1,
+     "maker": "W2",
+     "owner": "W2",
+     "side": "ask",
+     "tick": 26250000,
+     "q": 10,
+     "units": 300000000,
+     "base": "3000000000000000000",
+     "quote": "7500000000",
+     "openAfter": "0",
+     "unclaimedAfter": "3000000000000000000",
+     "taker": "C",
+     "takerOwner": "O",
+     "selfTrade": false,
+     "rebate": "3375000",
+     "legPair": null
+    },
+    {
+     "cursor": {
+      "compare": "presence and form",
+      "form": "cursor"
+     },
+     "ordinal": "63771674411008",
+     "block": 58,
+     "logIndex": 0,
+     "subIndex": 0,
+     "time": 1800000696,
+     "tx": {
+      "compare": "presence and form",
+      "form": "hash"
+     },
+     "marketId": 3,
+     "version": 2,
+     "kind": "pool",
+     "pos": 21,
+     "slot": null,
+     "index": null,
+     "incarnation": 1,
+     "maker": "W1",
+     "owner": "W1",
+     "side": "ask",
+     "tick": 26260000,
+     "q": 8,
+     "units": 999999000,
+     "base": "99999900000000000",
+     "quote": "259999740",
+     "openAfter": "100000000000",
+     "unclaimedAfter": "99999900000000000",
+     "taker": "W2",
+     "takerOwner": "W2",
+     "selfTrade": false,
+     "rebate": "116999",
+     "legPair": null
+    },
+    {
+     "cursor": {
+      "compare": "presence and form",
+      "form": "cursor"
+     },
+     "ordinal": "64871186038784",
+     "block": 59,
+     "logIndex": 0,
+     "subIndex": 0,
+     "time": 1800000708,
+     "tx": {
+      "compare": "presence and form",
+      "form": "hash"
+     },
+     "marketId": 3,
+     "version": 2,
+     "kind": "pool",
+     "pos": 22,
+     "slot": null,
+     "index": null,
+     "incarnation": 1,
+     "maker": "W1",
+     "owner": "W1",
+     "side": "ask",
+     "tick": 26260000,
+     "q": 8,
+     "units": 999999000,
+     "base": "99999900000000000",
+     "quote": "259999740",
+     "openAfter": "100000000000",
+     "unclaimedAfter": "99999900000000000",
+     "taker": "W2",
+     "takerOwner": "W2",
+     "selfTrade": false,
+     "rebate": "116999",
+     "legPair": null
+    },
+    {
+     "cursor": {
+      "compare": "presence and form",
+      "form": "cursor"
+     },
+     "ordinal": "65970697666560",
+     "block": 60,
+     "logIndex": 0,
+     "subIndex": 0,
+     "time": 1800000720,
+     "tx": {
+      "compare": "presence and form",
+      "form": "hash"
+     },
+     "marketId": 3,
+     "version": 2,
+     "kind": "batch",
+     "pos": null,
+     "slot": 2,
+     "index": 0,
+     "incarnation": 1,
+     "maker": "C",
+     "owner": "O",
+     "side": "ask",
+     "tick": 26260000,
+     "q": 8,
+     "units": 999999000,
+     "base": "99999900000000000",
+     "quote": "259999740",
+     "openAfter": "100000000000",
+     "unclaimedAfter": "99999900000000000",
+     "taker": "W2",
+     "takerOwner": "W2",
+     "selfTrade": false,
+     "rebate": "116999",
+     "legPair": null
+    }
+   ],
+   "flips": [
+    {
+     "cursor": {
+      "compare": "presence and form",
+      "form": "cursor"
+     },
+     "block": 42,
+     "logIndex": 2,
+     "time": 1800000504,
+     "tx": {
+      "compare": "presence and form",
+      "form": "hash"
+     },
+     "pair": {
+      "strategy": "S",
+      "clone": "C",
+      "pairId": 0
+     },
+     "owner": "O",
+     "caller": "router",
+     "marketId": 3,
+     "version": 1,
+     "fromVersion": 1,
+     "pos": 10,
+     "incarnation": 1,
+     "side": "ask",
+     "tick": 26151300,
+     "grownBy": "312345678000000000",
+     "legAmount": "322345678000000000",
+     "roundTrip": false,
+     "paid": {
+      "side": "bid",
+      "tick": 26150300,
+      "base": "312345678000000000"
+     }
+    },
+    {
+     "cursor": {
+      "compare": "presence and form",
+      "form": "cursor"
+     },
+     "block": 47,
+     "logIndex": 2,
+     "time": 1800000564,
+     "tx": {
+      "compare": "presence and form",
+      "form": "hash"
+     },
+     "pair": {
+      "strategy": "S",
+      "clone": "C",
+      "pairId": 0
+     },
+     "owner": "O",
+     "caller": "W1",
+     "marketId": 3,
+     "version": 1,
+     "fromVersion": 1,
+     "pos": 9,
+     "incarnation": 2,
+     "side": "bid",
+     "tick": 26150300,
+     "grownBy": "324490359000000000",
+     "legAmount": "324490359000000000",
+     "roundTrip": true,
+     "paid": {
+      "side": "ask",
+      "tick": 26151300,
+      "base": "322345678000000000"
+     }
+    },
+    {
+     "cursor": {
+      "compare": "presence and form",
+      "form": "cursor"
+     },
+     "block": 50,
+     "logIndex": 3,
+     "time": 1800000600,
+     "tx": {
+      "compare": "presence and form",
+      "form": "hash"
+     },
+     "pair": {
+      "strategy": "S",
+      "clone": "C",
+      "pairId": 0
+     },
+     "owner": "O",
+     "caller": "W1",
+     "marketId": 3,
+     "version": 2,
+     "fromVersion": 1,
+     "pos": 10,
+     "incarnation": 1,
+     "side": "ask",
+     "tick": 26151300,
+     "grownBy": "100000000000000000",
+     "legAmount": "100000000000000000",
+     "roundTrip": false,
+     "paid": {
+      "side": "bid",
+      "tick": 26150300,
+      "base": "100000000000000000"
      }
     }
    ]

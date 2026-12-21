@@ -163,6 +163,7 @@ class Reducer:
         self.totals = {}  # (clone, token id) -> totals
         self.rows = {name: [] for name in ("takes", "fills", "order_events", "batch_updates", "broker_transfers",
                                            "flips", "flip_pair_events", "anomalies", "wallet_hourly")}
+        self.flip_paid = {}  # by a flip's block and log: API.md 3.5 `paid`
         self.windows = {}  # market -> {"takes": [WindowTake], "before": WindowTake or None} (STATE.md 4.1)
         self.pairs = {}  # (strategy, pair id) -> the live pair (EVENTS.md 5.6)
         self.bindings = {}  # (strategy, market, version, pos) -> pair id: the strategy's legPairOf, never cleared
@@ -826,6 +827,15 @@ class Reducer:
             "fromVersion": from_version, "legPos": pos, "legIncarnation": r["incarnation"], "legTick": tick,
             "legIsBid": is_bid, "legAmount": amount, "grownBy": amount - before,
             "roundTrip": min(pair["bidFlips"], pair["askFlips"]) > low})
+        # API.md 3.5 `paid`: the pair's other leg, by its position in the pair's word as it stood before a move, and what
+        # this transaction settled of its record there so far
+        other = "ask" if is_bid else "bid"
+        settled = [e for e in self.rows["order_events"]
+                   if e["block"] == self.block and e["logIndex"] < log and e["filledPaid"] > 0
+                   and (e["marketId"], e["version"], e.get("pos")) == (market, from_version, pair[other + "Pos"])]
+        assert len(settled) == 1 and settled[0]["maker"] == r["maker"] and settled[0]["isBidBefore"] != is_bid
+        self.flip_paid[(self.block, log)] = {
+            "side": other, "tick": settled[0]["tickBefore"], "base": str(settled[0]["filledPaid"])}
 
     def pair_leg(self, strategy, pair, is_bid):
         """EVENTS.md 5.6, "Pairs and legs": a pair's leg on a side, the clone's live record at a position bound to the
@@ -1565,7 +1575,43 @@ def api_fill(s, f, take):
             "base": str(base), "quote": str(quote), "openAfter": str(f["openAfter"]),
             "unclaimedAfter": str(f["unclaimedAfter"]), "taker": take["taker"], "takerOwner": take["owner"],
             "selfTrade": f["selfTrade"],
-            "rebate": str(fill_rebate(version, base, f["tick"]))}
+            "rebate": str(fill_rebate(version, base, f["tick"])),
+            "legPair": leg_pair(s, f)}
+
+
+def leg_pair(s, f):
+    """API.md 3.3 `legPair`: the pair bound to a pool order's position by its maker's strategy (EVENTS.md 5.6)."""
+    for strategy, st in s.strategies.items():
+        pair_id = s.bindings.get((strategy, f["marketId"], f["version"], f.get("pos")))
+        if st["broker"] == f["maker"] and f["kind"] == 0 and pair_id is not None:
+            return {"strategy": strategy, "clone": st["broker"], "pairId": pair_id}
+    return None
+
+
+def api_flip(s, f):
+    """API.md 3.5."""
+    st = s.strategies[f["strategy"]]
+    return {"cursor": FORM_CURSOR, "block": f["block"], "logIndex": f["logIndex"], "time": f["time"], "tx": FORM_HASH,
+            "pair": {"strategy": f["strategy"], "clone": st["broker"], "pairId": f["pairId"]}, "owner": st["owner"],
+            "caller": f["caller"], "marketId": f["marketId"], "version": f["version"],
+            "fromVersion": f["fromVersion"], "pos": f["legPos"], "incarnation": f["legIncarnation"],
+            "side": "bid" if f["legIsBid"] else "ask", "tick": f["legTick"], "grownBy": str(f["grownBy"]),
+            "legAmount": str(f["legAmount"]), "roundTrip": f["roundTrip"], "paid": s.flip_paid[(f["block"], f["logIndex"])]}
+
+
+def feed(s):
+    """API.md 5.2: the global fill feed with `flips=true`, oldest first (1.6, list 10): each row's full key and kind,
+    and the rows of each kind."""
+    takes = {(t["block"], t["logIndex"]): t for t in s.rows["takes"]}
+    rows = [([f["block"], f["logIndex"], f["subIndex"]], "fill", api_fill(s, f, takes[(f["block"], f["logIndex"])]))
+            for f in s.rows["fills"]]
+    rows += [([f["block"], f["logIndex"], 0], "flip", api_flip(s, f)) for f in s.rows["flips"]]
+    rows.sort(key=lambda row: row[0])
+    return {"about": "API.md 5.2 with flips=true from the book's start, 1.6 list 10: each row's full key and kind in the "
+                     "list's order, and the rows of each kind (3.3, 3.5)",
+            "keys": [[*key, kind] for key, kind, _ in rows],
+            "fills": [row for _, kind, row in rows if kind == "fill"],
+            "flips": [row for _, kind, row in rows if kind == "flip"]}
 
 
 def api_take(s, t, router="router"):
@@ -2006,6 +2052,7 @@ def scenario_a_file():
         "history": history_tables(s),
         "api": {
             "history": {owner: history(s, owner) for owner in ("W1", "W2", "O")},
+            "feed": feed(s),
             "claimable": {
                 "about": "ALGORITHMS.md 7.1 per account after the last step: by owner, token id and account (its "
                          "own address or a clone's), what claims of the account's records would pay now; an "

@@ -1,6 +1,7 @@
-//! The history lists (API.md 5.1, 5.2) and their objects (3.3 Fill, 3.4 Take): a page of rows read in the order of the
-//! list's full key at the response's view (1.3), its cursors (1.6), each fill's base, quote and rebate from the
-//! olobook-core derived layer at the served state (ALGORITHMS.md 6, 10).
+//! The history lists (API.md 5.1, 5.2) and their objects (3.3 Fill, 3.4 Take, 3.5 Flip): a page of rows read in the
+//! order of the list's full key at the response's view (1.3), its cursors (1.6), each fill's base, quote and rebate from
+//! the olobook-core derived layer at the served state (ALGORITHMS.md 6, 10) and its pair from that state's bindings
+//! (EVENTS.md 5.6). With `flips=true` the global fill feed is one list of the fills and the flips.
 
 use alloy_primitives::Address;
 use axum::extract::{Path, Query, State};
@@ -25,6 +26,7 @@ use super::server::json_response;
 use super::state::{ApiState, Served};
 use super::stream::served;
 use crate::store::rows::read_fills::{self, FillBound, FillFilter, TakeOf};
+use crate::store::rows::read_flips::{self, FeedFlip};
 use crate::store::rows::read_takes::{self, Bound, TakeFilter};
 
 /// API.md 5.1: the takes' parameters.
@@ -43,6 +45,7 @@ pub const FILLS_PARAMS: &[&str] = &[
     "market",
     "owner",
     "take",
+    "flips",
     "before",
     "after",
     "fromBlock",
@@ -51,6 +54,25 @@ pub const FILLS_PARAMS: &[&str] = &[
 /// API.md 5.1: `fills` 0 to 100, 10 by default.
 const DEFAULT_FILLS: u64 = 10;
 const MAX_FILLS: u64 = 100;
+
+/// A Fill's `legPair` (API.md 3.3): the pair whose leg the maker's strategy last rested at the order's position, the
+/// binding of EVENTS.md 5.6; null for a batch sub-order, a maker with no strategy and a position it rested no leg at.
+fn leg_pair(state: &DeploymentState, fill: &FillRow) -> Value {
+    let RowOrder::Pool { pos } = fill.order else {
+        return Value::Null;
+    };
+    let book = state.book();
+    let Some(strategy) = book.broker(fill.maker).and_then(|b| b.strategy) else {
+        return Value::Null;
+    };
+    book.binding((strategy, fill.market_id, fill.version, pos))
+        .map_or(Value::Null, |id| pair_json(strategy, fill.maker, id))
+}
+
+/// A Flip to Make pair as a row names it: `{ strategy, clone, pairId }`.
+fn pair_json(strategy: Address, clone: Address, pair_id: u32) -> Value {
+    json!({ "strategy": hex_address(strategy), "clone": hex_address(clone), "pairId": pair_id })
+}
 
 /// A Fill (API.md 3.3).
 pub(super) fn fill_json(
@@ -94,7 +116,59 @@ pub(super) fn fill_json(
         "takerOwner": hex_address(take.owner),
         "selfTrade": fill.self_trade,
         "rebate": fill_rebate(state, fill).map_err(derived)?.to_string(),
+        "legPair": leg_pair(state, fill),
     }))
+}
+
+/// A Flip (API.md 3.5).
+fn flip_json(flip: &FeedFlip, cursor: String) -> Value {
+    let row = &flip.row;
+    let side = |is_bid: bool| if is_bid { "bid" } else { "ask" };
+    json!({
+        "cursor": cursor,
+        "block": row.block_number,
+        "logIndex": row.log_index,
+        "time": row.block_time,
+        "tx": format!("{:#x}", row.tx_hash),
+        "pair": pair_json(row.strategy, flip.clone, row.pair_id),
+        "owner": hex_address(flip.owner),
+        "caller": hex_address(row.caller),
+        "marketId": row.market_id.0,
+        "version": row.version.0,
+        "fromVersion": row.from_version.0,
+        "pos": row.leg_pos.0,
+        "incarnation": row.leg_incarnation,
+        "side": side(row.leg_is_bid),
+        "tick": row.leg_tick.0,
+        "grownBy": row.grown_by.to_string(),
+        "legAmount": row.leg_amount.to_string(),
+        "roundTrip": row.round_trip,
+        "paid": {
+            "side": side(!row.leg_is_bid),
+            "tick": flip.paid.tick.0,
+            "base": flip.paid.base.to_string(),
+        },
+    })
+}
+
+/// A row of the fills list, or of the fills and flips' (API.md 5.2).
+enum FeedRow {
+    Fill(FillRow, TakeOf),
+    Flip(FeedFlip),
+}
+
+impl FeedRow {
+    /// Its full key, `(block, logIndex, subIndex)` (API.md 1.6, lists 3 and 10): a flip's `subIndex` is 0.
+    fn key(&self) -> [u64; 3] {
+        match self {
+            FeedRow::Fill(f, _) => [
+                f.block_number,
+                u64::from(f.log_index),
+                u64::from(f.sub_index),
+            ],
+            FeedRow::Flip(f) => [f.row.block_number, u64::from(f.row.log_index), 0],
+        }
+    }
 }
 
 /// The cursor of a take's embedded fill: the take's fill list's, oldest first (API.md 5.2 `take`, 3.4 `fills`), so
@@ -387,6 +461,19 @@ fn fill_bound(page: &PageOf, key: Option<Vec<u64>>, floor: i64) -> Result<FillBo
     })
 }
 
+/// Whether the request is the global fill feed's with its flips (API.md 5.2): `flips=true`, which only the feed takes,
+/// a request without a filter and with `after` or `fromBlock`.
+fn with_flips(params: &Params, filter: FillFilter, page: &PageOf) -> Result<bool, ApiError> {
+    let flips = params.flag("flips")?;
+    if flips && (filter != FillFilter::All || page.direction != Direction::After) {
+        return Err(ApiError::bad_request(
+            "flips",
+            "flips=true needs after or fromBlock, and no market, owner or take",
+        ));
+    }
+    Ok(flips)
+}
+
 /// `GET /v1/{chain}/fills` (API.md 5.2).
 pub async fn fills(
     State(state): State<Arc<ApiState>>,
@@ -397,15 +484,16 @@ pub async fn fills(
     let params = Params::new(pairs, FILLS_PARAMS)?;
     let (filter, canonical) = fill_filter(&params)?;
     let page = page_of(&params)?;
+    let flips = with_flips(&params, filter, &page)?;
     let min_block = params.min_block()?;
-    let request = (filter, &canonical, &page);
+    let request = ((filter, flips), &canonical, &page);
     at_one_view(|attempts| fills_at((&state, &served), request, min_block, attempts)).await
 }
 
-/// One attempt at the fills (API.md 5.2), every value from its view (1.3).
+/// One attempt at the fills (API.md 5.2), or with `flips` at the fills and the flips, every value from its view (1.3).
 async fn fills_at(
     (state, served): (&ApiState, &Served),
-    (filter, canonical, page): (FillFilter, &Canonical, &PageOf),
+    ((filter, flips), canonical, page): ((FillFilter, bool), &Canonical, &PageOf),
     min_block: Option<u64>,
     attempts: Attempts,
 ) -> Result<Response, ApiError> {
@@ -420,7 +508,11 @@ async fn fills_at(
     )
     .await?;
     let scope = Scope {
-        list: List::Fills,
+        list: if flips {
+            List::FillsAndFlips
+        } else {
+            List::Fills
+        },
         direction: page.direction,
         filter: filter_of(canonical),
         generation: generation(&meta),
@@ -432,27 +524,46 @@ async fn fills_at(
         .transpose()?;
     let bound = fill_bound(page, key, signed(meta.history_from.block))?;
     let (limit, fetch) = limits(page);
-    let mut rows = read_fills::fills(&mut tx, served.target.dep, filter, bound, fetch)
+    let dep = served.target.dep;
+    let mut rows: Vec<FeedRow> = read_fills::fills(&mut tx, dep, filter, bound, fetch)
         .await
-        .map_err(store)?;
+        .map_err(store)?
+        .into_iter()
+        .map(|(fill, take)| FeedRow::Fill(fill, take))
+        .collect();
+    if let (true, FillBound::Above { key }) = (flips, bound) {
+        // No Take shares a flip's log, so a flip is past the key when its log is.
+        let more = read_flips::feed(&mut tx, dep, (key.0, key.1), fetch)
+            .await
+            .map_err(store)?;
+        rows.extend(more.into_iter().map(FeedRow::Flip));
+        rows.sort_unstable_by_key(FeedRow::key);
+    }
     drop(tx);
     let more = rows.len() > limit;
     rows.truncate(limit);
-    let encode = |f: &FillRow| {
-        scope.encode(&[
-            f.block_number,
-            u64::from(f.log_index),
-            u64::from(f.sub_index),
-        ])
-    };
-    let fills: Result<Vec<Value>, ApiError> = at_view(&served.publisher, &meta, |s| {
+    let mut json = at_view(&served.publisher, &meta, |s| {
         rows.iter()
-            .map(|(f, of)| fill_json(s, f, of, encode(f)))
-            .collect()
-    })?;
-    let mut fills = fills?;
-    let more = cut(&mut rows, &mut fills, 0) || more;
-    let last = rows.last().map(|(f, _)| encode(f));
-    let body = json!({ "meta": meta, "fills": fills, "next": next(page, last, more) });
+            .map(|row| match row {
+                FeedRow::Fill(f, of) => fill_json(s, f, of, scope.encode(&row.key())),
+                FeedRow::Flip(f) => Ok(flip_json(f, scope.encode(&row.key()))),
+            })
+            .collect::<Result<Vec<Value>, ApiError>>()
+    })??;
+    let more = cut(&mut rows, &mut json, 0) || more;
+    let last = rows.last().map(|row| scope.encode(&row.key()));
+    let (mut of_fills, mut of_flips) = (Vec::new(), Vec::new());
+    for (row, value) in rows.iter().zip(json) {
+        match row {
+            FeedRow::Fill(..) => of_fills.push(value),
+            FeedRow::Flip(_) => of_flips.push(value),
+        }
+    }
+    let body = json!({
+        "meta": meta,
+        "fills": of_fills,
+        "flips": flips.then_some(of_flips),
+        "next": next(page, last, more),
+    });
     Ok(json_response(StatusCode::OK, &body))
 }

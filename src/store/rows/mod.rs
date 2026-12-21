@@ -16,6 +16,7 @@ pub mod read_account;
 pub mod read_closed;
 pub mod read_events;
 pub mod read_fills;
+pub mod read_flips;
 pub mod read_hosting;
 pub mod read_lists;
 mod read_markets;

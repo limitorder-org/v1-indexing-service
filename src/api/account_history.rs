@@ -40,6 +40,7 @@ use crate::store::rows::periphery::pair_event_code;
 use crate::store::rows::read_account::{self, BatchSettleRow, Source};
 use crate::store::rows::read_events::{self, EventsQuery};
 use crate::store::rows::read_fills::TakeOf;
+use crate::store::rows::read_flips;
 use crate::store::rows::read_takes;
 
 /// API.md 6.3: the parameters.
@@ -267,7 +268,7 @@ async fn candidates(
     rows.extend(take_rows(tx, (served, source), kinds, (b, l)).await?);
     if kinds.contains("flip") && !strategies.is_empty() {
         let of: Vec<Address> = strategies.iter().map(|(s, _)| *s).collect();
-        let flips = read_account::flips(tx, source, &of, (b, l))
+        let flips = read_flips::of_strategies(tx, source, &of, (b, l))
             .await
             .map_err(store)?;
         rows.extend(flips.into_iter().filter_map(|flip| {

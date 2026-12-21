@@ -65,6 +65,13 @@ impl Params {
         }
     }
 
+    /// A boolean, `true` or `false`; false when absent.
+    pub fn flag(&self, name: &str) -> Result<bool, ApiError> {
+        Ok(self
+            .parse::<bool>(name, "true or false")?
+            .unwrap_or_default())
+    }
+
     /// An address (any case).
     pub fn address(&self, name: &str) -> Result<Option<Address>, ApiError> {
         self.parse::<Address>(name, "an address")
@@ -125,6 +132,16 @@ mod tests {
         assert_eq!(
             range.number("limit", 1, 1_000).unwrap_err().code,
             "bad_request"
+        );
+        let flags = Params::new(
+            pairs(&[("a", "true"), ("b", "false"), ("c", "1")]),
+            &["a", "b", "c"],
+        );
+        let flags = flags.unwrap();
+        let read = |name: &str| flags.flag(name).map_err(|e| e.code);
+        assert_eq!(
+            (read("a"), read("b"), read("c"), read("absent")),
+            (Ok(true), Ok(false), Err("bad_request"), Ok(false))
         );
         let two = Params::new(pairs(&[("market", "1"), ("tx", "0x")]), &["market", "tx"]).unwrap();
         assert!(two.at_most_one(&["market", "owner", "tx"]).is_err());

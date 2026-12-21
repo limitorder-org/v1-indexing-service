@@ -455,9 +455,12 @@ impl Running<'_> {
             let Ok(guard) = Arc::clone(&self.verifying).try_lock_owned() else {
                 return;
             };
+            // SYNC.md 9: the pass's log lines name the chain, since two chains' block numbers may overlap
+            let chain = self.chain.chain_id;
             // STATE.md 9.2: pinned at fc, by its hash: the blocks above it may still be rolled back
             let Ok(clone) = control::clone_at_finalized(state) else {
                 tracing::warn!(
+                    chain,
                     block = cursor.block,
                     "verification: the journal cannot take the state back to fc"
                 );
@@ -479,6 +482,7 @@ impl Running<'_> {
                 match verdict {
                     Ok(differences) if differences.is_empty() => {
                         tracing::info!(
+                            chain,
                             block = fc.0,
                             "verification: the state agrees with the chain"
                         );
@@ -488,7 +492,7 @@ impl Running<'_> {
                             .iter()
                             .map(crate::verify::Difference::json)
                             .collect();
-                        tracing::error!(block = fc.0, differences = %serde_json::Value::Array(list), alert = "verify_mismatch", "verification: differences");
+                        tracing::error!(chain, block = fc.0, differences = %serde_json::Value::Array(list), alert = "verify_mismatch", "verification: differences");
                         let row = crate::store::cursor::PauseRow {
                             reason: "verify_mismatch",
                             at_block: Some(fc.0),
@@ -497,7 +501,7 @@ impl Running<'_> {
                         drop(sender.send(Control::Pause { row, at: fc.0 }).await);
                     }
                     Err(error) => {
-                        tracing::warn!(%error, block = fc.0, "verification: no verdict")
+                        tracing::warn!(chain, %error, block = fc.0, "verification: no verdict")
                     }
                 }
             });
@@ -731,3 +735,7 @@ fn view_of(
         chain_head: cursor.block,
     }
 }
+
+#[cfg(test)]
+#[path = "task_tests.rs"]
+mod tests;

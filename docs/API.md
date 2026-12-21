@@ -115,6 +115,7 @@ boundary never falls between two rows that compare equal, and a strict compariso
 | 7 | history (6.3) | newest first | `(block, logIndex, subIndex, seq, rank)` as ALGORITHMS.md 10 defines them per row |
 | 8 | rebates `rows` (6.4) | newest first | `(block, logIndex, subIndex, seq)` as 6.4 defines them per row |
 | 9 | hosting `transfers` (6.6) | newest first | `(block, logIndex)`: the Transfer's (one row per Transfer and clone) |
+| 10 | fills and flips (5.2, `flips=true`) | oldest first | `(block, logIndex, subIndex)`: a fill's as list 3's; a flip's `subIndex` is 0 (its log is no Take) |
 
 **Cursors.** A cursor is opaque to clients. It is base64url, without padding, of the canonical bytes (STATE.md 8.1):
 
@@ -125,10 +126,10 @@ version u8 = 1 | list u8 | direction u8 | filter [u8; 8] | generation u64 | key
 - `list` is the table's id. `direction` is 0 for a newest-first page (`before`) and 1 for an oldest-first page
   (`after`).
 - `filter` is the first 8 bytes of SHA-256 over the list's filter parameters in canonical form. That is every parameter
-  of the endpoint except `before`, `after`, `fromBlock`, `limit`, `fills` and `minBlock` (1.4), each with its default
-  when absent (an empty value for a filter without one), plus
-  the path's `{owner}` or `{clone}` under that name, written as `name=value`, sorted by name, and joined by `&`.
-  Addresses are lowercase, numbers decimal, and the values of `kinds` sorted and deduplicated.
+  of the endpoint except `before`, `after`, `fromBlock`, `limit`, `fills`, `flips` (which names the list) and `minBlock`
+  (1.4), each with its default when absent (an empty value for a filter without one), plus the path's `{owner}` or
+  `{clone}` under that name, written as `name=value`, sorted by name, and joined by `&`. Addresses are lowercase, numbers
+  decimal, and the values of `kinds` sorted and deduplicated.
 - `generation` is the deployment's generation (1.3).
 - `key` is the full key of the row the cursor stands at. `block` fields are u64; every other field is u32.
 
@@ -333,6 +334,7 @@ values (`s < 0`, `t < 0`), the same for every `f`.
 | `taker`, `takerOwner` | address | the take's |
 | `selfTrade` | boolean | |
 | `rebate` | amount | per fill, ALGORITHMS.md 6 |
+| `legPair` | `{ strategy, clone, pairId }` or null | the Flip to Make pair whose leg the maker's strategy last rested at the order's position, its `legPairOf`, at the response's view (EVENTS.md 5.6, "Pairs and legs"). It is read by position and never cleared: it outlives the leg and the pair, and every order of the clone's at the position has it, one filled there before the leg came to rest too, so a fill may gain it between two reads. An open order's own pair is its `pair` (3.1). Null for a batch sub-order, a maker with no strategy, and a position it rested no leg at |
 
 ### 3.4 Take
 
@@ -350,6 +352,34 @@ values (`s < 0`, `t < 0`), the same for every `f`.
 | `outTo` | address or null | router takes: the address the book delivered to; the router means unwrapped to ETH; null: credited to the router's account, or not known |
 | `flowsKnown` | boolean or null | router takes: whether the take's flows are known (ALGORITHMS.md 10.1: read, and not covered by a reconciliation mismatch); when false, `inFrom` and `outTo` are null; null for other takes |
 | `fills` | Fill[] | the first `fills` fills (parameter), in record order; each fill's `cursor` is the take's fill list's (5.2, `take=<block>.<logIndex>`, oldest first), so `after` it pages on through the take's other fills |
+
+### 3.5 Flip
+
+One leg grown by a flip of its pair: one `Flipped` (EVENTS.md 5.6). A flip that grows both legs is two, in one
+transaction.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `cursor` | cursor | |
+| `block`, `logIndex`, `time` | number | the `Flipped` |
+| `tx` | hash | |
+| `pair` | `{ strategy, clone, pairId }` | |
+| `owner` | address | the clone's owner |
+| `caller` | address | the address that called the strategy: the router for a flip in a swap's route |
+| `marketId`, `version` | number | the grown leg's |
+| `fromVersion` | number | the version the paid fills were in, below `version` when the flip moved the pair to the market's current version |
+| `pos`, `incarnation` | number | the grown leg's |
+| `side` | `"bid"`, `"ask"` | the grown leg's |
+| `tick` | number | the grown leg's |
+| `grownBy`, `legAmount` | amount | base wei: what the flip added to the leg, and what the leg holds after it, stored |
+| `roundTrip` | boolean | it completed a round trip of the pair (ALGORITHMS.md 11.4) |
+| `paid` | `{ side, tick, base }` | the pair's other leg and the fills of it that the flip paid out and grew this leg by, base wei |
+
+`paid` is read from `order_events`: the last row before the `Flipped` in its transaction, of the clone's orders in
+`fromVersion` of the market, on the other side, with `filled_paid > 0`. FlipStrategy settles those fills in the call
+that grows the leg, just before it logs the growth, so the row is this pair's however many pairs the transaction flips.
+Every flip listed has it, since no list reaches below `meta.historyFrom` (1.6). Fills of the grown leg that the same
+call pays but that are too small to grow the other leg are in no flip; they are a Claim in the owner's History (6.3).
 
 ## 4. State and events
 
@@ -465,11 +495,21 @@ sub_index < fills)`.
 | `market` | number | | filter |
 | `owner` | address | | filter (the maker's attribution) |
 | `take` | `<block>.<logIndex>` | | the fills of one take, in record order |
+| `flips` | boolean | false | the global fill feed lists the flips too (below); `400 bad_request` on any other request |
 | `before`, `after`, `fromBlock`, `limit` | | | 1.6 |
 
 At most one filter. Without a filter and with `after` or `fromBlock`, it is the **global fill feed** in order: a
 backend's fills job reads it from its watermark after each block (1.6, "Reorgs").
-Answers `{ meta, "fills": Fill[], "next" }`.
+Answers `{ meta, "fills": Fill[], "flips": Flip[] | null, "next" }`, `flips` null without `flips=true`.
+
+**Fills and flips.** With `flips=true` the feed is one list of the fills and the flips (3.5) in log order (1.6, list
+10), for a reader that follows both from one watermark. `limit` counts the rows of both kinds, `fills` and `flips` hold
+the page's rows of each, in the list's order, and `next` is the last row's cursor, whichever its kind. An owner's flips
+alone are in its History (6.3).
+
+Query: `fills` by the matching index (SCHEMA.md 4.2). With `flips=true`, also `flips` by `flips_feed` (4.4), each from
+the cursor's key up to `limit` rows, then merged by the full key; a flip's `paid` by `order_events_owner` (4.3) in the
+flip's block.
 
 ### 5.3 GET /v1/{chain}/batch-updates
 

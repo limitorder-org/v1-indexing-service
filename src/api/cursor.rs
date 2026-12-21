@@ -34,6 +34,8 @@ pub enum List {
     Rebates,
     /// 9: hosting transfers, `(block, logIndex)`.
     Transfers,
+    /// 10: fills and flips, `(block, logIndex, subIndex)`.
+    FillsAndFlips,
 }
 
 /// A key field's width.
@@ -55,6 +57,7 @@ impl List {
             List::History => 7,
             List::Rebates => 8,
             List::Transfers => 9,
+            List::FillsAndFlips => 10,
         }
     }
 
@@ -63,7 +66,7 @@ impl List {
         use Field::{Block, Index};
         match self {
             List::Anomalies | List::Takes | List::BatchUpdates | List::Transfers => &[Block, Index],
-            List::Fills | List::OpenOrders => &[Block, Index, Index],
+            List::Fills | List::OpenOrders | List::FillsAndFlips => &[Block, Index, Index],
             List::ClosedOrders => &[Block, Index, Block, Index, Index],
             List::History => &[Block, Index, Index, Index, Index],
             List::Rebates => &[Block, Index, Index, Index],
@@ -90,8 +93,8 @@ impl Direction {
 }
 
 /// The first 8 bytes of SHA-256 over the list's filter parameters in canonical form: each `name=value`, sorted by
-/// name, joined by `&` (the caller gives every parameter but `before`, `after`, `fromBlock`, `limit` and `fills`, each
-/// with its default when absent, in its canonical text).
+/// name, joined by `&` (the caller gives every parameter but `before`, `after`, `fromBlock`, `limit`, `fills`, `flips`
+/// and `minBlock`, each with its default when absent, in its canonical text).
 pub fn filter_of(params: &[(&str, String)]) -> [u8; 8] {
     let mut sorted: Vec<&(&str, String)> = params.iter().collect();
     sorted.sort_by_key(|(name, _)| *name);

@@ -12,9 +12,9 @@ without what later migrations drop.
 Every migration file starts with a line naming its kind, and CI rejects a file without one:
 
 - `-- kind: additive`: it only adds tables, columns that are nullable or have a default, and indexes (built
-  `CONCURRENTLY`, but for those of a table the same migration creates, which is empty), and replaces a `CHECK`
-  constraint by one that admits every value the old one did, and more. An older image of the same rebuild epoch keeps
-  working on the migrated schema.
+  `CONCURRENTLY`, but on a table the same migration creates, which is empty, and on one so small that a plain build
+  holds the writer's commits up for a moment only), and replaces a `CHECK` constraint by one that admits every value the
+  old one did, and more. An older image of the same rebuild epoch keeps working on the migrated schema.
 - `-- kind: contract`: it only drops tables (`DROP TABLE t`) and columns (`ALTER TABLE t DROP COLUMN c`), one a
   statement, written so (upper-case keywords, unquoted lower-case names without a schema, comments on lines of their
   own), without `CASCADE` or `IF EXISTS`, and only what the previous release (the newest release tag `vX.Y.Z` before
@@ -42,6 +42,7 @@ therefore at least 1.
 | `0005_retire_chain.sql` | additive | `commands.command`'s `CHECK` widened to allow `'retire-chain'` (2.5) |
 | `0006_deployments_imported_block.sql` | additive | `ALTER TABLE deployments ADD COLUMN imported_block bigint NULL` (2.1) |
 | `0007_flip_pair_events.sql` | additive | `CREATE TABLE flip_pair_events` and its indexes (4.9) |
+| `0008_flips_feed.sql` | additive | `CREATE INDEX flips_feed` (4.4), a plain build: `flips` is small |
 
 ## 1. Conventions
 
@@ -891,7 +892,11 @@ CREATE TABLE flips (
 );
 CREATE INDEX flips_strategy ON flips (dep, strategy, block_number);
 CREATE INDEX flips_block ON flips USING brin (block_number);
+CREATE INDEX flips_feed ON flips (dep, block_number, log_index);   -- migration 0008
 ```
+
+`flips_feed` serves the global feed of fills and flips (API.md 5.2) and rollback deletes. It leaves `flips_block`
+unused, which stays, since no kind of migration drops an index.
 
 ### 4.5 wallet_hourly
 

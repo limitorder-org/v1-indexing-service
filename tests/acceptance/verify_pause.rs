@@ -3,7 +3,7 @@
 //! pauses the deployment with `verify_mismatch`, and its stream's heartbeats say `paused`; a restarted process starts
 //! it paused and serves its reads; an `unpause` queued by the CLI and run by the writer resumes it, the first batch
 //! after verifies again at once, and the heartbeats say `live`; a read of the pass that fails gives no verdict and
-//! pauses nothing; a command that cannot run fails with its code.
+//! pauses nothing; a command that cannot run fails with its code. Each pass's log line names its chain and its block.
 
 use alloy_primitives::{Address, U256, keccak256};
 use futures_util::StreamExt;
@@ -24,6 +24,10 @@ use tokio_util::sync::CancellationToken;
 use crate::support::anvil::{Anvil, Fixture};
 use crate::support::pg::TestDb;
 use crate::support::rpc_proxy::RpcProxy;
+use crate::support::service::logged;
+
+/// The log line of a pass that found no difference.
+const AGREES: &str = "verification: the state agrees with the chain";
 
 /// The acceptance config on `url`, verifying every `every` blocks; with `[snapshots.export]` on a local store and key
 /// under `export` (ACCEPTANCE 1).
@@ -99,6 +103,49 @@ impl Service {
     async fn stop(self) {
         self.cancel.cancel();
         self.task.await.unwrap();
+    }
+}
+
+/// The service's log (SYNC.md 9), as its JSON subscriber writes it: kept for the test's thread, on which its runtime runs
+/// every task of the service.
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Log {
+    /// The log from now on, until the guard drops.
+    fn keep() -> (Log, tracing::subscriber::DefaultGuard) {
+        let log = Log::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_writer(move || writer.clone())
+            .finish();
+        (log, tracing::subscriber::set_default(subscriber))
+    }
+
+    /// The `chain` and `block` of each line whose message is `message`.
+    fn of(&self, message: &str) -> Vec<(Option<u64>, Option<i64>)> {
+        let text = String::from_utf8(self.0.lock().unwrap().clone()).unwrap();
+        logged(&text, message)
+            .iter()
+            .map(|line| {
+                (
+                    line["fields"]["chain"].as_u64(),
+                    line["fields"]["block"].as_i64(),
+                )
+            })
+            .collect()
     }
 }
 
@@ -345,9 +392,10 @@ async fn restarted_paused(config: &Arc<Config>, db: &TestDb, block: i64) -> Serv
 /// by the CLI and run by the writer: the status back to `live`, the task started again; `export-snapshot` of a
 /// deployment that is not live fails with `not_live`, exit code 1); API 1.3, 2.1 (the reads answer, status `paused`),
 /// 4.3 and SYNC 6.4 step 3 (a subscriber's heartbeats say `paused` once the running process paused the deployment,
-/// `live` after the unpause)
+/// `live` after the unpause); SYNC 9 (each verdict's log line has its `chain` and its `block`, the verified `fc`)
 #[tokio::test]
 async fn a_verification_difference_pauses_and_unpause_resumes_and_verifies_at_once() {
+    let (log, _kept) = Log::keep();
     let fixture = Fixture::load();
     let Some(anvil) = Anvil::start(&fixture).await else {
         return;
@@ -382,6 +430,11 @@ async fn a_verification_difference_pauses_and_unpause_resumes_and_verifies_at_on
         (status, reason.as_deref(), at, block),
         (2, Some("verify_mismatch"), Some(head - 1), head)
     );
+    assert_eq!(
+        log.of("verification: differences"),
+        [(Some(31_337), Some(head - 1))]
+    );
+    assert_eq!(log.of(AGREES), []);
     // the subscriber is told: the next heartbeat says paused, as /v1/info and the reads do
     assert_eq!(
         frames.heartbeat_after(paused).await,
@@ -414,13 +467,14 @@ async fn a_verification_difference_pauses_and_unpause_resumes_and_verifies_at_on
         proxy.verification_reads() > before
     })
     .await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    until_true("the pass's verdict", || !log.of(AGREES).is_empty()).await;
     let (status, reason, _, _) = until(&db, "live", |r| r.0 == 1).await;
     assert_eq!(
         (status, reason),
         (1, None),
         "the state agrees with the chain"
     );
+    assert_eq!(log.of(AGREES), [(Some(31_337), Some(head))]);
     // a subscriber's heartbeats say live, at the new block
     let frames = Frames::subscribe(&service.base).await;
     assert_eq!(
@@ -466,9 +520,11 @@ async fn a_difference_above_fc_pauses_nothing() {
     service.stop().await;
 }
 
-/// Spec: STATE 9.2 (a read of the pass that fails gives no verdict: nothing pauses, and the next pass runs as due)
+/// Spec: STATE 9.2 (a read of the pass that fails gives no verdict: nothing pauses, and the next pass runs as due); SYNC 9
+/// (its log line has its `chain`)
 #[tokio::test]
 async fn a_verification_whose_reads_fail_pauses_nothing() {
+    let (log, _kept) = Log::keep();
     let fixture = Fixture::load();
     let Some(anvil) = Anvil::start(&fixture).await else {
         return;
@@ -494,6 +550,13 @@ async fn a_verification_whose_reads_fail_pauses_nothing() {
     let head = i64::try_from(anvil.head().await).unwrap();
     let row = until(&db, "at the head", |r| r.3 == head).await;
     assert_eq!((row.0, row.1), (1, None), "no verdict pauses nothing");
+    let without = log.of("verification: no verdict");
+    assert!(!without.is_empty(), "no verdict is logged");
+    assert!(
+        without.iter().all(|(chain, _)| *chain == Some(31_337)),
+        "{without:?}"
+    );
+    assert_eq!(log.of(AGREES), []);
 
     // the reads answer again: the next pass agrees
     proxy.fail_verification(false);

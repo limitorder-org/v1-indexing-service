@@ -1,0 +1,251 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT f.block_number, f.log_index, extract(epoch FROM f.block_time)::bigint AS \"block_time!\", f.tx_hash,\n                  f.strategy, f.caller, f.pair_id, f.market_id, f.version, f.from_version, f.leg_pos, f.leg_incarnation,\n                  f.leg_tick, f.leg_is_bid, f.leg_amount::text AS \"leg_amount!\", f.grown_by::text AS \"grown_by!\",\n                  f.round_trip, s.broker, s.owner, p.tick_before AS \"paid_tick?\", p.filled_paid::text AS \"paid_base?\"\n             FROM flips f\n             JOIN flip_strategies s ON s.dep = f.dep AND s.strategy = f.strategy\n             LEFT JOIN LATERAL (\n                   SELECT e.tick_before, e.filled_paid FROM order_events e\n                    WHERE e.dep = f.dep AND e.owner = s.owner AND e.block_number = f.block_number\n                      AND e.block_time = f.block_time AND e.log_index < f.log_index AND e.tx_hash = f.tx_hash\n                      AND e.maker = s.broker AND e.market_id = f.market_id AND e.version = f.from_version\n                      AND e.is_bid_before = NOT f.leg_is_bid AND e.filled_paid > 0\n                    ORDER BY e.log_index DESC, e.sub_index DESC, e.seq DESC LIMIT 1) p ON true\n            WHERE f.dep = $1 AND (f.block_number, f.log_index) > ($2, $3)\n            ORDER BY f.block_number, f.log_index LIMIT $4",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "block_number",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "flips",
+            "name": "block_number"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "log_index",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "flips",
+            "name": "log_index"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "block_time!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "tx_hash",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "flips",
+            "name": "tx_hash"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "strategy",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "flips",
+            "name": "strategy"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "caller",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "flips",
+            "name": "caller"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "pair_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "flips",
+            "name": "pair_id"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "market_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "flips",
+            "name": "market_id"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "version",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "flips",
+            "name": "version"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "from_version",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "flips",
+            "name": "from_version"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "leg_pos",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "flips",
+            "name": "leg_pos"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "leg_incarnation",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "flips",
+            "name": "leg_incarnation"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "leg_tick",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "flips",
+            "name": "leg_tick"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "leg_is_bid",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "flips",
+            "name": "leg_is_bid"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "leg_amount!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 15,
+        "name": "grown_by!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 16,
+        "name": "round_trip",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "flips",
+            "name": "round_trip"
+          }
+        }
+      },
+      {
+        "ordinal": 17,
+        "name": "broker",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "flip_strategies",
+            "name": "broker"
+          }
+        }
+      },
+      {
+        "ordinal": 18,
+        "name": "owner",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "flip_strategies",
+            "name": "owner"
+          }
+        }
+      },
+      {
+        "ordinal": 19,
+        "name": "paid_tick?",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "order_events",
+            "name": "tick_before"
+          }
+        }
+      },
+      {
+        "ordinal": 20,
+        "name": "paid_base?",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int8",
+        "Int4",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      null,
+      null,
+      false,
+      false,
+      false,
+      true,
+      null
+    ]
+  },
+  "hash": "1e647f998bf14649a8630486570b72d4a379100705910c39114faf070934c2ee"
+}

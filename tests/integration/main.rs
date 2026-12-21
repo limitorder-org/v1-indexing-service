@@ -6,6 +6,7 @@ mod calls;
 mod drop_month;
 mod executor;
 mod export;
+mod feed;
 mod first_start;
 mod follow;
 mod fz_hash;

@@ -172,6 +172,12 @@ uniquely is a defect of the specification: it is fixed there first, then here.
   leg was empty in version 1). `P`'s `flip_pair_events` rows are three: `hosted` at A15 with both legs' funded amounts,
   `moved` at A22 with the two legs it rested in version 2, and `cancelled` at A23 with what each leg's cancel returned;
   none is `updated`, so `P`'s last update is null at every checkpoint.
+- **Fills and flips** (API.md 3.3, 3.5, 5.2). The global fill feed with `flips=true`, read from the book's start block
+  to its end, lists every fill the feed without it lists, and three flips, all of `P` and `O`: A16's of the ask leg,
+  `paid` the bid leg's fills; A21's of the bid leg, `paid` the ask leg's; and A22's of the ask leg in version 2,
+  `fromVersion` 1, `paid` the bid leg's in version 1. A page of one row at a time gives the same rows in log order,
+  A16's flip before the fills of A16's take. After A15, `legPair` is `P` for each fill of its legs, after A23's cancel
+  too, and null for every other fill.
 - **Flip-pending** (ALGORITHMS.md 7.2, 7.3; API.md 3.1, 6.1, 6.7). `O`'s open orders, balances and pairs are read
   once the writer serves each of four steps' blocks. The expected file's `flipPending` gives, at each, the flip-pending
   legs, what a claim of each would pay, and the JIT order each shows (7.3 [product]; the API does not serve it, so it is

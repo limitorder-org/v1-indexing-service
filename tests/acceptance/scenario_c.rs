@@ -16,7 +16,7 @@ use crate::support::dump::{self, HISTORY_TABLES, Rows, STATE_TABLES};
 use crate::support::expected;
 use crate::support::pg::TestDb;
 use crate::support::service::{
-    self, Options, Process, Stepwise, aborted, database_url, events_after, get, scratch,
+    self, Options, Process, Stepwise, aborted, database_url, events_after, get, logged, scratch,
     serve_files, store_and_key, wait_for_cursor, wait_for_finalized, wait_for_synced, wait_logged,
 };
 
@@ -157,6 +157,17 @@ async fn writer_b(
         .await
         .expect("killed after the import");
     assert!(aborted(status), "{status}");
+    // SYNC.md 9: the import's log line has its chain and its block
+    let imported: Vec<(Value, Value)> = logged(&first.log(), "deployment imported")
+        .iter()
+        .map(|line| {
+            (
+                line["fields"]["chain"].clone(),
+                line["fields"]["block"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(imported, [(json!(31_337), manifest["block"].clone())]);
     check_imported(fixture, db, (&dir.join("store"), manifest)).await;
     let config = service::config(fixture, (&anvil.url, &url), &options);
     let mut second = Process::start(&config, &[], &dir.join("b2.log")).await;
@@ -404,7 +415,8 @@ async fn check_api(fixture: &Fixture, (a, b): (&str, &str), (s, s_time): (u64, u
 /// Spec: ACCEPTANCE 4 (after the restart: P_B's full hash the manifest's, its state P_A's export at S, read from its
 /// log and database; at H: the state and every state table equal, book_accounts but read_block; history, seeds,
 /// carries, history_from and imported_block as the table says; the API's historyFrom, lists, Hosting numbers, 24-hour
-/// numbers and rebates lifetime); STATE 8.2, 8.3, 8.6; SCHEMA 2.1, 3.10; ALGORITHMS 1.5, 6; API 6.4
+/// numbers and rebates lifetime); STATE 8.2, 8.3, 8.6; SCHEMA 2.1, 3.10; ALGORITHMS 1.5, 6; API 6.4; SYNC 9
+/// (the import's log line has its `chain` and its `block`)
 #[tokio::test]
 async fn scenario_c_imports_a_daily_export_and_matches_the_full_replay() {
     scenario_c(false).await;

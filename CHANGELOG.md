@@ -5,6 +5,18 @@ names: `vX.Y.Z` for a release, and `vX.Y.Z+N` for the same release published aga
 public text changed. A new reducer version (`olobook.reducer_version`, the image's label) means an existing database is
 built again from the chains (`docs/SYNC.md` 7.7).
 
+## v0.13.0
+
+- `olobook-core` from `v1-sdk` v0.6.0, the same reducer (version 5). One additive migration, `0008_flips_feed.sql`, an
+  index on `flips` built at the first start, so an existing database is kept and the release is rolling
+  (`docs/SYNC.md` 7.7).
+- `GET /v1/{chain}/fills` takes `flips=true`: the global fill feed then lists the flips of Flip to Make pairs with the
+  fills, in log order, under one cursor and one `limit`, each kind in its own array (`docs/API.md` 1.6, 3.5, 5.2).
+  Its cursors are a list of their own: a cursor of the feed without `flips=true` is refused (`400 bad_cursor`), so a
+  reader that adds it starts again from `fromBlock`. Without it `flips` is null, and the feed's cursors are as before.
+- A fill gains `legPair`, the Flip to Make pair whose leg last rested at its order's position, or null (3.3).
+- The log lines of a verification and of an import carry `chain`, the chain's id (`docs/SYNC.md` 9).
+
 ## v0.12.0
 
 - `olobook-core` from `v1-sdk` v0.6.0, the same reducer (version 5). No migration changes, so an existing database is

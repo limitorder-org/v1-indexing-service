@@ -1,16 +1,16 @@
 //! The sources of an owner's History rows (API.md 6.3; ALGORITHMS.md 10), each read newest first at or below a key by
 //! its owner index, its market filter applied, never below the history coverage: the owner's fills (`fills_owner`, the
 //! take's transaction by `takes_pos`), its takes that did not go through the router, the last router take of each of
-//! its transactions (`takes_owner`) and a transaction's router takes (`takes_tx`), the flips of its strategies
-//! (`flips_strategy`), its batch calls that settled fills (`batch_updates_owner`, their sub-orders' `order_events`
-//! rows by `order_events_owner`) and its pairs' `flip_pair_events` rows (`flip_pair_events_owner`); and the router's
+//! its transactions (`takes_owner`) and a transaction's router takes (`takes_tx`), its batch calls that settled fills
+//! (`batch_updates_owner`, their sub-orders' `order_events` rows by `order_events_owner`) and its pairs'
+//! `flip_pair_events` rows (`flip_pair_events_owner`); its strategies' flips are `read_flips`'; and the router's
 //! `account_mismatches` windows (10.1).
 
 use alloy_primitives::{Address, B256};
 use olobook_core::derived::history::MismatchWindow;
 use olobook_core::protocol::ids::TokenId;
 use olobook_core::protocol::ids::{MarketId, Slot, VersionNo};
-use olobook_core::state::rows::{FillRow, FlipPairEventRow, FlipRow, PairEventKind, TakeRow};
+use olobook_core::state::rows::{FillRow, FlipPairEventRow, PairEventKind, TakeRow};
 use sqlx::PgConnection;
 
 use super::read::{market, position, slot, tick, version};
@@ -214,57 +214,6 @@ pub async fn fills_since(
     .fetch_all(&mut *conn)
     .await?;
     records.into_iter().map(FillRecord::row).collect()
-}
-
-/// The `flips` rows of `strategies` (the owner's) at or below `(block, log_index)`, newest first.
-pub async fn flips(
-    conn: &mut PgConnection,
-    source: &Source,
-    strategies: &[Address],
-    at_most: (i64, i32),
-) -> Result<Vec<FlipRow>, StoreError> {
-    let strategies: Vec<Vec<u8>> = strategies.iter().map(|a| a.to_vec()).collect();
-    let rows = sqlx::query!(
-        r#"SELECT block_number, log_index, extract(epoch FROM block_time)::bigint AS "block_time!", tx_hash, strategy,
-                  caller, pair_id, market_id, version, from_version, leg_pos, leg_incarnation, leg_tick, leg_is_bid,
-                  leg_amount::text AS "leg_amount!", grown_by::text AS "grown_by!", round_trip
-             FROM flips
-            WHERE dep = $1 AND strategy = ANY($2) AND ($3::bigint[] IS NULL OR market_id = ANY($3))
-              AND (block_number, log_index) <= ($4, $5) AND block_number >= $6
-            ORDER BY block_number DESC, log_index DESC LIMIT $7"#,
-        source.dep,
-        &strategies,
-        source.markets.as_deref(),
-        at_most.0,
-        at_most.1,
-        source.floor,
-        source.limit,
-    )
-    .fetch_all(&mut *conn)
-    .await?;
-    rows.into_iter()
-        .map(|r| {
-            Ok(FlipRow {
-                block_number: unsigned(r.block_number, "block_number")?,
-                log_index: narrow(r.log_index, "log_index")?,
-                block_time: unsigned(r.block_time, "block_time")?,
-                tx_hash: parse_word(&r.tx_hash, "tx_hash")?,
-                strategy: parse_address(&r.strategy, "strategy")?,
-                caller: parse_address(&r.caller, "caller")?,
-                pair_id: narrow(r.pair_id, "pair_id")?,
-                market_id: market(r.market_id)?,
-                version: version(r.version)?,
-                from_version: version(r.from_version)?,
-                leg_pos: position(r.leg_pos)?,
-                leg_incarnation: narrow(r.leg_incarnation, "leg_incarnation")?,
-                leg_tick: tick(r.leg_tick, "leg_tick")?,
-                leg_is_bid: r.leg_is_bid,
-                leg_amount: parse_amount(&r.leg_amount, "leg_amount")?,
-                grown_by: parse_amount(&r.grown_by, "grown_by")?,
-                round_trip: r.round_trip,
-            })
-        })
-        .collect()
 }
 
 /// A batch call of the owner that settled fills (ALGORITHMS.md 10, Batch settle): its `BatchUpdated`, its slot, its

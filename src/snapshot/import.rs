@@ -274,6 +274,7 @@ pub async fn import<T: RpcTransport>(
     tx.commit().await.map_err(StoreError::from)?;
     let hashes = checked.state.hashes();
     tracing::info!(
+        chain = chain.chain_id,
         dep = row.dep,
         generation = row.generation,
         block = checked.manifest.block,

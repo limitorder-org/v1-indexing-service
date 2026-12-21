@@ -39,7 +39,12 @@ pub(crate) fn names(d: &Value) -> BTreeMap<String, String> {
 
 /// Whether `actual` is `expected` (ACCEPTANCE 1's comparison): a name stands for its address, and `{"compare":
 /// "presence and form", "form": f}` for any value of form `f` (a cursor, a hash).
-fn check(expected: &Value, actual: &Value, names: &BTreeMap<String, String>, path: &str) {
+pub(crate) fn check(
+    expected: &Value,
+    actual: &Value,
+    names: &BTreeMap<String, String>,
+    path: &str,
+) {
     match expected {
         Value::Object(e) if e.get("compare").is_some() => {
             let text = actual
@@ -92,7 +97,7 @@ fn check(expected: &Value, actual: &Value, names: &BTreeMap<String, String>, pat
 }
 
 /// `value` without its `cursor` fields, at any depth.
-fn uncursored(value: &Value) -> Value {
+pub(crate) fn uncursored(value: &Value) -> Value {
     match value {
         Value::Object(o) => Value::Object(
             o.iter()
