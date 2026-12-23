@@ -66,7 +66,7 @@ pub struct Token {
     pub name: Option<String>,
     pub decimals: Option<u8>,
     pub registered_block: u64,
-    pub metadata_block: u64,           // the head the metadata was read at; not hashed (9.1)
+    pub metadata_block: u64,           // the block the metadata was read at, 0 until it is; not hashed (9.1)
 }
 
 pub struct Market {
@@ -202,7 +202,7 @@ pub struct Broker {
 pub struct HostingTotal {
     pub deposited: U256,
     pub withdrawn: U256,
-    pub deposited_value: Option<U256>,  // None before the home market, or for a token not of it
+    pub deposited_value: Option<U256>,  // None before the home market, for a token not of it, or past 256 bits
     pub withdrawn_value: Option<U256>,
 }
 
@@ -472,7 +472,10 @@ out, each column encoded (8.1) as:
 `olobook-core`, which builds the record, never sees it; the record is stored in that deployment's own `tail_blocks`
 row, and its rows are restored under that row's `dep`.
 
-The record is stored in `tail_blocks.undo` and kept in the in-memory journal.
+The record is stored in `tail_blocks.undo` and kept in the in-memory journal. The journal holds the change of a warm
+range list (kind 6) as the list's length before the block: only a `PoolWarmed` writes a list, adding to its end
+(EVENTS.md 4.5), so the previous value is the first ranges of the list the state holds. The record has the previous list
+in full, as any other previous value.
 
 ### 6.3 Applying it
 
@@ -505,7 +508,10 @@ The writer (and `verify`) loads a deployment's state from the database at its cu
 4. the take windows: per market, the union of `takes` and `take_window_seeds` (SCHEMA.md 3.10) with `block_time >
    cursor.time − 86,400` in position order, and the latest of either at or before that time as `before`;
 5. the derived views (3) from the records, in queue order;
-6. the journal from `tail_blocks` (each row's `undo`), oldest first.
+6. the journal from `tail_blocks` (each row's `undo`), oldest first. Since the journal keeps only a warm range list's
+   length (6.2), each record's previous list must be what the state's list began with. `Absent` counts as the list of
+   length 0; a list given is not empty (6.1) and is a beginning of that version's list in the state; and none is
+   shorter than the one in an older record of that version. Other records are refused.
 
 Then the checks of SYNC.md 7.3. The loaded state's full hash (9) is logged.
 
@@ -766,6 +772,9 @@ A deployment imported at block S has no history rows at or before S. Every numbe
 | **History lists and windows over history** | takes, fills, History rows, claims and cancels, batch calls, swaps, transfers listed one by one, closed orders' rows, a pair's hosting and updates (`flip_pair_events`); the 24-hour rebate, its 15-minute cells, Saved vs taking of the last 24 hours, APR | partial until they reach past S: lists start at `history_from_block`; a 24-hour number is complete only when `history_from_time ≤ now − 86,400` |
 | **Sums over every order record** | the rebates an owner's records were ever paid (ALGORITHMS.md 6, lifetime paid) | unknown: the records that ended before S are not held, and no carry stands in for them; `deployments.imported_block` marks the import (SCHEMA.md 2.1) |
 
+An order's pair (EVENTS.md 5.6, "An order's pair") is read from `flip_pair_events` and `flips`, which hold nothing at or
+before S: an order created up to S (`deployments.imported_block`) has the live pair whose leg it is, else none.
+
 The API never reports a partial number as complete: every response carries the coverage (`meta.historyFrom`, API.md
 1.3), and a 24-hour number whose window starts before `history_from_time` is null with the reason (API.md 6.4,
 ALGORITHMS.md 1.5). An export carries the lifetime sums forward (8.2), so coverage never shrinks along a chain of
@@ -778,6 +787,8 @@ imports: carries always cover everything before the importing deployment's `hist
 Two hashes of the state, each the sum modulo 2^256 of the terms `keccak256(tag u8 | key | value)` of its entities,
 each term read as a big-endian 256-bit integer, so a change updates it in constant time (subtract the entity's old
 term, add the new). `key` and `value` are the canonical encodings (8.1) of the table below; a key of "none" is 0 bytes.
+The terms of a version's warm ranges (tags 5 and 31) cover its whole list, so a block that adds to it computes them
+once, at its end, however many ranges it adds.
 
 - **book hash**: the terms of tags 0 to 9, what the chain itself holds (OI 5.1);
 - **full hash**: the terms of tags 0 to 9 and 20 to 35, everything else the state holds added.
@@ -825,9 +836,10 @@ except:
 - `chain_id` and `book`: they name the deployment the state is of. A snapshot's header and its manifest carry them,
   and an import checks them (8.3).
 - `token_ids`: the inverse of `tokens` (8.1).
-- a token's `symbol`, `name`, `decimals` and `metadata_block`: they are read at the head of the round that registers
-  the token, so two replays of the same logs made at different times can hold different values, and the hashes must
-  be equal for equal logs (SYNC.md 5.3).
+- a token's `symbol`, `name`, `decimals` and `metadata_block`: they are read at a block that depends on when
+  the writer came to the token, and may be set in a later block than the one that registered it, so two replays of the
+  same logs made at different times can hold different values, and the hashes must be equal for equal logs (SYNC.md
+  5.3).
 - `cursor`: the block the hashes are taken at, published beside them (API.md 4.3); its finalized part moves without a
   block (6.1).
 - an account's `balance` and `read_block`: the writer's reads at the head (SYNC.md 5.1), which a follower does not

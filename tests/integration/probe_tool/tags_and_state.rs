@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use super::deployments::Deployments;
 use super::{Behaviour, DEPTH, Verdict, good, of, run};
-use crate::support::probe_provider::{FINALIZED, Kept, SAFE};
+use crate::support::probe_provider::{BURNING, Burn, FINALIZED, Failures, Gas, Kept, SAFE};
 
 /// The head an evidence names: the number after `marker`, up to the next `;` or `,`.
 fn head(evidence: &str, marker: &str) -> u64 {
@@ -149,4 +149,157 @@ fn the_example_deployments_are_probed_with_their_waits_and_depths() {
         file.probe("bsc").unwrap_err(),
         "no probe deployment \"bsc\": base, ethereum, robinhood"
     );
+}
+
+/// Spec: SYNC 5.3 (each metadata call names its gas, 30,000,000, so every provider runs it alike; a provider that
+/// refuses it gives no answer, so the token stays pending); VERIFICATION 7 (a call naming that gas answered and
+/// starting with 29,000,000 gas or more passes; one refused while the same naming no gas answers fails; one the
+/// provider runs with less, or whose gas no state override shows, needs judgement)
+#[tokio::test]
+async fn the_metadata_gas_taken_passes_refused_fails_and_capped_needs_judgement() {
+    let refusing = Behaviour {
+        gas: Gas::Refuses(25_000_000),
+        ..good()
+    };
+    let capping = Behaviour {
+        gas: Gas::Caps(25_000_000),
+        ..good()
+    };
+    let callless = Behaviour {
+        state: Kept::NoCalls,
+        ..good()
+    };
+    let (report, _providers) = run(vec![good(), refusing, capping, callless]).await;
+    let at = |evidence: &str| {
+        let (_, after) = evidence.split_once("at block ").unwrap();
+        after.split(' ').next().unwrap().parse::<u64>().unwrap()
+    };
+    let taking = of(&report, Some(0), "metadata gas");
+    let block = at(&taking.evidence);
+    assert_eq!(
+        (taking.verdict, taking.evidence.as_str()),
+        (
+            Verdict::Pass,
+            format!(
+                "an eth_call at block {block} naming 30000000 gas answered; one so naming its gas starts with \
+                 29978998 gas"
+            )
+            .as_str()
+        )
+    );
+    let refused = of(&report, Some(1), "metadata gas");
+    let block = at(&refused.evidence);
+    let expected = format!(
+        "an eth_call at block {block} naming 30000000 gas failed (JSON-RPC error -32000: gas limit too high: \
+         30000000 above 25000000), the same naming no gas answered: it refuses the gas, so a token's metadata \
+         call gets no answer from it (SYNC.md 5.3)"
+    );
+    assert_eq!(
+        (refused.verdict, refused.evidence.as_str()),
+        (Verdict::Fail, expected.as_str())
+    );
+    let capped = of(&report, Some(2), "metadata gas");
+    assert_eq!(capped.verdict, Verdict::Judge, "{}", capped.evidence);
+    assert!(
+        capped
+            .evidence
+            .contains("starts with 24978998 gas, below 29000000"),
+        "{}",
+        capped.evidence
+    );
+    let callless = of(&report, Some(3), "metadata gas");
+    assert_eq!(callless.verdict, Verdict::Judge, "{}", callless.evidence);
+    assert!(
+        callless
+            .evidence
+            .ends_with("the errors may not be about the gas"),
+        "{}",
+        callless.evidence
+    );
+}
+
+/// Spec: SYNC 5.3 (a failure in execution, a revert with or without data or an invalid opcode, is the token's answer,
+/// null; any other error is no answer); VERIFICATION 7 (each provider's errors for the three read as failures in
+/// execution, or it fails; without state overrides it needs judgement)
+#[tokio::test]
+async fn failures_in_execution_read_as_such_pass_and_others_fail() {
+    let opaque = Behaviour {
+        failures: Failures::Opaque,
+        ..good()
+    };
+    let callless = Behaviour {
+        state: Kept::NoCalls,
+        ..good()
+    };
+    let (report, _providers) = run(vec![good(), opaque, callless]).await;
+    let read = of(&report, Some(0), "execution failures");
+    assert_eq!(read.verdict, Verdict::Pass, "{}", read.evidence);
+    assert!(
+        read.evidence.ends_with(
+            "each read as a failure in execution: a revert with no data (JSON-RPC error -32000: execution reverted); \
+             a revert with data (JSON-RPC error 3: execution reverted); an invalid opcode (JSON-RPC error -32000: \
+             invalid opcode: INVALID)"
+        ),
+        "{}",
+        read.evidence
+    );
+    let unread = of(&report, Some(1), "execution failures");
+    assert_eq!(unread.verdict, Verdict::Fail, "{}", unread.evidence);
+    assert!(
+        unread.evidence.contains(
+            "answered with an error that does not read as a failure in execution: a revert with no data \
+             (JSON-RPC error -32000: call failed); a revert with data"
+        ),
+        "{}",
+        unread.evidence
+    );
+    let callless = of(&report, Some(2), "execution failures");
+    assert_eq!(callless.verdict, Verdict::Judge, "{}", callless.evidence);
+    assert!(
+        callless.evidence.ends_with("the failures are not asked"),
+        "{}",
+        callless.evidence
+    );
+}
+
+/// Spec: SYNC 5.3 (a metadata call names 30,000,000 gas; an error that does not say it failed in execution is no
+/// answer); VERIFICATION 7 (how long a call that burns all of that gas takes: one run to its end passes, one the
+/// provider stops, or a provider without state overrides, needs judgement)
+#[tokio::test]
+async fn a_metadata_call_that_burns_its_gas_is_timed() {
+    let stopping = Behaviour {
+        burn: Burn::Stops,
+        ..good()
+    };
+    let callless = Behaviour {
+        state: Kept::NoCalls,
+        ..good()
+    };
+    let (report, _providers) = run(vec![good(), stopping, callless]).await;
+    // the seconds after `marker`
+    let seconds = |evidence: &str, marker: &str| {
+        let (_, after) = evidence.split_once(marker).unwrap();
+        after.split(' ').next().unwrap().parse::<f64>().unwrap()
+    };
+    let ran = of(&report, Some(0), "metadata time");
+    assert_eq!(ran.verdict, Verdict::Pass, "{}", ran.evidence);
+    let says = |evidence: &str, text: &str| assert!(evidence.contains(text), "{evidence}");
+    says(
+        &ran.evidence,
+        "a call that burns 30000000 gas ran to its end in ",
+    );
+    says(&ran.evidence, " s (JSON-RPC error -32000: out of gas: ");
+    assert!(seconds(&ran.evidence, "to its end in ") >= BURNING.as_secs_f64());
+    assert!(seconds(&ran.evidence, "burns nothing took ") >= 0.0);
+    let stopped = of(&report, Some(1), "metadata time");
+    assert_eq!(stopped.verdict, Verdict::Judge, "{}", stopped.evidence);
+    says(&stopped.evidence, "was not run to its end: after ");
+    says(
+        &stopped.evidence,
+        "JSON-RPC error -32000: execution aborted (timeout = 5s)",
+    );
+    assert!(seconds(&stopped.evidence, "its end: after ") >= BURNING.as_secs_f64());
+    let callless = of(&report, Some(2), "metadata time");
+    assert_eq!(callless.verdict, Verdict::Judge, "{}", callless.evidence);
+    says(&callless.evidence, "the time is not taken");
 }

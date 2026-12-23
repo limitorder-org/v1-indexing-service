@@ -6,8 +6,11 @@ use alloy_primitives::Address;
 use serde_json::{Value, json};
 use std::path::Path;
 use std::process::Command;
+use std::time::Duration;
 
+use crate::support::actions::Abi;
 use crate::support::anvil::{Anvil, Fixture};
+use crate::support::rpc_proxy::RpcProxy;
 use crate::support::service::{
     self, Options, Process, database_url, scratch, serve_files, store_and_key, wait_for_synced,
 };
@@ -35,6 +38,20 @@ mod flow;
 mod runs;
 #[path = "../../tools/fork/scenario.rs"]
 mod scenario;
+
+/// The run's blocks on a fork at `fork_block`: the scenario's nine, the finality lag's four, and those mined while a
+/// token was pending; compared, the scenario's eight with OLO logs, the lag's four, and the last final block, which
+/// the reference publishes whatever it holds (SYNC.md 2.3, 6.1): the scenario's last, or an empty one mined after it.
+fn assert_blocks(report: &flow::Report, fork_block: u64) {
+    let [before, after] = report.waited;
+    assert_eq!(
+        (report.head, report.compared),
+        (
+            fork_block + before + 13 + after,
+            12 + usize::from(after > 0)
+        )
+    );
+}
 
 /// Spec: VERIFICATION 6 (the fork test's scenario on the deployed contracts, every transaction succeeding; its follower
 /// by the live mode's per-block fetch, every block with no handover, and its reference by catch-up rounds alone, SYNC
@@ -65,8 +82,7 @@ async fn the_fork_test_passes_on_a_fork_of_the_acceptance_chain() {
     // no snapshot: every process replays from the book's start block
     let start = fixture.deployment["startBlocks"]["book"].as_u64().unwrap();
     assert_eq!((report.snapshot, report.history_from), (None, start));
-    // the scenario's nine blocks, then the finality lag's four
-    assert_eq!((report.head, report.compared), (fork_block + 13, 12));
+    assert_blocks(&report, fork_block);
     // anvil's log holds no URL but the loopback ones: its banner's link to Foundry is redacted, as a provider's would be
     let anvil = std::fs::read_to_string(dir.join("anvil.log")).unwrap();
     assert!(
@@ -129,7 +145,39 @@ async fn the_fork_test_passes_from_a_snapshot() {
     let dir = scratch("fork-tool-snapshot");
     let report = flow::run(&dep, (&anvil.url, fork_block), &dir, binary).await;
     assert_eq!((report.snapshot, report.history_from), (Some(at), at + 1));
-    assert_eq!((report.head, report.compared), (fork_block + 13, 12));
+    assert_blocks(&report, fork_block);
+}
+
+/// Spec: SYNC 5.3 (a token whose metadata is not read within its batch's second is committed pending, and what is read
+/// later comes with a later block); VERIFICATION 6 (the fork test's first read of a token goes to the upstream, which
+/// answers its texts here after more than that second: the run mines empty blocks until the follower has them, so that
+/// its state and tables are those of the reference, which reads the token from what the fork has by then); ACCEPTANCE 1
+#[tokio::test]
+async fn the_fork_test_waits_for_a_token_whose_metadata_is_pending() {
+    let fixture = Fixture::load();
+    let Some(anvil) = Anvil::start(&fixture).await else {
+        return;
+    };
+    if pg::TestDb::new().await.is_none() {
+        return;
+    }
+    let token = new_token(&fixture, &anvil).await;
+    let upstream = RpcProxy::start(&anvil.url).await;
+    upstream.delay_texts(Duration::from_millis(1_500));
+    let fork_block = anvil.head().await;
+    let dir = scratch("fork-tool-pending");
+    let binary = Path::new(env!("CARGO_BIN_EXE_olobook-indexer"));
+    let dep = chain::acceptance(token);
+    let report = flow::run(&dep, (&upstream.url, fork_block), &dir, binary).await;
+    let log = std::fs::read_to_string(dir.join("follower.log")).unwrap();
+    assert!(
+        log.lines().any(|line| {
+            line.contains("token metadata not read in time: pending")
+                && line.to_lowercase().contains(&format!("{token:#x}"))
+        }),
+        "the new token's metadata came within the second"
+    );
+    assert_blocks(&report, fork_block);
 }
 
 /// The deployments file's example (tools/deployments.example.toml), its text and what it reads as.
@@ -301,8 +349,13 @@ fn the_deployments_file_refuses_what_it_does_not_hold() {
     );
 }
 
+/// The fee floor of [`new_token`]'s pair, in ppm, above the first market's fee: the acceptance chain's global floor, 50,
+/// and the most one call moves a floor by, 10,000.
+const FLOOR_PPM: u64 = 10_050;
+
 /// One token more on `anvil`, which no listing registered, for the scenario's new market: BASE's code with a name and
-/// a symbol of its own. Its address.
+/// a symbol of its own. Its pair with QUOTE has a fee floor above the first market's fee, so that a listing at that
+/// fee reverts. Its address.
 async fn new_token(fixture: &Fixture, anvil: &Anvil) -> Address {
     let base = fixture.deployment["base"].as_str().unwrap();
     let code: String = anvil.call("eth_getCode", json!([base, "latest"])).await;
@@ -317,9 +370,25 @@ async fn new_token(fixture: &Fixture, anvil: &Anvil) -> Address {
         .call("eth_sendTransaction", json!([creation.json()]))
         .await;
     let receipt: Value = anvil.receipt(&hash).await;
-    receipt["contractAddress"]
-        .as_str()
-        .unwrap()
-        .parse()
-        .unwrap()
+    let token = address(receipt["contractAddress"].as_str().unwrap());
+    let quote = address(fixture.deployment["quote"].as_str().unwrap());
+    let floor = actions::Tx {
+        from: deployer,
+        to: Some(address(fixture.deployment["book"].as_str().unwrap())),
+        data: actions::abi_call(
+            "setPairFeeFloor(address,address,uint32,bool)",
+            vec![
+                Abi::address(token),
+                Abi::address(quote),
+                Abi::uint(FLOOR_PPM),
+                Abi::uint(1),
+            ],
+        ),
+        what: "set the pair's fee floor",
+    };
+    let hash: String = anvil
+        .call("eth_sendTransaction", json!([floor.json()]))
+        .await;
+    assert_eq!(anvil.receipt(&hash).await["status"], "0x1");
+    token
 }

@@ -243,64 +243,29 @@ impl ChainConfig {
     }
 }
 
-/// `rpc_ws` (CONFIG.md 3.4): entry `i` is provider `i`'s WebSocket, none for a provider without one. A single URL is
-/// also accepted: it is provider 0's (every other provider has none).
+/// `rpc_ws` (CONFIG.md 3.4): entry `i` is provider `i`'s WebSocket, none for a provider without one.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct RpcWs {
-    entries: Vec<Option<String>>,
-    /// Written as a single string, not a list.
-    single: bool,
-}
+pub struct RpcWs(Vec<Option<String>>);
 
 impl RpcWs {
     /// Provider `index`'s WebSocket, if it has one.
     pub fn of(&self, index: usize) -> Option<&str> {
-        self.entries.get(index).and_then(Option::as_deref)
+        self.0.get(index).and_then(Option::as_deref)
     }
 
     /// Every entry as written, `""` read as none.
     pub fn entries(&self) -> &[Option<String>] {
-        &self.entries
-    }
-
-    /// The single string's form: provider 0's.
-    pub fn single(url: &str) -> RpcWs {
-        RpcWs {
-            entries: vec![Some(url.to_owned())],
-            single: true,
-        }
-    }
-
-    /// A list, one entry per provider.
-    pub fn list(entries: Vec<Option<String>>) -> RpcWs {
-        RpcWs {
-            entries,
-            single: false,
-        }
-    }
-
-    /// Written as a single string (CONFIG.md 3.4: provider 0's, whatever the providers' count).
-    pub fn is_single(&self) -> bool {
-        self.single
+        &self.0
     }
 }
 
 impl<'de> Deserialize<'de> for RpcWs {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Form {
-            One(String),
-            List(Vec<String>),
-        }
+        // the parser's own message quotes the value, a URL that can hold a key (CONFIG.md 1)
+        let urls = Vec::<String>::deserialize(deserializer)
+            .map_err(|_| serde::de::Error::custom("not an array of strings"))?;
         let entry = |url: String| (!url.is_empty()).then_some(url);
-        Ok(match Form::deserialize(deserializer)? {
-            Form::One(url) => RpcWs {
-                entries: vec![entry(url)],
-                single: true,
-            },
-            Form::List(urls) => RpcWs::list(urls.into_iter().map(entry).collect()),
-        })
+        Ok(RpcWs(urls.into_iter().map(entry).collect()))
     }
 }
 

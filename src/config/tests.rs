@@ -40,7 +40,7 @@ max_head_age_secs = 30
 max_head_lag_blocks = 20
 quarantine_secs = 600
 max_disagreement_secs = 60
-rpc_ws = "${BSC_WS_1}"
+rpc_ws = ["${BSC_WS_1}", "", "ws://c.example"]
 finality = "finalized"
 health_max_lag_blocks = 40
 verify_every_blocks = 10000
@@ -295,39 +295,33 @@ fn ranges_and_rules() {
     assert_eq!(parse_export_at("23:59Z"), Some(86_340));
 }
 
-/// Spec: CONFIG 3.4 (`rpc_ws`: empty, or one entry per `rpc_http` entry, `""` for a provider without one; a single
-/// string is also accepted as provider 1's, index 0, and every other provider has none)
+/// Spec: CONFIG 3.4 (`rpc_ws`: empty, or one entry per `rpc_http` entry, `""` for a provider without one), 1 (a wrong
+/// type is refused with the key's path, never its value)
 #[test]
-fn rpc_ws_is_one_entry_per_provider_or_a_single_string() {
-    let single = parse(EXAMPLE, &example_env()).unwrap();
-    let ws = &single.chains[0].rpc_ws;
-    assert_eq!(ws.of(0), Some("wss://a.example/key1"));
-    assert_eq!((ws.of(1), ws.of(2)), (None, None));
-    let list = EXAMPLE.replace(
-        "rpc_ws = \"${BSC_WS_1}\"",
-        "rpc_ws = [\"${BSC_WS_1}\", \"\", \"ws://c.example\"]",
-    );
-    let config = parse(&list, &example_env()).unwrap();
+fn rpc_ws_is_one_entry_per_provider() {
+    let line = "rpc_ws = [\"${BSC_WS_1}\", \"\", \"ws://c.example\"]";
+    let config = parse(EXAMPLE, &example_env()).unwrap();
     let ws = &config.chains[0].rpc_ws;
-    assert_eq!(ws.of(1), None);
-    assert_eq!(ws.of(2), Some("ws://c.example"));
-    let none = EXAMPLE.replace("rpc_ws = \"${BSC_WS_1}\"\n", "");
-    assert_eq!(
-        parse(&none, &example_env()).unwrap().chains[0].rpc_ws.of(0),
-        None
-    );
+    assert_eq!(ws.of(0), Some("wss://a.example/key1"));
+    assert_eq!((ws.of(1), ws.of(2)), (None, Some("ws://c.example")));
+    let none = EXAMPLE.replace(line, "");
+    let ws = parse(&none, &example_env()).unwrap().chains[0]
+        .rpc_ws
+        .clone();
+    assert_eq!((ws.of(0), ws.entries().len()), (None, 0));
     let refused = [
         ("rpc_ws = [\"ws://a\", \"\"]", "chains[0].rpc_ws"),
         (
             "rpc_ws = [\"ws://a\", \"https://b\", \"\"]",
             "chains[0].rpc_ws[1]",
         ),
-        ("rpc_ws = \"https://a\"", "chains[0].rpc_ws"),
-        ("rpc_ws = \"\"", "chains[0].rpc_ws"),
+        ("rpc_ws = \"${BSC_WS_1}\"", "chains[0].rpc_ws"),
     ];
-    for (line, path) in refused {
-        let text = EXAMPLE.replace("rpc_ws = \"${BSC_WS_1}\"", line);
-        assert_eq!(invalid_path(parse(&text, &example_env())), path, "{line}");
+    for (written, path) in refused {
+        let text = EXAMPLE.replace(line, written);
+        let error = parse(&text, &example_env()).unwrap_err();
+        assert!(!error.to_string().contains("example"), "{error}");
+        assert_eq!(invalid_path(Err(error)), path, "{written}");
     }
 }
 

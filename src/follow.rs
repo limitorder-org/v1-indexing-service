@@ -4,17 +4,16 @@
 //! last wrote and subscribes to its stream from the snapshot's block, applying every message through its own publisher
 //! as the writer applied it, the hashes checked, and each heartbeat's head and status. A dropped stream resumes from
 //! its last applied block at the endpoint the writer's row names then, at once after a close with 1012 and a second
-//! later otherwise; a hash mismatch or a `4410 reload_snapshot` reloads the snapshot, closing its own streams with 4410
-//! first. A deployment the writer answers with `503 syncing`, or with `404 not_found` (one it does not serve: a release
-//! adds its chain), is asked again every 10 s; a snapshot answered any other way, `503 busy` among them, is a failed
-//! load, asked again a second later. Every message from the writer, and every answer about a deployment not live there
-//! yet, is a report for `/v1/live`. What it shares with a planned handover's successor (SYNC.md 7.8) is [`Following`]:
-//! the writer's row with its handover, read every second and at once after a close with 1012, which deployments'
-//! streams are up, whether every deployment is loaded, and a stop of each deployment's following, which a takeover
-//! makes one at a time.
+//! later otherwise; a hash mismatch, a `4410 reload_snapshot`, a message over the limit or a second failed read at one
+//! block reloads the snapshot, closing its own streams with 4410 first (stream.rs). A deployment the writer answers
+//! with `503 syncing`, or with `404 not_found` (one it does not serve: a release adds its chain), is asked again every
+//! 10 s; a snapshot answered any other way, `503 busy` among them, is a failed load, asked again a second later. Every
+//! message from the writer, and every answer about a deployment not live there yet, is a report for `/v1/live`. What it
+//! shares with a planned handover's successor (SYNC.md 7.8) is [`Following`]: the writer's row with its handover, read
+//! every second and at once after a close with 1012, which deployments' streams are up, whether every deployment is
+//! loaded, and a stop of each deployment's following, which a takeover makes one at a time.
 
 use alloy_primitives::B256;
-use futures_util::StreamExt;
 use olobook_core::state::DeploymentState;
 use sqlx::PgPool;
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,7 +21,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tokio::sync::{Notify, watch};
-use tokio_tungstenite::tungstenite::Message;
 use tokio_util::sync::CancellationToken;
 
 use crate::api::meta::Target;
@@ -30,9 +28,11 @@ use crate::api::state::{Registry, Served, paths};
 use crate::config::{ChainConfig, Config};
 use crate::store::cursor::CursorStatus;
 use crate::store::handovers::WriterRow;
-use crate::view::wire::{self, Incoming};
-use crate::view::{FinalizedMessage, PublishedView, Publisher, RollbackMessage};
+use crate::view::{PublishedView, Publisher};
 use crate::writer::Shared;
+use stream::{Session, resume_after, session};
+
+mod stream;
 
 /// SYNC.md 7.5: the writer's row is read again every second, a syncing deployment asked again every 10 s.
 const ENDPOINT_EVERY: Duration = Duration::from_secs(1);
@@ -368,7 +368,8 @@ impl Follower {
 }
 
 /// The view a snapshot's state rests at, under its `generation`, with the `status` its writer last wrote (7.5 step 2),
-/// and the block up to which a pause stands ([`apply`]): the cursor's `block`, which may be above the snapshot's.
+/// and the block up to which a pause stands ([`stream::apply`]): the cursor's `block`, which may be above the
+/// snapshot's.
 fn loaded_at(
     state: &DeploymentState,
     generation: i64,
@@ -385,231 +386,6 @@ fn loaded_at(
         chain_head: cursor.block,
     };
     (view, (status == CursorStatus::Paused).then_some(block))
-}
-
-/// How a session ends on the writer's close with `code` (SYNC.md 7.5 step 4): 4410 reloads; 1012, a writer's stop or
-/// announcement, resumes at once; any other resumes after [`RETRY`].
-fn closed_with(code: u16) -> Session {
-    match code {
-        4410 => Session::Reload,
-        1012 => Session::Resume { at_once: true },
-        _ => Session::Resume { at_once: false },
-    }
-}
-
-/// The wait before a resume (SYNC.md 7.5 step 4): none after a close with 1012, [`RETRY`] after any other drop.
-fn resume_after(at_once: bool) -> Option<Duration> {
-    (!at_once).then_some(RETRY)
-}
-
-/// How a stream session ended.
-#[derive(Debug, PartialEq, Eq)]
-enum Session {
-    /// Load the snapshot again (a hash mismatch, or `4410 reload_snapshot`).
-    Reload,
-    /// The stream dropped: resume from the last applied block, at once after a close with 1012 (the writer stops, and
-    /// sent every message it published before the close, SYNC.md 7.5 step 4, 7.6), else after [`RETRY`].
-    Resume {
-        /// The writer closed it with 1012.
-        at_once: bool,
-    },
-    /// The follower is stopping.
-    Cancelled,
-}
-
-/// The deployment's publisher, and the block up to which the writer's pause stands ([`apply`]).
-type Followed<'a> = (&'a Publisher, &'a mut Option<u64>);
-
-/// One stream session from the last applied block; `generation` the snapshot's.
-async fn session(
-    follower: &Follower,
-    (endpoint, path): (&str, &str),
-    followed: Followed<'_>,
-    cancel: &CancellationToken,
-    report: &(dyn Fn() + Sync),
-) -> Session {
-    let ended = connected(follower, (endpoint, path), followed, cancel, report).await;
-    if let Session::Resume { at_once: true } = ended {
-        // SYNC.md 7.5 step 1: a close with 1012 is a writer's stop or announcement, its row read at once
-        follower.following.read_now.notify_one();
-    }
-    ended
-}
-
-/// [`session`]'s stream, marked up while it is connected.
-async fn connected(
-    follower: &Follower,
-    (endpoint, path): (&str, &str),
-    followed: Followed<'_>,
-    cancel: &CancellationToken,
-    report: &(dyn Fn() + Sync),
-) -> Session {
-    let view = followed.0.view();
-    let url = format!(
-        "{}/v1/{path}/stream?after={}&hash={:#x}&generation={}",
-        endpoint.replacen("http", "ws", 1),
-        view.block,
-        view.hash,
-        view.generation
-    );
-    let later = Session::Resume { at_once: false };
-    let mut request =
-        match tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(url) {
-            Ok(request) => request,
-            Err(_) => return later,
-        };
-    if let Some(key) = follower
-        .config
-        .service
-        .api_key
-        .as_deref()
-        .and_then(|k| k.parse().ok())
-    {
-        request.headers_mut().insert("x-api-key", key);
-    }
-    let connect = tokio::time::timeout(CONNECT_WITHIN, tokio_tungstenite::connect_async(request));
-    let mut socket = match connect.await {
-        Ok(Ok((socket, _))) => socket,
-        Ok(Err(error)) => {
-            tracing::debug!(path, %error, "follower: the stream could not connect");
-            return later;
-        }
-        Err(_) => {
-            tracing::debug!(path, "follower: the stream did not connect within 5 s");
-            return later;
-        }
-    };
-    follower.following.set_up(path, true);
-    let _up = Up(&follower.following, path);
-    frames(&mut socket, followed, cancel, report).await
-}
-
-/// A deployment's stream marked up, no longer once dropped: as its session ends, or as a stop drops the following in
-/// the middle of it, from another thread or as the scheduler's budget runs out (SYNC.md 7.8, the successor's step 2).
-struct Up<'a>(&'a Following, &'a str);
-
-impl Drop for Up<'_> {
-    fn drop(&mut self) {
-        self.0.set_up(self.1, false);
-    }
-}
-
-/// The stream's frames applied until it ends or `cancel` fires: every frame it has already received is applied first,
-/// so that a takeover holds the writer's last blocks (SYNC.md 7.5 step 4, 7.6).
-async fn frames<S>(
-    socket: &mut tokio_tungstenite::WebSocketStream<S>,
-    (publisher, paused): Followed<'_>,
-    cancel: &CancellationToken,
-    report: &(dyn Fn() + Sync),
-) -> Session
-where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
-{
-    loop {
-        let frame = tokio::select! {
-            biased;
-            frame = socket.next() => frame,
-            () = cancel.cancelled() => return Session::Cancelled,
-        };
-        let text = match frame {
-            Some(Ok(Message::Text(text))) => text,
-            Some(Ok(Message::Close(Some(close)))) => return closed_with(u16::from(close.code)),
-            Some(Ok(Message::Close(None))) | Some(Err(_)) | None => {
-                return Session::Resume { at_once: false };
-            }
-            Some(Ok(_)) => continue,
-        };
-        report();
-        match wire::parse(&text) {
-            Ok(Some(incoming)) => {
-                if apply((publisher, &mut *paused), incoming).is_err() {
-                    return Session::Reload;
-                }
-            }
-            Ok(None) => {}
-            Err(_) => return Session::Reload,
-        }
-    }
-}
-
-/// SYNC.md 7.5 step 3: one message applied as the writer applied it, through the follower's publisher. `paused` is the
-/// block up to which the writer's pause stands: the cursor's when the follower loaded the deployment paused, the synced
-/// block of the writer's heartbeats that say paused. A paused writer publishes no block above it, so a block above it
-/// lifts the pause, and one at or below it, published before the pause and replayed by a resume, does not.
-fn apply((publisher, paused): Followed<'_>, incoming: Incoming) -> Result<(), String> {
-    let view = (*publisher.view()).clone();
-    match incoming {
-        Incoming::Block(block) => {
-            let status = if paused.is_some_and(|through| block.number <= through) {
-                view.status
-            } else {
-                *paused = None;
-                CursorStatus::Live
-            };
-            let next = PublishedView {
-                block: block.number,
-                hash: block.hash,
-                time: block.time,
-                status,
-                chain_head: view.chain_head.max(block.number),
-                ..view
-            };
-            publisher
-                .publish(&[*block], None, next)
-                .map_err(|e| e.to_string())
-        }
-        Incoming::Rollback { to_block, to_hash } => {
-            let message = RollbackMessage {
-                kind: "rollback",
-                to_block,
-                to_hash,
-            };
-            let next = PublishedView {
-                block: to_block,
-                hash: to_hash,
-                ..view
-            };
-            publisher
-                .rollback(&message, next)
-                .map_err(|e| e.to_string())?;
-            let time = publisher.with_served(|s| s.state().book().cursor().time);
-            publisher.update_view(|v| v.time = time);
-            Ok(())
-        }
-        Incoming::Finalized { block, hash } => {
-            let message = FinalizedMessage {
-                kind: "finalized",
-                block,
-                hash,
-            };
-            let next = PublishedView {
-                finalized_block: block,
-                ..view
-            };
-            publisher
-                .publish(&[], Some(message), next)
-                .map_err(|e| e.to_string())
-        }
-        Incoming::Heartbeat {
-            chain_head,
-            synced_block,
-            status,
-        } => {
-            if let Some(status) = status {
-                let through = paused.map_or(synced_block, |through| through.max(synced_block));
-                *paused = (status == CursorStatus::Paused).then_some(through);
-            }
-            publisher.update_view(|v| {
-                v.chain_head = v.chain_head.max(chain_head);
-                // the writer's status, its pause and its lift; a heartbeat without one keeps the view's
-                if let Some(status) = status {
-                    v.status = status;
-                }
-            });
-            Ok(())
-        }
-        Incoming::Hello { .. } => Ok(()),
-    }
 }
 
 /// One deployment, followed until `cancel` fires; then its task no longer reports (API.md 2.2: a takeover's writer
@@ -705,10 +481,10 @@ async fn follow_one(
         if std::mem::take(&mut first) {
             loaded();
         }
-        let mut endpoint = endpoint;
+        let (mut endpoint, mut broken) = (endpoint, None);
         loop {
-            let followed = (&*publisher, &mut paused);
-            match session(&follower, (&endpoint, &path), followed, &cancel, &report).await {
+            let (from, followed) = ((&*endpoint, &*path), (&*publisher, &mut paused));
+            match session(&follower, from, followed, &mut broken, &cancel, &report).await {
                 Session::Resume { at_once } => {
                     if let Some(wait) = resume_after(at_once) {
                         tokio::select! { () = cancel.cancelled() => return, () = tokio::time::sleep(wait) => {} }

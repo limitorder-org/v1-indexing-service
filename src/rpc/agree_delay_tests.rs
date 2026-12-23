@@ -215,11 +215,8 @@ const READS: [(&str, Read); 5] = [
                 lowest: Some(7),
                 calls: vec![("eth_getBlockByNumber", json!(["0x7", false]))],
             };
-            pool.agree_each(&[read], &|_, values| {
-                Ok(((), json!(values).to_string().into()))
-            })
-            .await
-            .ok();
+            let decode = |_: usize, values: Vec<Value>| Ok(((), json!(values).to_string().into()));
+            pool.agree_each(&[read], &decode, None).await.ok();
         })
     }),
     ("agree_hedged", |pool| {

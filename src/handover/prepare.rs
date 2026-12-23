@@ -119,6 +119,7 @@ fn agree_kind(error: &AgreeError) -> &'static str {
     match error {
         AgreeError::Split { .. } => "split",
         AgreeError::Disagreement { .. } => "disagreement",
+        AgreeError::TooBig { .. } => "too_big",
         AgreeError::Unavailable { .. } => "unavailable",
     }
 }

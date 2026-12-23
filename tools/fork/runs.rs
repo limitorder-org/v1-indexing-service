@@ -109,13 +109,26 @@ pub(crate) fn config(
     )
 }
 
-/// The live mode's blocks and its handovers, each by `reason`, as the process at `metrics` counts them (SYNC.md 9).
-pub(crate) async fn live_counts(metrics: &str) -> (BTreeMap<String, u64>, BTreeMap<String, u64>) {
-    let text = reqwest::get(metrics).await.unwrap().text().await.unwrap();
+/// The live mode's blocks and its handovers, each by `reason`.
+pub(crate) type LiveCounts = (BTreeMap<String, u64>, BTreeMap<String, u64>);
+
+/// The Prometheus text the process at `metrics` serves.
+async fn metrics_text(metrics: &str) -> String {
+    reqwest::get(metrics).await.unwrap().text().await.unwrap()
+}
+
+/// The live mode's counts as the process at `metrics` has them (SYNC.md 9).
+pub(crate) async fn live_counts(metrics: &str) -> LiveCounts {
+    let text = metrics_text(metrics).await;
     (
         super::metrics::live_blocks(&text),
         super::metrics::handovers(&text),
     )
+}
+
+/// The tokens whose metadata the process at `metrics` has not read yet (SYNC.md 5.3, 9).
+pub(crate) async fn tokens_pending(metrics: &str) -> u64 {
+    super::metrics::tokens_pending(&metrics_text(metrics).await)
 }
 
 /// A process of the binary, killed on `Drop`.

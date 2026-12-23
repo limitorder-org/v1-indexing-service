@@ -32,6 +32,19 @@ pub enum TransportError {
 pub trait RpcTransport: Send + Sync + 'static {
     /// Posts `body` (a request or a batch) and returns the response body.
     fn post(&self, body: Vec<u8>) -> impl Future<Output = Result<Vec<u8>, TransportError>> + Send;
+
+    /// [`Self::post`], reading at most `most` bytes of the response body: none for a longer one. An HTTP status other
+    /// than 2xx is an error whatever the body's length, its text the bytes read.
+    fn post_up_to(
+        &self,
+        body: Vec<u8>,
+        most: usize,
+    ) -> impl Future<Output = Result<Option<Vec<u8>>, TransportError>> + Send {
+        async move {
+            let answer = self.post(body).await?;
+            Ok((answer.len() <= most).then_some(answer))
+        }
+    }
 }
 
 /// A provider reached over HTTP(S).
@@ -46,29 +59,57 @@ impl HttpTransport {
     pub fn new(client: reqwest::Client, url: reqwest::Url) -> Self {
         Self { client, url }
     }
-}
 
-impl RpcTransport for HttpTransport {
-    async fn post(&self, body: Vec<u8>) -> Result<Vec<u8>, TransportError> {
-        let response = self
-            .client
+    /// The response to `body`, its own body not read yet.
+    async fn sent(&self, body: Vec<u8>) -> Result<reqwest::Response, TransportError> {
+        self.client
             .post(self.url.clone())
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .timeout(REQUEST_TIMEOUT)
             .body(body)
             .send()
             .await
-            .map_err(network)?;
+            .map_err(network)
+    }
+}
+
+/// An HTTP status other than 2xx as its error, with the `bytes` read of the response's body.
+fn succeeded(status: reqwest::StatusCode, bytes: &[u8]) -> Result<(), TransportError> {
+    if status.is_success() {
+        return Ok(());
+    }
+    Err(TransportError::Status {
+        status: status.as_u16(),
+        body: String::from_utf8_lossy(bytes).into_owned(),
+    })
+}
+
+impl RpcTransport for HttpTransport {
+    async fn post(&self, body: Vec<u8>) -> Result<Vec<u8>, TransportError> {
+        let response = self.sent(body).await?;
         let status = response.status();
         let bytes = response.bytes().await.map_err(network)?;
-        if status.is_success() {
-            Ok(bytes.to_vec())
-        } else {
-            Err(TransportError::Status {
-                status: status.as_u16(),
-                body: String::from_utf8_lossy(&bytes).into_owned(),
-            })
+        succeeded(status, &bytes)?;
+        Ok(bytes.to_vec())
+    }
+
+    async fn post_up_to(
+        &self,
+        body: Vec<u8>,
+        most: usize,
+    ) -> Result<Option<Vec<u8>>, TransportError> {
+        let mut response = self.sent(body).await?;
+        let status = response.status();
+        let (mut bytes, mut longer) = (Vec::new(), false);
+        while !longer && let Some(chunk) = response.chunk().await.map_err(network)? {
+            // no more than `most` bytes are kept
+            let left = most.saturating_sub(bytes.len());
+            longer = chunk.len() > left;
+            bytes.extend(chunk.into_iter().take(left));
         }
+        // a longer body is not read further: its connection ends with the response
+        succeeded(status, &bytes)?;
+        Ok((!longer).then_some(bytes))
     }
 }
 
@@ -88,3 +129,7 @@ fn network(error: reqwest::Error) -> TransportError {
     }
     TransportError::Network(text)
 }
+
+#[cfg(test)]
+#[path = "transport_tests.rs"]
+mod tests;

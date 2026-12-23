@@ -3,6 +3,8 @@
 
 use alloy_primitives::{Address, B256};
 use olobook_core::protocol::events::RawLog;
+use olobook_core::protocol::ids::TokenId;
+use olobook_core::state::TokenMetadata;
 use serde::{Serialize, Serializer};
 use std::collections::BTreeMap;
 
@@ -83,7 +85,8 @@ impl From<&RawLog> for MessageLog {
     }
 }
 
-/// A token the block registered, with the metadata the writer read (SYNC.md 5.3; API.md 4.3 `tokens`).
+/// A token whose record the block changed, with its metadata as the writer has it: one the block registered, or one
+/// whose metadata was read since (SYNC.md 5.3; API.md 4.3 `tokens`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageToken {
@@ -92,14 +95,38 @@ pub struct MessageToken {
     /// Its address.
     #[serde(serialize_with = "lower_address")]
     pub address: Address,
-    /// `symbol()`, null when unreadable.
+    /// `symbol()`, null when unreadable or not read yet.
     pub symbol: Option<String>,
-    /// `name()`, null when unreadable.
+    /// `name()`, null when unreadable or not read yet.
     pub name: Option<String>,
-    /// `decimals()`, null when unreadable.
+    /// `decimals()`, null when unreadable or not read yet.
     pub decimals: Option<u8>,
-    /// The head it was read at.
-    pub metadata_block: u64,
+    /// The block they were read at; null until they are.
+    pub metadata_block: Option<u64>,
+}
+
+impl MessageToken {
+    /// Token `token_id` at `address`, with `metadata` as the state holds it: block 0 while it is not read.
+    pub fn new(token_id: TokenId, address: Address, metadata: &TokenMetadata) -> Self {
+        Self {
+            token_id: token_id.0,
+            address,
+            symbol: metadata.symbol.clone(),
+            name: metadata.name.clone(),
+            decimals: metadata.decimals,
+            metadata_block: (metadata.block != 0).then_some(metadata.block),
+        }
+    }
+
+    /// Its metadata as the state holds it.
+    pub fn metadata(&self) -> TokenMetadata {
+        TokenMetadata {
+            symbol: self.symbol.clone(),
+            name: self.name.clone(),
+            decimals: self.decimals,
+            block: self.metadata_block.unwrap_or(0),
+        }
+    }
 }
 
 /// A `block` message (API.md 4.3): an applied block with every log applied in it, its senders, its tokens and the
@@ -127,7 +154,7 @@ pub struct BlockMessage {
     /// The senders read for it.
     #[serde(serialize_with = "sender_map")]
     pub senders: BTreeMap<B256, Address>,
-    /// The tokens it registered.
+    /// The tokens whose records it changed.
     pub tokens: Vec<MessageToken>,
     /// The book hash after it (STATE.md 9.1).
     #[serde(serialize_with = "lower_hash")]

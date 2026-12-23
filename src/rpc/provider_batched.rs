@@ -1,12 +1,13 @@
-//! One provider's answers to many calls at once (SYNC.md 2.5, Batches; 3.3, "Reads asked together"): the calls in
-//! batches of at most [`BATCH_CALLS`], at most [`BATCHES_IN_FLIGHT`] of them at a time, each call settled on its own.
+//! One provider's answers to many calls at once (SYNC.md 2.5, Batches): the calls in batches of at most
+//! [`BATCH_CALLS`], at most [`BATCHES_IN_FLIGHT`] of them at a time, all the calls of one read (10.4, 10.5), or each
+//! call settled on its own (3.3, "Reads asked together").
 
-use futures_util::future::join_all;
+use futures_util::future::{join_all, try_join_all};
 use serde_json::Value;
 
 use super::{NOT_FOUND_TRIES, NOT_FOUND_WAIT, Provider, RpcError};
 use crate::backoff;
-use crate::rpc::classify::{ATTEMPTS, Attempt, ErrorClass, classify, is_not_found};
+use crate::rpc::classify::{ATTEMPTS, Attempt, ErrorClass, classify, is_not_found, is_too_big};
 use crate::rpc::transport::RpcTransport;
 
 /// SYNC.md 2.5, Batches: the most calls one batch holds, below providers' own limits (commonly 1,000).
@@ -26,6 +27,47 @@ enum Call {
 }
 
 impl<T: RpcTransport> Provider<T> {
+    /// [`Self::batch_noting`] with nothing to note, for calls whose block was not asked for before.
+    pub async fn batch_with_retries(
+        &self,
+        calls: &[(&str, Value)],
+        missing: &(dyn Fn(usize, &Value) -> bool + Sync),
+    ) -> Result<Vec<Value>, Attempt> {
+        self.batch_noting(calls, missing, 0, &|| ()).await
+    }
+
+    /// The answers of one read's calls, in the order asked: the calls go as batches of at most `BATCH_CALLS`, sent
+    /// `BATCHES_IN_FLIGHT` at a time, each with SYNC.md 2.5's rules and its own retries. A call that fails for good
+    /// fails them all. The calls' block was already answered as not found `absent` times; `lacks` is called at each
+    /// answer saying the provider lacks the block (2.5, "Not found"), before it is asked again: a read of the live mode
+    /// then also asks a provider that has named the block (10.4, "Hedged asks").
+    pub async fn batch_noting(
+        &self,
+        calls: &[(&str, Value)],
+        missing: &(dyn Fn(usize, &Value) -> bool + Sync),
+        absent: u32,
+        lacks: &(dyn Fn() + Sync),
+    ) -> Result<Vec<Value>, Attempt> {
+        let batches: Vec<&[(&str, Value)]> = calls.chunks(BATCH_CALLS).collect();
+        let mut answers = Vec::with_capacity(calls.len());
+        let mut first: usize = 0;
+        for wave in batches.chunks(BATCHES_IN_FLIGHT) {
+            let mut sent = Vec::with_capacity(wave.len());
+            for batch in wave {
+                let start = first;
+                sent.push(async move {
+                    // an index among the read's calls, far below usize::MAX
+                    let named = |at: usize, value: &Value| missing(start.saturating_add(at), value);
+                    self.one_batch(batch, &named, absent, lacks).await
+                });
+                // at most calls.len()
+                first = first.saturating_add(batch.len());
+            }
+            answers.extend(try_join_all(sent).await?.into_iter().flatten());
+        }
+        Ok(answers)
+    }
+
     /// Each call's answer, in the order asked: the calls go as batches of at most `BATCH_CALLS`, sent
     /// `BATCHES_IN_FLIGHT` at a time, each batch with SYNC.md 2.5's rules and each of its calls settled on its
     /// own (SYNC.md 3.3, "Reads asked together"). A call answered with a value `missing` says is a block the provider
@@ -54,22 +96,23 @@ impl<T: RpcTransport> Provider<T> {
 
     /// One batch, its calls settled each on its own (SYNC.md 2.5): a `fatal` error, an answer that does not decode or
     /// a `split` error of `eth_getLogs` fails that call; a `retry` error sends the whole batch again after the
-    /// backoff, the attempts counted per batch, at most 8; a call the provider lacks sends it again after 50 ms
-    /// instead, at most 10 times. An error of the request itself is every call's. `first` is the index in the step's
-    /// calls of the batch's first call, as `missing` names it.
+    /// backoff, the attempts counted per batch, at most 8, its calls as single requests once one was refused as too
+    /// big; a call the provider lacks sends it again after 50 ms instead, at most 10 times. An error of the request
+    /// itself is every call's. `first` is the index in the step's calls of the batch's first call, as `missing` names
+    /// it.
     async fn settle_each(
         &self,
         calls: &[(&str, Value)],
         first: usize,
         missing: &(dyn Fn(usize, &Value) -> bool + Sync),
     ) -> Vec<Result<Value, Attempt>> {
-        let (mut attempt, mut absent) = (0_u32, 0_u32);
+        let (mut attempt, mut absent, mut apart) = (0_u32, 0_u32, false);
         // an index among the step's calls, far below usize::MAX
         let lacks = |at: usize, value: &Value| missing(first.saturating_add(at), value);
         loop {
             // attempts stay below ATTEMPTS
             let made = attempt.saturating_add(1);
-            let answers = match self.batch_counted(calls, &lacks).await {
+            let answers = match self.sent(calls, &lacks, apart).await {
                 Ok(answers) => answers,
                 Err(error)
                     if classify("batch", &error) == ErrorClass::Fatal || made >= ATTEMPTS =>
@@ -100,6 +143,9 @@ impl<T: RpcTransport> Provider<T> {
                     call(method, first.saturating_add(at), answer, made, missing)
                 })
                 .collect();
+            apart |= (calls.iter().zip(&settled)).any(
+                |((method, _), call)| matches!(call, Call::Retry(error) if is_too_big(method, error)),
+            );
             let lacking = settled.iter().any(|call| matches!(call, Call::Absent(_)));
             let retried = settled.iter().any(|call| matches!(call, Call::Retry(_)));
             if lacking && absent < NOT_FOUND_TRIES {

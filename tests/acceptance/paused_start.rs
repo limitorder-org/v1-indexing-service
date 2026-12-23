@@ -16,14 +16,14 @@ use crate::support::rpc_proxy::RpcProxy;
 use crate::support::service::{wait_for_cursor, wait_for_role, wait_for_synced};
 use crate::writer_role::acceptance_config;
 
-type Running = (
+pub(crate) type Running = (
     String,
     CancellationToken,
     JoinHandle<Result<Exit, olobook_indexer::store::StoreError>>,
 );
 
 /// A process of the instance whose provider is `rpc`, on a loopback port: its API's base URL.
-async fn start_process(db: &TestDb, fixture: &Fixture, rpc: &str) -> Running {
+pub(crate) async fn start_process(db: &TestDb, fixture: &Fixture, rpc: &str) -> Running {
     let config = Arc::new(acceptance_config(fixture, rpc));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());

@@ -496,14 +496,13 @@ impl Reading {
             }
             (_, logs, _) => logs,
         };
-        let read = self
-            .read_by_hash(
-                provider,
-                (request.number, header.hash),
-                (&request.watched, bloom),
-                logs,
-            )
-            .await?;
+        let block = (request.number, header.hash);
+        let watched = (&request.watched, bloom);
+        let read = match self.read_by_hash(provider, block, watched, logs).await {
+            // SYNC.md 2.3, "A block refused as too big"
+            Err(Attempt::Split { .. }) => self.read_whole(provider, block, watched).await?,
+            read => read?,
+        };
         Ok(Answer {
             header,
             logs: read.logs,
@@ -531,11 +530,7 @@ impl Reading {
             }
         };
         logs.retain(|log| !log.removed && self.kept(log));
-        let creations: Vec<Address> = range::creations(&self.config, logs.iter())
-            .map_err(|error| failed(error.to_string()))?
-            .into_iter()
-            .filter(|created| !watched.contains(created))
-            .collect();
+        let creations = self.created(watched, &logs)?;
         let mut all_watched = watched.clone();
         all_watched.extend(creations.iter().copied());
         let known: BTreeSet<B256> = logs.iter().map(|log| log.transaction_hash).collect();
@@ -602,6 +597,20 @@ impl Reading {
             &receipts.froms,
             (all_watched, creations),
         )
+    }
+
+    /// The clones and strategies the block's kept `logs` create, taken with the addresses `watched` they were read with
+    /// (EVENTS.md 2.1, "Creations of a read").
+    fn created(
+        &self,
+        watched: &BTreeSet<Address>,
+        logs: &[RpcLog],
+    ) -> Result<Vec<Address>, Attempt> {
+        let found = range::creations(&self.config, |broker| watched.contains(broker), logs.iter())
+            .map_err(|error| failed(error.to_string()))?;
+        Ok((found.into_iter())
+            .filter(|created| !watched.contains(created))
+            .collect())
     }
 
     /// The self-check (SYNC.md 10.4, "The logs bloom"): with the gate on, each emitter and topic of step 1's logs read,
@@ -724,6 +733,9 @@ fn raw_logs(logs: &[RpcLog]) -> Result<Vec<RawLog>, Attempt> {
         .map(|log| range::raw(log).map_err(|error| failed(error.to_string())))
         .collect()
 }
+
+#[path = "block_whole.rs"]
+mod whole;
 
 #[cfg(test)]
 #[path = "block_fetch_tests.rs"]

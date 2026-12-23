@@ -167,6 +167,7 @@ class Reducer:
         self.windows = {}  # market -> {"takes": [WindowTake], "before": WindowTake or None} (STATE.md 4.1)
         self.pairs = {}  # (strategy, pair id) -> the live pair (EVENTS.md 5.6)
         self.bindings = {}  # (strategy, market, version, pos) -> pair id: the strategy's legPairOf, never cleared
+        self.order_pairs = {}  # (market, version, pos, incarnation) -> the pair of that record, never changed
         self.balances = {}  # (owner, token id) -> its book account, from the flows these scenarios make (a maker's
         # settles, escrows and refunds; deposits and withdrawals; a take's): what an AUTO pull lacks (A26)
         self.block = None
@@ -738,6 +739,8 @@ class Reducer:
         r = self.live_pool(key)
         if key in self.unbound and r is not None and r["maker"] == clone and r["isBid"] == is_bid and r["tick"] == tick:
             self.bindings[(strategy, market, version, pos)] = pair_id
+            # "An order's pair": the pair whose log bound the record, in the transaction that created it
+            self.order_pairs[(*key, r["incarnation"])] = {"strategy": strategy, "clone": clone, "pairId": pair_id}
             self.unbound.remove(key)
             return True
         return False
@@ -1566,9 +1569,8 @@ def api_fill(s, f, take):
     version = s.versions[(f["marketId"], f["version"])]
     base = f["units"] * 10 ** f["q"]
     quote = quote_down(base, f["tick"])
-    return {"cursor": FORM_CURSOR, "ordinal": ordinal(f["block"], f["logIndex"], f["subIndex"]),
-            "block": f["block"], "logIndex": f["logIndex"], "subIndex": f["subIndex"], "time": f["time"],
-            "tx": FORM_HASH, "marketId": f["marketId"], "version": f["version"],
+    return {"cursor": FORM_CURSOR, "block": f["block"], "logIndex": f["logIndex"], "subIndex": f["subIndex"],
+            "time": f["time"], "tx": FORM_HASH, "marketId": f["marketId"], "version": f["version"],
             "kind": "pool" if f["kind"] == 0 else "batch", "pos": f.get("pos"), "slot": f.get("slot"),
             "index": f.get("idx"), "incarnation": f["incarnation"], "maker": f["maker"], "owner": f["owner"],
             "side": "bid" if f["isBid"] else "ask", "tick": f["tick"], "q": f["q"], "units": f["units"],
@@ -1576,16 +1578,16 @@ def api_fill(s, f, take):
             "unclaimedAfter": str(f["unclaimedAfter"]), "taker": take["taker"], "takerOwner": take["owner"],
             "selfTrade": f["selfTrade"],
             "rebate": str(fill_rebate(version, base, f["tick"])),
-            "legPair": leg_pair(s, f)}
+            # API.md 3.3: `legPair` the same value as `pair`
+            "pair": order_pair(s, f), "legPair": order_pair(s, f)}
 
 
-def leg_pair(s, f):
-    """API.md 3.3 `legPair`: the pair bound to a pool order's position by its maker's strategy (EVENTS.md 5.6)."""
-    for strategy, st in s.strategies.items():
-        pair_id = s.bindings.get((strategy, f["marketId"], f["version"], f.get("pos")))
-        if st["broker"] == f["maker"] and f["kind"] == 0 and pair_id is not None:
-            return {"strategy": strategy, "clone": st["broker"], "pairId": pair_id}
-    return None
+def order_pair(s, row):
+    """API.md 3.1 `pair`: the pair a row's order is of (EVENTS.md 5.6, "An order's pair"); null for an order of none
+    and for a batch sub-order."""
+    if "pos" not in row or row["pos"] is None:
+        return None
+    return s.order_pairs.get((row["marketId"], row["version"], row["pos"], row["incarnation"]))
 
 
 def api_flip(s, f):
@@ -1617,7 +1619,7 @@ def feed(s):
 def api_take(s, t, router="router"):
     """API.md 3.4."""
     fills = [f for f in s.rows["fills"] if (f["block"], f["logIndex"]) == (t["block"], t["logIndex"])]
-    return {"cursor": FORM_CURSOR, "ordinal": ordinal(t["block"], t["logIndex"]), "block": t["block"],
+    return {"cursor": FORM_CURSOR, "block": t["block"],
             "logIndex": t["logIndex"], "time": t["time"], "tx": FORM_HASH, "marketId": t["marketId"],
             "version": t["version"], "taker": t["taker"], "owner": t["owner"], "viaRouter": t["taker"] == router,
             "side": "buy" if t["isBuy"] else "sell", "base": str(t["base"]), "quote": str(t["quote"]),
@@ -1649,7 +1651,7 @@ def history(s, owner):
                      "marketId": f["marketId"], "version": f["version"],
                      "order": order_ref(f), "side": "bid" if f["isBid"] else "ask", "tick": f["tick"],
                      "base": str(base), "quote": str(quote),
-                     "rebate": str(fill_rebate(version, base, f["tick"]))})
+                     "rebate": str(fill_rebate(version, base, f["tick"])), "pair": order_pair(s, f)})
     for e in s.rows["order_events"]:
         if e["owner"] != owner or e["kind"] not in (0, 1, 2):
             continue
@@ -1659,12 +1661,13 @@ def history(s, owner):
                          "marketId": e["marketId"], "version": e["version"], "order": order_ref(e),
                          "side": "bid" if bid else "ask", "tick": e["tickBefore"],
                          "base": str(e["proceeds"]) if bid else None, "quote": None if bid else str(e["proceeds"]),
-                         "rebate": str(e["makerPart"])})
+                         "rebate": str(e["makerPart"]), "pair": order_pair(s, e)})
         if e["kind"] == 1:
             rows.append({"key": [e["block"], e["logIndex"], e["subIndex"], e["seq"], 1], "kind": "cancel",
                          "marketId": e["marketId"], "version": e["version"], "order": order_ref(e),
                          "side": "bid" if bid else "ask", "tick": e["tickBefore"],
-                         "base": None if bid else str(e["refund"]), "quote": str(e["refund"]) if bid else None})
+                         "base": None if bid else str(e["refund"]), "quote": str(e["refund"]) if bid else None,
+                         "pair": order_pair(s, e)})
     by_tx = {}
     for t in s.rows["takes"]:
         if t["owner"] != owner:
@@ -1994,13 +1997,36 @@ def floor_decimal(x, places):
     return f"{n // 10**places}.{n % 10**places:0{places}d}" if places else str(n)
 
 
+def earning_value(s, fills):
+    """ALGORITHMS.md 9.1: Sum(r x O) / Sum(r) over `fills`, the fills the 24-hour rebate sums; r a fill's rebate (6,
+    per fill), O the value right before its take of the owner's orders that the take filled, Sum quoteDown(open, tick),
+    each order once with what it had open before its first fill of the take (openAfter + units x 10^q), held at
+    2^256 - 1. None without a rebate."""
+    takes = {}
+    for f in fills:
+        takes.setdefault((f["block"], f["logIndex"]), []).append(f)
+    weighted, total = 0, 0
+    for filled in takes.values():
+        before = {}
+        for f in sorted(filled, key=lambda f: f["subIndex"]):
+            order = (f["version"], f["maker"], f.get("pos"), f.get("slot"), f.get("idx"))
+            before.setdefault(order, quote_down(f["openAfter"] + f["units"] * 10 ** f["q"], f["tick"]))
+        value = min(sum(before.values()), 2**256 - 1)
+        for f in filled:
+            r = fill_rebate(s.versions[(f["marketId"], f["version"])], f["units"] * 10 ** f["q"], f["tick"])
+            weighted += r * value
+            total += r
+    return Fraction(weighted, total) if total else None
+
+
 def hourly_checkpoint():
     """ALGORITHMS.md 9 at the whole hour after A15b: scenario A until A15b, then one empty block at the next whole
     hour's time, whose prologue writes that hour's values from the state at the end of A15b's block, its flip-pending
     legs judged at the hour (EVENTS.md 8, step 2). Pair P's bid leg is flip-pending there and its ask leg rests, so O's
     value in M counts the ask leg's open on the book and the bid leg's JIT order, n - o at the ask leg's tick, apart
     (9.2). Each owner's rebates read of M (API.md 6.4) at the empty block has that hour and its value now, of the same
-    orders with "now" the empty block's time, for its mean (9.1)."""
+    orders with "now" the empty block's time, for its mean (9.1); 9.1's L is that mean, or the value of the orders that
+    earned the rebates where that is more."""
     s = Reducer()
     prologue(s)
     scenario_a(s, until="A15b")
@@ -2019,10 +2045,13 @@ def hourly_checkpoint():
         hours = sum(int(r["value"]) for r in rows if (r["owner"], r["marketId"]) == (owner, M_ID) and within(r["hour"]))
         value_now = values_now.get((owner, M_ID), 0)
         mean = Fraction(hours + value_now, 25)
+        fills = [f for f in s.rows["fills"] if (f["owner"], f["marketId"]) == (owner, M_ID) and within(f["time"])]
         rebate = sum(fill_rebate(s.versions[(f["marketId"], f["version"])], f["units"] * 10 ** f["q"], f["tick"])
-                     for f in s.rows["fills"] if (f["owner"], f["marketId"]) == (owner, M_ID) and within(f["time"]))
-        rebates[owner] = {"apr": None if mean == 0 else floor_decimal(rebate * 365 / mean, 8),
-                          "rebate24h": str(rebate), "avgLiquidity24h": floor_decimal(mean, 0),
+                     for f in fills)
+        earners = earning_value(s, fills)
+        liquidity = mean if earners is None else max(mean, earners)  # 9.1's L
+        rebates[owner] = {"apr": None if liquidity == 0 else floor_decimal(rebate * 365 / liquidity, 8),
+                          "rebate24h": str(rebate), "avgLiquidity24h": floor_decimal(liquidity, 0),
                           "openValue": str(value_now)}
     return {"after": "A15b", "block": block + 1, "time": hour, "hour": hour,
             "jit": [{"owner": o, "marketId": m, "value": str(v)} for (o, m), v in sorted(jit.items())],
@@ -2053,6 +2082,12 @@ def scenario_a_file():
         "api": {
             "history": {owner: history(s, owner) for owner in ("W1", "W2", "O")},
             "feed": feed(s),
+            "orderPairs": {
+                "about": "API.md 3.1 `pair` after the last step: the records that are of a pair (EVENTS.md 5.6, \"An "
+                         "order's pair\"), live or ended; every other record is of none",
+                "records": [{"marketId": k[0], "version": k[1], "pos": k[2], "incarnation": k[3], "pair": p}
+                            for k, p in sorted(s.order_pairs.items())],
+            },
             "claimable": {
                 "about": "ALGORITHMS.md 7.1 per account after the last step: by owner, token id and account (its "
                          "own address or a clone's), what claims of the account's records would pay now; an "
@@ -2085,8 +2120,9 @@ def scenario_a_file():
                      "and market, each its live book orders' sum of quoteDown(open, tick) and the JIT orders of its "
                      "flip-pending legs (7.3), the sum of quoteDown(n - o, t) at the other leg's tick t, of which `jit` "
                      "gives the part. `rebates` is each owner's rebates read of market M at the empty block (API.md "
-                     "6.4): its value now (`openValue`, the same orders), the mean of that hour and its value now "
-                     "(`avgLiquidity24h`, every other hour 0), the 24-hour rebate and the APR (9.1)",
+                     "6.4): its value now (`openValue`, the same orders), the 24-hour rebate, `L` of 9.1 "
+                     "(`avgLiquidity24h`: the mean of that hour and its value now, every other hour 0, or the value of "
+                     "the orders that earned the rebates where that is more) and the APR (9.1)",
             **hourly_checkpoint(),
         },
         "reconciliation": {

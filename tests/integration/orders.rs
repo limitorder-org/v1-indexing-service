@@ -1,8 +1,10 @@
 //! An owner's orders over HTTP (API.md 6.2, 3.1) on scenario A's committed state, against the records the independent
 //! computation expects at its end (tests/acceptance/expected/A.json `state`).
 
-use serde_json::Value;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
+use crate::account_history::names;
 use crate::api::{ACCEPTANCE, get, server, tls};
 use crate::support::pg::TestDb;
 
@@ -34,6 +36,8 @@ struct Expected {
     closed_key: Option<(u64, u64)>,
     /// API 3.1 `closed.open`: `openBefore` of the record's last `order_events` row at its closing log.
     closed_open: Value,
+    /// API 3.1 `pair`, A.json's `api.orderPairs` with its names' addresses.
+    pair: Value,
     record: Value,
     kind: &'static str,
 }
@@ -60,7 +64,25 @@ fn closed_open(a: &Value, r: &Value) -> Value {
         .map_or(Value::Null, |e| e["openBefore"].clone())
 }
 
-fn records_of(a: &Value, owner: &str) -> Vec<Expected> {
+/// A record's expected `pair`: A.json's `api.orderPairs` row of its key, its names as addresses; null when none.
+fn pair_of(a: &Value, names: &BTreeMap<String, String>, r: &Value) -> Value {
+    let records = a["api"]["orderPairs"]["records"].as_array().unwrap();
+    let same = |p: &&Value| {
+        ["marketId", "version", "pos", "incarnation"]
+            .iter()
+            .all(|k| r.get(*k) == Some(&p[*k]))
+    };
+    let address = |name: &Value| &names[name.as_str().unwrap()];
+    records.iter().find(same).map_or(Value::Null, |p| {
+        json!({
+            "strategy": address(&p["pair"]["strategy"]),
+            "clone": address(&p["pair"]["clone"]),
+            "pairId": p["pair"]["pairId"],
+        })
+    })
+}
+
+fn records_of(a: &Value, names: &BTreeMap<String, String>, owner: &str) -> Vec<Expected> {
     let mut out = Vec::new();
     for (table, kind) in [("pool_orders", "pool"), ("batch_orders", "batch")] {
         for r in a["state"][table].as_array().unwrap() {
@@ -94,6 +116,7 @@ fn records_of(a: &Value, owner: &str) -> Vec<Expected> {
                     )
                 }),
                 closed_open: closed_open(a, r),
+                pair: pair_of(a, names, r),
                 record: r.clone(),
                 kind,
             });
@@ -177,8 +200,7 @@ fn check_fields(order: &Value, expected: &Expected) {
             assert_eq!(at("closed")["open"], expected.closed_open, "{order}");
         }
     }
-    // scenario A ends with no live pair (A23 cancels P): no Order is a leg
-    assert!(at("pair").is_null(), "{order}");
+    assert_eq!(at("pair"), &expected.pair, "the pair of {order}");
     // EVENTS 1.2: the queue ordinal `block × 2^40 + logIndex × 2^16 + subIndex`
     let queue = r["queue"].as_array().map(|q| {
         let n = |i: usize| u128::from(q[i].as_u64().unwrap());
@@ -190,7 +212,7 @@ fn check_fields(order: &Value, expected: &Expected) {
 /// Spec: API 6.2 (open: status open, partially_filled, filled, newest created first by list 5's key; closed: claimed,
 /// settled, cancelled, newest closed first by list 6's; `market` and the pair filter), 3.1 (the Order's fields;
 /// `orderId` pool only, `pos | tag << 206`; a batch sub-order's `subIndex` its index; `closed.open` the `openBefore` of
-/// its ending row; `pair` null, no pair being live), 1.6 (pages by `before` and `limit`: none twice, none skipped; a
+/// its ending row; `pair` the record's, though no pair is live after A23), 1.6 (pages by `before` and `limit`: none twice, none skipped; a
 /// cursor of another list or filter is `400 bad_cursor`); OI 1.4; SCHEMA 1.3, 4.3
 #[tokio::test]
 async fn an_owners_open_and_closed_orders_page_in_their_keys_order() {
@@ -203,7 +225,7 @@ async fn an_owners_open_and_closed_orders_page_in_their_keys_order() {
     for owner in ["O", "W1"] {
         let address = d["actors"][owner].as_str().unwrap().to_lowercase();
         let url = format!("{base}/v1/31337/accounts/{address}/orders?");
-        let mut records = records_of(&a, owner);
+        let mut records = records_of(&a, &names(&d), owner);
         let (mut open, mut closed): (Vec<Expected>, Vec<Expected>) = records
             .drain(..)
             .partition(|e| e.record["status"].as_u64().unwrap() < 3);

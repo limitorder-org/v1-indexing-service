@@ -68,8 +68,8 @@ pub struct EventsWindow {
 /// A page of a resume (API.md 4.2): the messages after the client's block, and the last one's number when more follow.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Resume {
-    /// The `block` messages, in order.
-    pub blocks: Vec<Arc<str>>,
+    /// The blocks, in order.
+    pub blocks: Vec<WindowBlock>,
     /// The last block's number when more follow.
     pub next: Option<u64>,
 }
@@ -174,7 +174,7 @@ impl EventsWindow {
             } else {
                 None
             },
-            blocks: page.iter().map(|block| Arc::clone(&block.json)).collect(),
+            blocks: page.into_iter().cloned().collect(),
         })
     }
 
@@ -556,7 +556,7 @@ mod tests {
             Resumed::Page(Resume {
                 blocks: blocks
                     .iter()
-                    .map(|(branch, number)| Arc::from(format!("{branch}:{number}")))
+                    .map(|(branch, number)| on(*branch, *number))
                     .collect(),
                 next,
             })

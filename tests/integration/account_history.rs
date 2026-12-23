@@ -37,8 +37,8 @@ pub(crate) fn names(d: &Value) -> BTreeMap<String, String> {
     names
 }
 
-/// Whether `actual` is `expected` (ACCEPTANCE 1's comparison): a name stands for its address, and `{"compare":
-/// "presence and form", "form": f}` for any value of form `f` (a cursor, a hash).
+/// Whether `actual` is `expected`, with no field more (ACCEPTANCE 1's comparison): a name stands for its address, and
+/// `{"compare": "presence and form", "form": f}` for any value of form `f` (a cursor, a hash).
 pub(crate) fn check(
     expected: &Value,
     actual: &Value,
@@ -75,6 +75,8 @@ pub(crate) fn check(
                     .unwrap_or_else(|| panic!("{path}.{key} is missing"));
                 check(value, field, names, &format!("{path}.{key}"));
             }
+            let more = a.keys().find(|key| !e.contains_key(*key));
+            assert_eq!(more, None, "{path}: a field no document names");
         }
         Value::Array(e) => {
             let a = actual

@@ -34,6 +34,11 @@ pub(crate) fn live_blocks(text: &str) -> BTreeMap<String, u64> {
     series(text, "olobook_live_blocks_total", &["reason"])
 }
 
+/// `olobook_tokens_pending`: the tokens whose metadata is not read yet (SYNC.md 5.3, 9).
+pub(crate) fn tokens_pending(text: &str) -> u64 {
+    series(text, "olobook_tokens_pending", &[]).values().sum()
+}
+
 /// `olobook_live_handovers_total` by `reason`: the live mode's handovers to catch-up mode (SYNC.md 9, 10.1).
 pub(crate) fn handovers(text: &str) -> BTreeMap<String, u64> {
     series(text, "olobook_live_handovers_total", &["reason"])

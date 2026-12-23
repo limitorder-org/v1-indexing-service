@@ -31,6 +31,7 @@ use super::list::{
     Canonical, PageOf, cut, generation, hex_address, key_of, next, page_before, signed, small,
 };
 use super::meta::{Attempts, Meta, Needs, at_one_view, at_view, consistent};
+use super::order_pairs::{Pairs, Record};
 use super::orders::markets_of;
 use super::params::Params;
 use super::server::json_response;
@@ -371,11 +372,13 @@ fn set(row: &mut Value, fields: Value) {
     }
 }
 
-/// What a row's JSON needs besides the row: the served deployment and state, the takes' first fills, the scopes.
+/// What a row's JSON needs besides the row: the served deployment and state, the takes' first fills, the orders'
+/// pairs, the scopes.
 struct Render<'a> {
     served: &'a Served,
     state: &'a DeploymentState,
     first: &'a BTreeMap<(u64, u32), Vec<FillRow>>,
+    pairs: &'a Pairs,
     takes: Scope,
     mismatches: &'a [MismatchWindow],
 }
@@ -384,7 +387,14 @@ impl Render<'_> {
     fn takes(&self, takes: &[TakeRow]) -> Result<Vec<Value>, ApiError> {
         takes
             .iter()
-            .map(|t| take_object((self.served, self.state), t, self.first, &self.takes))
+            .map(|t| {
+                take_object(
+                    (self.served, self.state, self.pairs),
+                    t,
+                    self.first,
+                    &self.takes,
+                )
+            })
             .collect()
     }
 
@@ -409,6 +419,7 @@ impl Render<'_> {
                         "side": if fill.is_bid { "bid" } else { "ask" }, "tick": fill.tick.0,
                         "base": figures.base.to_string(), "quote": figures.quote.to_string(),
                         "rebate": figures.rebate.to_string(),
+                        "pair": self.pair(Record::filled(fill)),
                     }),
                 );
                 out
@@ -437,6 +448,11 @@ impl Render<'_> {
             Row::BatchSettle(call) => batch_settle_json(call, cursor, key),
             Row::Pair(event) => pair_json(event, cursor, key),
         })
+    }
+
+    /// The `pair` of the order a row concerns (API.md 3.1): null for a batch sub-order.
+    fn pair(&self, record: Option<Record>) -> Value {
+        record.map_or(Value::Null, |r| self.pairs.of(self.state, r))
     }
 
     fn settle(
@@ -474,6 +490,7 @@ impl Render<'_> {
                 "order": order_json(event.order, event.incarnation),
                 "side": if is_bid { "bid" } else { "ask" }, "tick": event.tick_before.map(|t| t.0),
                 "base": amount(base), "quote": amount(quote), "rebate": amount(rebate),
+                "pair": self.pair(Record::changed(event)),
             }),
         );
         out
@@ -586,6 +603,16 @@ fn page(mut rows: Vec<Row>, below: Option<[u64; 5]>, limit: usize) -> (Vec<Row>,
     (rows, more)
 }
 
+/// The pool records the rows name: a fill's, a claim's and a cancel's, and each embedded fill's.
+fn records<'a>(rows: &'a [Row], first: &'a FirstFills) -> impl Iterator<Item = Record> + 'a {
+    let of_rows = rows.iter().filter_map(|row| match row {
+        Row::Fill(fill, _) => Record::filled(fill),
+        Row::Settle(settle) => Record::changed(&settle.0),
+        Row::Market(_) | Row::Swap(_) | Row::Flip(..) | Row::BatchSettle(_) | Row::Pair(_) => None,
+    });
+    of_rows.chain(first.values().flatten().filter_map(Record::filled))
+}
+
 /// The takes' first fills and, with a swap among the rows, the router's mismatch windows from its first take on.
 async fn row_extras(
     tx: &mut sqlx::PgConnection,
@@ -621,7 +648,7 @@ async fn row_extras(
 fn render(
     (served, meta): (&Served, &Meta),
     rows: &[Row],
-    (first, mismatches): (&FirstFills, &[MismatchWindow]),
+    (first, mismatches, pairs): (&FirstFills, &[MismatchWindow], &Pairs),
     scope: &Scope,
 ) -> Result<Vec<Value>, ApiError> {
     at_view(&served.publisher, meta, |state| {
@@ -629,6 +656,7 @@ fn render(
             served,
             state,
             first,
+            pairs,
             takes: all_takes(scope.generation),
             mismatches,
         };
@@ -712,9 +740,16 @@ async fn history_at(
     let kinds = (&filter.kinds, strategies.as_slice());
     let rows = candidates(&mut tx, (served, &source), kinds, at).await?;
     let (mut rows, more) = page(rows, below, limit);
-    let extras = row_extras(&mut tx, served, &rows).await?;
+    let (first, mismatches) = row_extras(&mut tx, served, &rows).await?;
+    let pairs = Pairs::read(
+        &mut tx,
+        (&served.publisher, &meta, served.target.dep),
+        records(&rows, &first),
+    )
+    .await?;
     drop(tx);
-    let mut json_rows = render((served, &meta), &rows, (&extras.0, &extras.1), &scope)?;
+    let read = (&first, mismatches.as_slice(), &pairs);
+    let mut json_rows = render((served, &meta), &rows, read, &scope)?;
     let more = cut(&mut rows, &mut json_rows, 0) || more;
     let last = rows.last().map(|r| scope.encode(&r.key()));
     let body = json!({ "meta": meta, "rows": json_rows, "next": next(page_of, last, more) });

@@ -305,6 +305,22 @@ checks:
   verification reads the state (STATE.md 9.2): 100 blocks on Ethereum, whose `finality` is `"finalized"`;
   2,000 on Robinhood Chain and 1,000 on Base, whose `finality` is the depth 64 (about 3.3 minutes of each). A provider
   that answers at a recent block but not there fails: a verification against it would end without a verdict.
+- **Metadata gas**: an `eth_call` naming the gas a token's metadata call names (30,000,000, SYNC.md 5.3), pinned by a
+  recent block's hash, answers, and one of code that answers the gas it starts with, placed by the call's state
+  override, starts with 29,000,000 or more. A provider that refuses the gas while it answers the same call naming none
+  fails: a token's metadata call gets no answer from it, so the token stays pending. One that starts the call with
+  less (a cap it lowers the gas to, or a fee for the call's data taken out of it), or without state overrides, needs
+  judgement: a metadata call may then run with less gas on it than on the others.
+- **Execution failures**: three calls of code placed by a state override, one that reverts with no data, one that
+  reverts with data and one that runs an invalid opcode, each answered with an error that SYNC.md 5.3 reads as a
+  failure in execution. A provider with an error that reads otherwise fails: a token whose `symbol()` reverts would be
+  no answer from it, and with too few other answers the token would stay pending through all its tries. A call
+  answered as a success, or a provider without state overrides, needs judgement.
+- **Metadata time**: how long a call takes that burns all of a metadata call's gas (30,000,000), its code, a loop of
+  `KECCAK256`, placed by a state override. One that ends out of gas passes, with its time and that of a call that burns
+  nothing beside it: the provider ran the most a metadata call can ask of it within its own time limit. One the provider
+  stopped before, with another error, shows that limit and needs judgement, as does one with no answer within the 30 s
+  of SYNC.md 2.5, or a provider without state overrides: a token whose call takes that long has no answer from it.
 - **Heads**: its WebSocket sends at least two `newHeads` notifications within the wait (SYNC.md 10.3).
 - **Canonical heads**: each head it notified is the block its number reads as over HTTP a moment later. A head of
   another hash, such as a preconfirmation the chain did not keep, needs judgement: no block's data comes from a

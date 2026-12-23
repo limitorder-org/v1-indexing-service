@@ -334,6 +334,7 @@ async fn the_flip_pending_legs_and_their_jit_orders_are_the_expected_files() {
             cancel: CancellationToken::new(),
             held: Box::leak(Box::new(olobook_indexer::store::Held::new(&db.pool))),
             months: Box::leak(Box::default()),
+            pending: Box::leak(Box::default()),
         },
         sizer: RangeSizer::new(1_000, 1_000),
         status: CursorStatus::Backfill,

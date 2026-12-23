@@ -13,8 +13,9 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use olobook_core::derived::apr::{APR_PLACES, apr};
 use olobook_core::derived::coverage::Coverage;
-use olobook_core::derived::rebates::{Scope as Within, cells_15m, rebate_24h, unclaimed_rebate};
+use olobook_core::derived::rebates::{Scope as Within, cells_15m, unclaimed_rebate};
 use olobook_core::derived::svt::{SavedVsTaking, saved_vs_taking, saved_vs_taking_24h};
+use olobook_core::protocol::amount::held_add;
 use olobook_core::protocol::ids::MarketId;
 use olobook_core::state::rows::{FillRow, OrderEventRow, RowOrder};
 use olobook_core::state::types::PoolOrder;
@@ -394,13 +395,11 @@ fn figures(
         owner,
         markets: markets.clone(),
     };
-    let rebate = rebate_24h(state, &within, fills, coverage).map_err(derived)?;
-    let ids: Vec<MarketId> = markets.iter().copied().collect();
-    let figures = apr(state, owner, &ids, rebate).map_err(derived)?;
+    let figures = apr(state, &within, fills, coverage).map_err(derived)?;
     let json = json!({
         "apr": figures.apr.as_ref().map(|a| a.floor_decimal(APR_PLACES)).transpose().map_err(arithmetic)?,
-        "rebate24h": rebate.map(|r| r.to_string()),
-        "avgLiquidity24h": figures.mean.floor_decimal(0).map_err(arithmetic)?,
+        "rebate24h": figures.rebate_24h.map(|r| r.to_string()),
+        "avgLiquidity24h": figures.avg_liquidity_24h.floor_decimal(0).map_err(arithmetic)?,
     });
     Ok((json, figures))
 }
@@ -424,8 +423,7 @@ fn lifetime(
     (owner, markets): (Address, &BTreeSet<MarketId>),
     closed_paid: Option<U256>,
 ) -> Result<Value, ApiError> {
-    let overflow = || ApiError::internal("a lifetime rebate sum overflows");
-    let (mut paid, mut unclaimed) = (closed_paid, U256::ZERO);
+    let mut records = Vec::new();
     for key in state
         .owned(owner)
         .filter(|key| markets.contains(&key.market()))
@@ -445,18 +443,30 @@ fn lifetime(
         let Some((part_total, fills)) = record else {
             continue;
         };
-        paid = paid
-            .map(|p| p.checked_add(part_total).ok_or_else(overflow))
-            .transpose()?;
-        if !fills.is_zero() {
-            let owed = unclaimed_rebate(state, *key).map_err(derived)?;
-            unclaimed = unclaimed.checked_add(owed).ok_or_else(overflow)?;
-        }
+        let owed = if fills.is_zero() {
+            U256::ZERO
+        } else {
+            unclaimed_rebate(state, *key).map_err(derived)?
+        };
+        records.push((part_total, owed));
     }
+    let (paid, unclaimed) = lifetime_sums(closed_paid, &records);
     Ok(json!({ "paid": paid.map(|p| p.to_string()), "unclaimed": unclaimed.to_string() }))
 }
 
-/// The scope's window numbers at the state (API.md 6.4): APR, 24-hour rebate and mean, per market, cells, Saved vs
+/// The lifetime sums over the live records' `(maker_part_total, unclaimed rebate)`, `paid` from the closed ones'
+/// `closed_paid` (none for an imported deployment), each held at `2^256 − 1` past it (ALGORITHMS.md 6; EVENTS.md 1.5).
+fn lifetime_sums(closed_paid: Option<U256>, records: &[(U256, U256)]) -> (Option<U256>, U256) {
+    let paid = closed_paid.map(|closed| held_sum(records.iter().map(|r| r.0), closed));
+    (paid, held_sum(records.iter().map(|r| r.1), U256::ZERO))
+}
+
+/// `from` plus every amount of `amounts`, held at `2^256 − 1` past it (EVENTS.md 1.5).
+fn held_sum(amounts: impl Iterator<Item = U256>, from: U256) -> U256 {
+    amounts.fold(from, held_add)
+}
+
+/// The scope's window numbers at the state (API.md 6.4): APR, 24-hour rebate and `L`, per market, cells, Saved vs
 /// taking over the 24-hour fills, coverage, open orders and their value.
 fn window(
     state: &DeploymentState,
@@ -567,12 +577,10 @@ fn rows(
     let kept = settled.len();
     let summed: Vec<&RowOut> = unclaimed.iter().flatten().chain(settled.iter()).collect();
     let svt = SavedVsTaking::sum(summed.iter().filter_map(|r| r.svt.as_ref())).map_err(derived)?;
-    let mut rebate = U256::ZERO;
+    // held at 2^256 − 1 past it, as the lifetime sums are (API.md 6.4)
+    let rebate = held_sum(summed.iter().map(|r| r.rebate), U256::ZERO);
     let mut orders: u64 = 0;
     for row in &summed {
-        rebate = rebate
-            .checked_add(row.rebate)
-            .ok_or_else(|| ApiError::internal("a rebate sum overflows"))?;
         // at most 10,000 + 1,000 rows of at most four sub-orders each
         orders = orders.saturating_add(u64::from(row.orders));
     }
@@ -766,3 +774,7 @@ async fn read_page(
         closed_paid,
     })
 }
+
+#[cfg(test)]
+#[path = "rebates_tests.rs"]
+mod tests;

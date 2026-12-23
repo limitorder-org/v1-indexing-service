@@ -11,6 +11,7 @@ use olobook_indexer::apply::{AppliedBlock, apply_blocks};
 use olobook_indexer::fetch::Reader;
 use olobook_indexer::fetch::sizer::RangeSizer;
 use olobook_indexer::pipeline::batch::{Context, Deployment, run_final};
+use olobook_indexer::pipeline::pending::Pending;
 use olobook_indexer::pipeline::reorg;
 use olobook_indexer::rpc::agree::Pool;
 use olobook_indexer::store::cursor::{CursorStatus, Expected, NewCursor};
@@ -403,6 +404,7 @@ async fn a_rollback_deletes_the_rows_of_a_block_older_than_its_target() {
         cancel: tokio_util::sync::CancellationToken::new(),
         held: &held,
         months: &months,
+        pending: &Pending::default(),
     };
     let undone: Vec<u64> = tail.applied.iter().map(|block| block.number).collect();
     assert_eq!(undone, vec![TAKE_BLOCK]);

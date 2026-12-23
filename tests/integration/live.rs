@@ -12,6 +12,7 @@ use olobook_indexer::fetch::sizer::RangeSizer;
 use olobook_indexer::pipeline::batch::Context;
 use olobook_indexer::pipeline::control::Hooks;
 use olobook_indexer::pipeline::live::Live;
+use olobook_indexer::pipeline::pending::Pending;
 use olobook_indexer::pipeline::round::{Pipeline, Step};
 use olobook_indexer::pipeline::run::{self, Waits};
 use olobook_indexer::rpc::Provider;
@@ -263,6 +264,7 @@ pub(crate) async fn reference(chain: &[StreamBlock]) -> Option<Synced> {
             cancel: CancellationToken::new(),
             held: &held,
             months: &months,
+            pending: &Pending::default(),
         },
         sizer: RangeSizer::new(5_000, 100_000),
         status: CursorStatus::Backfill,
@@ -294,10 +296,12 @@ pub(crate) struct Harness {
     pub(crate) received: Received,
     pub(crate) scripted: Scripted,
     pub(crate) source: HeadSource,
-    rpc: Arc<Pool<Scripted>>,
+    pub(crate) rpc: Arc<Pool<Scripted>>,
     config: ChainConfig,
     /// The task's turns: its rounds and the live mode's loop (API.md 2.2, the hook before each).
     pub(crate) turns: Arc<std::sync::atomic::AtomicU64>,
+    /// The task starts under an `rpc_unavailable` pause (SYNC.md 7.3).
+    pub(crate) unavailable: bool,
 }
 
 pub(crate) async fn harness(chain: &[StreamBlock], caught: usize, extra: &str) -> Option<Harness> {
@@ -335,6 +339,7 @@ pub(crate) async fn harness(chain: &[StreamBlock], caught: usize, extra: &str) -
         rpc,
         config,
         turns: Arc::default(),
+        unavailable: false,
     })
 }
 
@@ -364,6 +369,8 @@ impl Harness {
             settings: self.config.live_settings(),
         };
         let (held, months) = (Held::new(&self.db.pool), Months::default());
+        let pending = Pending::default();
+        pending.spawn(Arc::clone(&self.rpc), cancel.child_token());
         let mut pipeline = Pipeline {
             context: Context {
                 pool: &self.db.pool,
@@ -373,11 +380,12 @@ impl Harness {
                 cancel: cancel.clone(),
                 held: &held,
                 months: &months,
+                pending: &pending,
             },
             sizer: RangeSizer::new(5_000, 100_000),
             status: CursorStatus::Backfill,
             reconcile_in_backfill: false,
-            unavailable: false,
+            unavailable: self.unavailable,
             concurrency: 1,
         };
         let turns = Arc::clone(&self.turns);

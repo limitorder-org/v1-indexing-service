@@ -5,6 +5,7 @@
 use alloy_primitives::B256;
 use olobook_indexer::fetch::sizer::RangeSizer;
 use olobook_indexer::pipeline::batch::{self, Context, Mode, Plan};
+use olobook_indexer::pipeline::pending::Pending;
 use olobook_indexer::store::Held;
 use olobook_indexer::store::partitions::{Month, Months, ensure_cached};
 use olobook_indexer::view::Publisher;
@@ -96,6 +97,7 @@ async fn tail_rows_are_deleted_only_when_fc_moves() {
         cancel: CancellationToken::new(),
         held: &held,
         months: &months,
+        pending: &Pending::default(),
     };
     let hash = |number: u64| -> B256 {
         let block = stream.iter().find(|block| block.number == number).unwrap();

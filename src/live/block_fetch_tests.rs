@@ -37,6 +37,17 @@ fn log(address: Address, topics: Vec<B256>, index: u64, tx: u8) -> ChainLog {
     }
 }
 
+/// What a provider refuses as too big.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TooBig {
+    /// Every `eth_getLogs`.
+    Logs,
+    /// Every `eth_getLogs` and receipt.
+    LogsAndReceipts,
+    /// Every `eth_getLogs`; after the first, its chain has another block of this number, one of no transaction.
+    LogsThenMoved,
+}
+
 /// One block of the scripted chain, every log of its transactions included.
 struct Chain {
     number: u64,
@@ -53,6 +64,8 @@ struct Chain {
     garbled_logs: Mutex<u32>,
     /// Another block's hash the provider knows: its logs are the same logs, under that hash.
     fork: Option<B256>,
+    /// What it refuses as too big, if anything.
+    too_big: Option<TooBig>,
     /// Every request body received.
     posts: Mutex<Vec<Value>>,
 }
@@ -72,8 +85,20 @@ impl Chain {
             garbled: Mutex::new(0),
             garbled_logs: Mutex::new(0),
             fork: None,
+            too_big: None,
             posts: Mutex::new(Vec::new()),
         }
+    }
+
+    /// The number of calls of `method` it was sent.
+    fn asked(&self, method: &str) -> usize {
+        let posts = self.posts.lock().unwrap();
+        (posts.iter())
+            .map(|post| match post {
+                Value::Array(batch) => batch.iter().filter(|call| call["method"] == method).count(),
+                single => usize::from(single["method"] == method),
+            })
+            .sum()
     }
 
     fn json(&self, log: &ChainLog) -> Value {
@@ -96,8 +121,9 @@ impl Chain {
                     *garbled -= 1;
                     return json!({ "number": "not a quantity" });
                 }
+                // three transactions, by byte 0, 1 and 2: each at the place its logs name
                 json!({ "number": format!("{:#x}", self.number), "hash": self.hash, "parentHash": self.parent,
-                        "timestamp": "0x3e8" })
+                        "timestamp": "0x3e8", "transactions": ([0, 1, 2].map(B256::repeat_byte)) })
             }
             "eth_getLogs" => {
                 let mut garbled = self.garbled_logs.lock().unwrap();
@@ -149,9 +175,21 @@ impl RpcTransport for Scripted {
         let request: Value = serde_json::from_slice(&body).unwrap();
         self.0.posts.lock().unwrap().push(request.clone());
         let answer = |request: &Value| {
-            let result = self
-                .0
-                .answer(request["method"].as_str().unwrap(), &request["params"]);
+            let method = request["method"].as_str().unwrap();
+            let refused = match self.0.too_big {
+                None => false,
+                Some(TooBig::Logs | TooBig::LogsThenMoved) => method == "eth_getLogs",
+                Some(TooBig::LogsAndReceipts) => method != "eth_getBlockByNumber",
+            };
+            if refused {
+                return json!({ "jsonrpc": "2.0", "id": request["id"],
+                               "error": { "code": -32_005, "message": "response too large" } });
+            }
+            let mut result = self.0.answer(method, &request["params"]);
+            if self.0.too_big == Some(TooBig::LogsThenMoved) && self.0.asked("eth_getLogs") > 0 {
+                result["hash"] = json!(B256::repeat_byte(0x55));
+                result["transactions"] = json!([]);
+            }
             json!({ "jsonrpc": "2.0", "id": request["id"], "result": result })
         };
         let response = match &request {
@@ -279,6 +317,21 @@ async fn a_block_with_logs_costs_two_round_trips() {
     let posts = chain.posts.lock().unwrap();
     assert_eq!(posts.len(), 2);
     assert_eq!(posts[1].as_array().unwrap().len(), 1, "one receipt");
+}
+
+/// Spec: SYNC 10.4 step 2, 2.5 (Batches: the receipts of a block's transactions go in batches of at most 100: those of
+/// 250 transactions in three, sent at once after the header and logs)
+#[tokio::test]
+async fn a_large_blocks_receipts_go_in_batches_of_100() {
+    let logs = (0..250_u8)
+        .map(|tx| log(BOOK, vec![topics::DEPOSIT], u64::from(tx), tx))
+        .collect();
+    let chain = Arc::new(Chain::new(logs));
+    let answer = answer(&chain, Some(chain.hash)).await.unwrap();
+    assert_eq!(indices(&answer.logs), (0..250).collect::<Vec<u64>>());
+    let posts = chain.posts.lock().unwrap();
+    let sizes: Vec<usize> = (posts.iter().map(|post| post.as_array().unwrap().len())).collect();
+    assert_eq!(sizes, vec![2, 100, 100, 50]);
 }
 
 /// Spec: SYNC 10.4 step 2 (from each receipt, the logs Q3 or Q4 match by position: topic 0 Transfer and topic 2 the
@@ -558,3 +611,53 @@ async fn a_creation_in_a_named_transaction_costs_two_round_trips() {
     assert_eq!(indices(&answer.logs), vec![0, 1]);
     assert_eq!(chain.posts.lock().unwrap().len(), 2);
 }
+
+/// Spec: SYNC 10.4 step 1, EVENTS 2.1 ("Creations of a read": a block's kept logs add a strategy only when its broker
+/// is a clone registered below the block or created in it), 5.5 (a strategy of a contract that only answers as a clone:
+/// no address, its own logs never read)
+#[tokio::test]
+async fn a_blocks_strategy_counts_only_with_a_known_clone() {
+    const FLIPS: Address = address!("0x00000000000000000000000000000000000000f1");
+    const ANSWERING: Address = address!("0x00000000000000000000000000000000000000bb");
+    const LONE: Address = address!("0x0000000000000000000000000000000000000051");
+    const OWN: Address = address!("0x0000000000000000000000000000000000000052");
+    let created = |broker: Address, strategy: Address| {
+        vec![
+            topics::STRATEGY_CREATED,
+            word(WALLET),
+            word(broker),
+            word(strategy),
+        ]
+    };
+    let initialized =
+        |broker: Address| vec![topics::STRATEGY_INITIALIZED, word(WALLET), word(broker)];
+    let chain = Arc::new(Chain::new(vec![
+        log(LONE, initialized(ANSWERING), 0, 1),
+        log(FLIPS, created(ANSWERING, LONE), 1, 1),
+        log(OWN, initialized(CLONE), 2, 2),
+        log(FLIPS, created(CLONE, OWN), 3, 2),
+    ]));
+    let config = DeploymentConfig {
+        flip_factory: Some(FLIPS),
+        ..config()
+    };
+    let pool = pool(&chain);
+    let fetcher = Fetcher {
+        pool: &pool,
+        config: &config,
+        book_start: 1,
+        logs_bloom: None,
+    };
+    let provider = Provider::new(0, Scripted(Arc::clone(&chain)));
+    let request = BlockRequest {
+        watched: BTreeSet::from([CLONE]),
+        ..request(&chain, Some(chain.hash))
+    };
+    let answer = fetcher.reading().answer(&provider, &request).await.unwrap();
+    assert_eq!(answer.creations, vec![OWN]);
+    assert_eq!(indices(&answer.logs), vec![1, 2, 3]);
+    assert!(!answer.watched.contains(&LONE));
+}
+
+#[path = "block_whole_tests.rs"]
+mod whole;

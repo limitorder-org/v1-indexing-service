@@ -12,6 +12,7 @@ pub mod limit;
 pub mod list;
 pub mod meta;
 pub mod openapi;
+pub mod order_pairs;
 pub mod orders;
 pub mod pairs;
 pub mod params;

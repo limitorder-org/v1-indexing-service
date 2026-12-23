@@ -306,7 +306,7 @@ fn the_fetch_has_answered_until_the_next_reload() {
 }
 
 /// Spec: SYNC 9 ("A handover's logs": `left_out` names the kind of the last failure, `not_chained`, `disagreement`,
-/// `unavailable` or `split`, never its text), CONTRIBUTING R26 (no RPC URL is logged)
+/// `unavailable`, `split` or `too_big`, never its text), CONTRIBUTING R26 (no RPC URL is logged)
 #[test]
 fn a_failures_kind_holds_none_of_its_text() {
     let url = "https://rpc.example/v1/0123456789abcdef0123456789abcdef";
@@ -326,6 +326,10 @@ fn a_failures_kind_holds_none_of_its_text() {
         (
             FetchError::Agree(AgreeError::Split { hint: Some(7) }),
             "split",
+        ),
+        (
+            FetchError::Agree(AgreeError::TooBig { block: 7 }),
+            "too_big",
         ),
         (
             FetchError::NotChained {

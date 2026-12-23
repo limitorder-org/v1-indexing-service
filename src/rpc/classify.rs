@@ -39,6 +39,15 @@ pub enum Attempt {
         /// The error.
         error: RpcError,
     },
+    /// One block is too big for this provider: it refused the block's logs and a receipt of it (SYNC.md 2.3, "A block
+    /// refused as too big").
+    #[error("block {block} is refused as too big: {error}")]
+    TooBig {
+        /// The block.
+        block: u64,
+        /// The receipt's error.
+        error: RpcError,
+    },
     /// A fatal error, or the last of the attempts failed: the provider's answer is failed for the round.
     #[error("failed after {attempts} attempts: {error}")]
     Failed {
@@ -74,7 +83,14 @@ static BEYOND_HEAD: LazyLock<Option<Regex>> = LazyLock::new(|| {
 /// The range or the result set is too big.
 static TOO_BIG: LazyLock<Option<Regex>> = LazyLock::new(|| {
     pattern(
-        r"(?i)block range|range (is )?too (large|wide|big)|too many (results|logs|blocks)|more than \d+ (results|logs)|result window|response size|response is too big|log response size|exceed(s|ed)? (the )?(max|maximum|limit)|max(imum)? (block )?range|query timeout|payload too large|request entity too large|\b413\b|limited to a \d|returned more than|query returned|range limit|block limit|logs? limit",
+        r"(?i)block range|range (is )?too (large|wide|big)|too many (results|logs|blocks)|more than \d+ (results|logs)|result window|response size|response (is )?too (big|large)|log response size|exceed(s|ed)? (the )?(max|maximum|limit)|max(imum)? (block )?range|query timeout|payload too large|request entity too large|\b413\b|limited to a \d|returned more than|query returned|range limit|block limit|logs? limit",
+    )
+});
+/// Of a refusal as too big, a text that names a size (HTTP 413 does too): the response's, the payload's, the request
+/// entity's.
+static SIZE: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    pattern(
+        r"(?i)response size|response (is )?too (big|large)|payload too large|request entity too large",
     )
 });
 /// A transient failure.
@@ -100,10 +116,9 @@ static HINT_PAIR: LazyLock<Option<Regex>> =
 /// SYNC.md 2.5: method not found, invalid params.
 const FATAL_CODES: &[i64] = &[-32_601, -32_602];
 
-/// The class of `error`, a failure of `method`, in SYNC.md 2.5's order: the HTTP status; a rate limit or past the
-/// head; too big; a timeout of `eth_getLogs`; transient; the fatal codes; anything else retries.
-pub fn classify(method: &str, error: &RpcError) -> ErrorClass {
-    let (status, code, text) = match error {
+/// What of `error` its class comes from: the HTTP status, the JSON-RPC code, and the text.
+fn parts(error: &RpcError) -> (Option<u16>, Option<i64>, String) {
+    match error {
         RpcError::Transport(TransportError::Status { status, body }) => {
             (Some(*status), None, body.clone())
         }
@@ -123,7 +138,13 @@ pub fn classify(method: &str, error: &RpcError) -> ErrorClass {
             }
             (None, Some(*code), text)
         }
-    };
+    }
+}
+
+/// The class of `error`, a failure of `method`, in SYNC.md 2.5's order: the HTTP status; a rate limit or past the
+/// head; too big; a timeout of `eth_getLogs`; transient; the fatal codes; anything else retries.
+pub fn classify(method: &str, error: &RpcError) -> ErrorClass {
+    let (status, code, text) = parts(error);
     match status {
         Some(413) => {
             return ErrorClass::Split {
@@ -155,6 +176,18 @@ pub fn classify(method: &str, error: &RpcError) -> ErrorClass {
         return ErrorClass::Fatal;
     }
     ErrorClass::Retry
+}
+
+/// SYNC.md 2.5: whether a call other than an `eth_getLogs` was refused as too big: an error of class `split` that names
+/// a size. One that does not, for the rate, the plan or the time of requests, is a `retry` error and no more. A call of
+/// a batch refused so sends the batch's calls again as single requests: it may be their answers together that are too
+/// big.
+pub fn is_too_big(method: &str, error: &RpcError) -> bool {
+    if !matches!(classify(method, error), ErrorClass::Split { .. }) {
+        return false;
+    }
+    let (status, _, text) = parts(error);
+    status == Some(413) || matches(&SIZE, &text)
 }
 
 /// SYNC.md 2.5 (Not found): an error of class `retry` whose text says the block or header is not found or unknown.
@@ -298,6 +331,7 @@ mod tests {
             logs(&rpc(-32_000, "Log response size exceeded", None)),
             split(None)
         );
+        assert_eq!(logs(&rpc(-32_003, "response too large", None)), split(None));
         assert_eq!(
             logs(&rpc(
                 -32_005,
@@ -319,6 +353,46 @@ mod tests {
             logs(&rpc(-32_005, "limit exceeded", None)),
             ErrorClass::Retry
         );
+    }
+
+    /// Spec: SYNC 2.5 (a call other than an `eth_getLogs` is refused as too big only by a refusal that names a size;
+    /// one for the rate, the plan or the time of requests, whatever class its words have, is not)
+    #[test]
+    fn only_a_refusal_that_names_a_size_is_too_big() {
+        let is_too_big = |error: &RpcError| super::is_too_big("eth_getTransactionReceipt", error);
+        assert!(is_too_big(&status(413, "")));
+        let sizes = [
+            "response too large",
+            "Response is too big",
+            "Response size is larger than 150MB limit",
+            "payload too large",
+            "Request Entity Too Large",
+        ];
+        for text in sizes {
+            assert!(is_too_big(&rpc(-32_000, text, None)), "{text}");
+            assert!(is_too_big(&status(400, text)), "{text}");
+        }
+        assert!(is_too_big(&rpc(
+            -32_000,
+            "refused",
+            Some("response too large")
+        )));
+        let others = [
+            "Exceeded maximum concurrent connections",
+            "you exceeded the limit of your plan",
+            "exceeds the limit of 25 requests per second",
+            "query timeout exceeded",
+            "request exceeded the maximum time allowed",
+            "exceeded the maximum number of requests",
+            "daily request limit reached",
+            "Monthly capacity limit exceeded",
+            "limit exceeded",
+        ];
+        for text in others {
+            assert!(!is_too_big(&rpc(-32_005, text, None)), "{text}");
+            assert!(!is_too_big(&status(400, text)), "{text}");
+        }
+        assert!(!is_too_big(&status(429, "response too large")));
     }
 
     /// Spec: SYNC 2.5 (transient texts retry; −32601 and −32602 are fatal only when no text matched; a client-side

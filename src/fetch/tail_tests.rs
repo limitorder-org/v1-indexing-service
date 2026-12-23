@@ -48,6 +48,15 @@ struct Quirks {
     fork: Option<u64>,
     /// Has no block above this one.
     head: Option<u64>,
+    /// Refuses this block's logs as too big, and its receipt too when the flag says so.
+    too_big: Option<(u64, bool)>,
+    /// Once logs were asked for, has another block of this number, one of no transaction.
+    moved: Option<u64>,
+}
+
+/// The error of a provider that refuses an answer as too big (SYNC.md 2.5).
+fn too_big() -> Value {
+    json!({ "code": -32_005, "message": "response too large" })
 }
 
 /// A chain whose block `n` has the hash `hash(n)`, rests on `hash(n - 1)` and holds one book log, as one provider
@@ -93,6 +102,9 @@ impl Chain {
         if self.quirks.head.is_some_and(|head| n > head) {
             return Value::Null;
         }
+        if self.quirks.moved == Some(n) && !asked(self, "eth_getLogs").is_empty() {
+            return json!({ "number": format!("{n:#x}"), "hash": B256::repeat_byte(0xab), "transactions": [] });
+        }
         let own = if self.quirks.header_lie == Some(n) {
             B256::repeat_byte(0xdd)
         } else {
@@ -103,7 +115,8 @@ impl Chain {
         } else {
             hash(n - 1)
         };
-        json!({ "number": format!("{n:#x}"), "hash": own, "parentHash": parent, "timestamp": format!("{:#x}", 1_000 + n) })
+        json!({ "number": format!("{n:#x}"), "hash": own, "parentHash": parent, "timestamp": format!("{:#x}", 1_000 + n),
+                "transactions": [tx(n)] })
     }
 
     fn log(&self, n: u64) -> Value {
@@ -125,6 +138,9 @@ impl Chain {
         };
         if self.quirks.unknown == Some(n) {
             return Err(json!({ "code": -32_000, "message": "unknown block" }));
+        }
+        if self.quirks.too_big.is_some_and(|(refused, _)| refused == n) {
+            return Err(too_big());
         }
         let address_matches = match &filter["address"] {
             Value::Array(list) => list
@@ -165,6 +181,18 @@ impl Chain {
                 let asked: B256 = serde_json::from_value(params[0].clone()).unwrap();
                 let n = (1..10_000).find(|n| tx(*n) == asked).unwrap();
                 Ok(json!({ "hash": asked, "from": WALLET, "blockHash": hash(n) }))
+            }
+            "eth_getTransactionReceipt" => {
+                let asked: B256 = serde_json::from_value(params[0].clone()).unwrap();
+                let n = (1..10_000).find(|n| tx(*n) == asked).unwrap();
+                if self.quirks.too_big == Some((n, true)) {
+                    Err(too_big())
+                } else {
+                    Ok(
+                        json!({ "transactionHash": asked, "from": WALLET, "blockHash": hash(n),
+                               "blockNumber": format!("{n:#x}"), "logs": [self.log(n)] }),
+                    )
+                }
             }
             other => panic!("unexpected {other}"),
         };
@@ -488,5 +516,49 @@ async fn an_unknown_hash_inside_a_batch_is_asked_again_then_read_elsewhere() {
     );
     let both = [Chain::new(lacking), Chain::new(lacking)];
     let moved = read(&both, 2, (101, 108), 1).await;
+    assert!(matches!(moved, Err(RangeError::Moved(_))), "{moved:?}");
+}
+
+/// Spec: SYNC 2.3 ("A block refused as too big": a tail block's logs refused by their hash are read from that provider
+/// by the block's receipts, and agree with another's logs; the other blocks' reads are unchanged), 3.6 (refused both
+/// ways by too many providers, the block is too big: the round is not started again)
+#[tokio::test(start_paused = true)]
+async fn a_tail_block_refused_as_too_big_is_read_by_its_receipts() {
+    let refusing = |receipts_too: bool| {
+        Chain::new(Quirks {
+            too_big: Some((104, receipts_too)),
+            ..Quirks::default()
+        })
+    };
+    let chains = [refusing(false), Chain::new(Quirks::default())];
+    let part = read(&chains, 2, (101, 108), 1).await.unwrap();
+    assert_eq!(blocks(&part), expected(101, 108));
+    // Q1 is one read, Q2 to Q4 another
+    assert_eq!(
+        asked(&chains[0], "eth_getTransactionReceipt"),
+        vec![json!(tx(104)); 2]
+    );
+    assert!(asked(&chains[1], "eth_getTransactionReceipt").is_empty());
+    let chains = [
+        refusing(true),
+        refusing(true),
+        Chain::new(Quirks::default()),
+    ];
+    assert_eq!(
+        read(&chains, 2, (101, 108), 1).await,
+        Err(RangeError::Agree(AgreeError::TooBig { block: 104 }))
+    );
+}
+
+/// Spec: SYNC 2.3 ("A block refused as too big": the block read whole MUST be the one the read names, by its hash; tail
+/// step 2: a read that cannot agree starts the round again from the headers)
+#[tokio::test(start_paused = true)]
+async fn a_tail_block_replaced_before_it_is_read_whole_starts_the_round_again() {
+    let chains = [Chain::new(Quirks {
+        too_big: Some((104, false)),
+        moved: Some(104),
+        ..Quirks::default()
+    })];
+    let moved = read(&chains, 1, (101, 108), 1).await;
     assert!(matches!(moved, Err(RangeError::Moved(_))), "{moved:?}");
 }

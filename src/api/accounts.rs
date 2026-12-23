@@ -11,6 +11,7 @@ use axum::response::Response;
 use olobook_core::derived::balances::{balances as derived_balances, flip_pending, owner_accounts};
 use olobook_core::derived::error::DerivedError;
 use olobook_core::derived::owed::{live_order, owed};
+use olobook_core::protocol::amount::held_add;
 use olobook_core::protocol::ids::TokenId;
 use olobook_core::state::types::FlipStrategy;
 use olobook_core::state::{DeploymentState, OrderKey};
@@ -134,15 +135,17 @@ fn account_claimables(
             market.quote_id
         };
         for (token, amount) in [(proceeds, paid.proceeds), (market.quote_id, paid.part)] {
-            let sum = out.entry((order.maker, token)).or_default();
-            *sum = sum.checked_add(amount).ok_or(DerivedError::Arithmetic(
-                olobook_core::protocol::error::ArithmeticError {
-                    op: "an account's claimable",
-                },
-            ))?;
+            add_held(&mut out, (order.maker, token), amount);
         }
     }
     Ok(out)
+}
+
+/// Adds `amount` to the sum of `key`, held at `2^256 − 1` past it, as every part of a balance is (ALGORITHMS.md 7;
+/// EVENTS.md 1.5).
+fn add_held<K: Ord>(sums: &mut BTreeMap<K, U256>, key: K, amount: U256) {
+    let sum = sums.entry(key).or_default();
+    *sum = held_add(*sum, amount);
 }
 
 /// API.md 6.1 `accounts` of one token: the owner's and each clone's book account row of it, each with its claimable,
@@ -186,9 +189,10 @@ fn balance_json(
             Some(row) if row.current() => row.balance,
             Some(_) => None,
         };
-        book = book.zip(held).and_then(|(sum, held)| sum.checked_add(held));
+        // held at 2^256 − 1 past it, as every part of a balance is (ALGORITHMS.md 7; EVENTS.md 1.5)
+        book = book.zip(held).map(|(sum, held)| held_add(sum, held));
     }
-    let internal = book.and_then(|b| b.checked_add(balance.claimable));
+    let internal = book.map(|b| held_add(b, balance.claimable));
     let token = state
         .book()
         .token(balance.token)
@@ -260,7 +264,7 @@ async fn balances_at(
             })
             .collect::<Result<Vec<_>, _>>()
     })??;
-    let body = json!({ "meta": meta, "balances": balances, "asOfBlock": meta.synced_block });
+    let body = json!({ "meta": meta, "balances": balances });
     Ok(json_response(StatusCode::OK, &body))
 }
 
@@ -294,16 +298,6 @@ pub fn brokers_of(state: &DeploymentState, owner: Address) -> Vec<Value> {
                         .iter()
                         .map(|(m, allowed)| (m.0.to_string(), *allowed))
                         .collect();
-                    let inflow: BTreeMap<String, Value> = d
-                        .inflow
-                        .iter()
-                        .map(|(token, i)| {
-                            (
-                                format!("{token:#x}"),
-                                json!({ "remaining": i.remaining.to_string(), "set": i.set }),
-                            )
-                        })
-                        .collect();
                     json!({
                         "who": format!("{who:#x}"),
                         "generation": d.generation,
@@ -312,7 +306,6 @@ pub fn brokers_of(state: &DeploymentState, owner: Address) -> Vec<Value> {
                         "allMarkets": d.all_markets,
                         "retired": d.retired,
                         "marketPermissions": permissions,
-                        "inflow": inflow,
                     })
                 })
                 .collect();
@@ -404,6 +397,80 @@ mod tests {
                 json!({ "address": address(0x44), "balance": null, "readBlock": 4, "touchedBlock": 5,
                         "current": false, "claimable": "3" }),
             ]
+        );
+    }
+
+    /// Spec: ALGORITHMS 7 (each part of an owner's balance in a token, the book balance over its accounts and the internal
+    /// balance among them, a sum held at 2^256 − 1 past it), 7.2 (unknown unless every row is current), EVENTS 1.5
+    #[test]
+    fn a_balance_past_256_bits_is_held() {
+        let max = U256::MAX;
+        let wide = |owner: u8| AccountRow {
+            balance: Some(max),
+            ..row(owner, 2, None, Some(6))
+        };
+        let rows = [wide(0x22), wide(0x44)];
+        let rows: Vec<&AccountRow> = rows.iter().collect();
+        let cursor = olobook_core::state::types::Cursor {
+            block: 9,
+            hash: alloy_primitives::B256::ZERO,
+            time: 1,
+            finalized_block: 9,
+            finalized_hash: alloy_primitives::B256::ZERO,
+        };
+        let config =
+            olobook_core::state::DeploymentConfig::book_only(1, Address::repeat_byte(0xb0));
+        let state = DeploymentState::new(config, Address::repeat_byte(0xd0), cursor);
+        let balance = olobook_core::derived::balances::Balance {
+            token: TokenId(2),
+            book: None,
+            claimable: U256::from(5),
+            internal: None,
+            locked: U256::ZERO,
+            flip_pending: U256::ZERO,
+        };
+        let accounts = [Address::repeat_byte(0x22), Address::repeat_byte(0x44)];
+        let json = balance_json(&state, &balance, (&rows, &BTreeMap::new()), &accounts).unwrap();
+        assert_eq!(json["book"], max.to_string());
+        assert_eq!(json["internal"], max.to_string());
+        // one row read before its touch: the book balance is unknown, and so is the internal one
+        let stale = [wide(0x22), row(0x44, 2, Some(1), Some(4))];
+        let stale: Vec<&AccountRow> = stale.iter().collect();
+        let json = balance_json(&state, &balance, (&stale, &BTreeMap::new()), &accounts).unwrap();
+        assert_eq!(
+            (json["book"].clone(), json["internal"].clone()),
+            (Value::Null, Value::Null)
+        );
+        // a book balance that fits, and the claimable beside it past 2^256: the internal balance held
+        let one = [row(0x22, 2, Some(7), Some(6))];
+        let one: Vec<&AccountRow> = one.iter().collect();
+        let much = olobook_core::derived::balances::Balance {
+            claimable: max,
+            ..balance
+        };
+        let json = balance_json(&state, &much, (&one, &BTreeMap::new()), &accounts[..1]).unwrap();
+        assert_eq!(json["book"], "7");
+        assert_eq!(json["internal"], max.to_string());
+        // an account's claimable over its records, each a claim's proceeds or part
+        let mut claimables = BTreeMap::new();
+        for amount in [max, U256::from(3), max] {
+            add_held(
+                &mut claimables,
+                (Address::repeat_byte(0x22), TokenId(2)),
+                amount,
+            );
+        }
+        add_held(
+            &mut claimables,
+            (Address::repeat_byte(0x22), TokenId(3)),
+            U256::from(4),
+        );
+        assert_eq!(
+            claimables,
+            BTreeMap::from([
+                ((Address::repeat_byte(0x22), TokenId(2)), max),
+                ((Address::repeat_byte(0x22), TokenId(3)), U256::from(4)),
+            ])
         );
     }
 }

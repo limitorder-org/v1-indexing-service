@@ -130,7 +130,7 @@ fn journal_of(state: &DeploymentState) -> Journal {
     let mut tail = BTreeMap::new();
     // blocks above fc: far below u64::MAX
     for number in cursor.finalized_block.saturating_add(2)..=cursor.block {
-        if let Some(record) = state.undo_record(number)
+        if let Some(record) = state.undo_record(number).ok()
             && record.cursor.0 > cursor.finalized_block
         {
             tail.insert(record.cursor.0, record.cursor.1);

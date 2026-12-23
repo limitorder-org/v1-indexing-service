@@ -1,14 +1,18 @@
 //! A range's agreed reads (SYNC.md 2.3, 3.3, 3.5): logs of a set of requests over a block range or one block by its
-//! hash, headers, and transaction senders, each agreed across the deployment's providers.
+//! hash, headers, and transaction senders, each agreed across the deployment's providers. One block whose logs a
+//! provider refuses as too big is read from it by the block's receipts (2.3, "A block refused as too big").
 
 use alloy_primitives::{Address, B256};
 use std::collections::BTreeMap;
 
 use super::plan;
+use super::whole;
 use crate::rpc::agree::{AgreeError, Agreed, Pool, Read};
-use crate::rpc::classify::with_retries;
+use crate::rpc::classify::{Attempt, with_retries};
 use crate::rpc::normalize;
-use crate::rpc::{BlockTag, Header, LogBlocks, LogFilter, RpcLog, RpcTransport, TxSender};
+use crate::rpc::{
+    BlockTag, Header, LogBlocks, LogFilter, Provider, RpcLog, RpcTransport, TxSender,
+};
 
 /// SYNC.md 2.3: a JSON-RPC batch holds up to 100 sender reads.
 const SENDER_BATCH: usize = 100;
@@ -22,28 +26,44 @@ pub async fn logs<T: RpcTransport>(
     blocks: LogBlocks,
     requests: &[LogFilter],
 ) -> Result<Agreed<Vec<Vec<RpcLog>>>, AgreeError> {
-    let requests: Vec<Vec<LogFilter>> = requests.iter().map(plan::parts).collect();
     // a range by its lowest block; a block by its hash, which a provider that lacks it fails rather than answers otherwise
     let read = match blocks {
         LogBlocks::Range(from, _) => Read::at(read, from),
         LogBlocks::Hash(_) => Read::finalized(read),
     };
     pool.agree(read, |provider| {
-        let requests = requests.clone();
+        let requests = requests.to_vec();
         Box::pin(async move {
-            let mut answer = Vec::with_capacity(requests.len());
-            for parts in &requests {
-                let mut logs = Vec::new();
-                for part in parts {
-                    logs.extend(with_retries("eth_getLogs", || provider.logs(blocks, part)).await?);
+            let answer = match (by_requests(provider, blocks, &requests).await, blocks) {
+                (Err(Attempt::Split { .. }), LogBlocks::Range(from, to)) if from == to => {
+                    whole::read(provider, (from, None), &|| ())
+                        .await?
+                        .answers(&requests)
                 }
-                answer.push(logs);
-            }
+                (answer, _) => answer?,
+            };
             let bytes = normalize::logs(&answer);
             Ok((answer, bytes))
         })
     })
     .await
+}
+
+/// One provider's logs of each of `requests` over `blocks`, the parts of a split address list merged (SYNC.md 2.3).
+async fn by_requests<T: RpcTransport>(
+    provider: &Provider<T>,
+    blocks: LogBlocks,
+    requests: &[LogFilter],
+) -> Result<Vec<Vec<RpcLog>>, Attempt> {
+    let mut answer = Vec::with_capacity(requests.len());
+    for request in requests {
+        let mut logs = Vec::new();
+        for part in plan::parts(request) {
+            logs.extend(with_retries("eth_getLogs", || provider.logs(blocks, &part)).await?);
+        }
+        answer.push(logs);
+    }
+    Ok(answer)
 }
 
 /// The agreed header of block `number`, none when the agreeing providers lack it.

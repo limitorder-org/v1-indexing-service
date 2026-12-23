@@ -176,16 +176,19 @@ uniquely is a defect of the specification: it is fixed there first, then here.
   to its end, lists every fill the feed without it lists, and three flips, all of `P` and `O`: A16's of the ask leg,
   `paid` the bid leg's fills; A21's of the bid leg, `paid` the ask leg's; and A22's of the ask leg in version 2,
   `fromVersion` 1, `paid` the bid leg's in version 1. A page of one row at a time gives the same rows in log order,
-  A16's flip before the fills of A16's take. After A15, `legPair` is `P` for each fill of its legs, after A23's cancel
-  too, and null for every other fill.
+  A16's flip before the fills of A16's take. After A15, `pair` is `P` for each fill of its legs, after A23's cancel
+  too, and null for every other fill; `legPair` is the same.
+- **An order's pair** (EVENTS.md 5.6; API.md 3.1). Every record the pair logs of A15, A21 and A22 bound is of `P`,
+  live or ended: its Order, its fills, and its `fill`, `claim` and `cancel` History rows name `P`. Every other record is
+  of no pair.
 - **Flip-pending** (ALGORITHMS.md 7.2, 7.3; API.md 3.1, 6.1, 6.7). `O`'s open orders, balances and pairs are read
   once the writer serves each of four steps' blocks. The expected file's `flipPending` gives, at each, the flip-pending
   legs, what a claim of each would pay, and the JIT order each shows (7.3 [product]; the API does not serve it, so it is
   compared with the derived layer's in process), and `pairs`, the live pairs of `O`'s strategies with their legs
   (EVENTS.md 5.6), each leg's stored amount, the pair's round trips, its hosting and its last update (ALGORITHMS.md
-  11.4, 11.5), which the pairs read gives: each of `O`'s orders that is one of those legs names its pair (API.md 3.1 `pair`: `S`, `C` and `P`'s id), and
-  every other order's `pair` is null (both legs of `P` after A15, its ask leg after A16, its bid leg in version 1 after
-  A22, no pair after A23). A2's seat holds every action these flips need:
+  11.4, 11.5), which the pairs read gives: each of `O`'s open orders that is one of those legs names its pair (API.md 3.1
+  `pair`: `S`, `C` and `P`'s id), and every other open order's `pair` is null (both legs of `P` after A15, its ask leg
+  after A16, its bid leg in version 1 after A22, no pair after A23). A2's seat holds every action these flips need:
   - after A15's take, `P` is in `M`'s current version, its bid leg filled and its ask leg resting. The bid leg is the
     one flip-pending order: its flip claims it and amends the ask leg (claim and amend), and its JIT order is an ask
     at the ask leg's tick of `n − o`, the bid's fills. The `flipPending` balances are those fills in `BASE` and their
@@ -206,8 +209,9 @@ uniquely is a defect of the specification: it is fixed there first, then here.
   step's time, and no other run passes a whole hour. `O`'s row of `M` counts `P`'s ask leg on the book at its `open`
   and the bid leg's JIT order apart, `n − o` at the ask leg's tick (9.2); `W1`'s counts its resting orders, and `W2`
   has no row. Each owner's rebates read of `M` at that block gives the value now of the same orders (`openValue`), the
-  mean of that hour and the value now (`avgLiquidity24h`, every other hour 0), the 24-hour rebate and the APR of 9.1,
-  as the expected file's `hourly` computes them.
+  24-hour rebate, `L` of 9.1 (`avgLiquidity24h`: the mean of that hour and the value now, every other hour 0, or the
+  value of the orders that earned the rebates where that is more) and the APR of 9.1, as the expected file's `hourly`
+  computes them.
 - **Versions.** A22 makes version 2 (cause fee). A22's, A24's and A25's takes fill version 1's orders at version 1's
   fee; A25's rest and PLACE, A26 and A27 are in version 2.
 - **TAKE ops** (EVENTS.md 3.1.3, 4.10). A24 logs two Takes and no Ops; they are two Market order rows in `W1`'s
@@ -457,7 +461,7 @@ the announcement reaches it once.
 
 **After the freeze.** Each changes only as its own rules allow:
 
-- the API's JSON and the stream messages only grow (API.md 1.8);
+- the API's JSON and the stream messages with a release, each change a client can see in its changelog (API.md 1.8);
 - the schema changes only by migrations, additive, contract or rebuild (SCHEMA.md);
 - the canonical encoding, the state hashes, the undo record and the snapshot file change only with a new
   `REDUCER_VERSION` or snapshot `format`, which is a rebuild release (SYNC.md 7.7).

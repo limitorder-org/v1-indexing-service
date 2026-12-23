@@ -10,8 +10,9 @@
 use alloy_primitives::{B256, Bytes};
 use std::sync::PoisonError;
 
-use super::{Agreed, Answer, Pool, Quarantine};
+use super::{AgreeError, Agreed, Answer, Pool, Quarantine};
 use crate::rpc::calls::{Header, RpcLog, TxSender};
+use crate::rpc::classify::Attempt;
 use crate::rpc::normalize;
 use crate::rpc::transport::RpcTransport;
 
@@ -25,6 +26,11 @@ pub struct Read<'a> {
     pub name: &'a str,
     /// The lowest block number it touches.
     pub lowest: Option<u64>,
+    /// Whether its answers say something of their providers: a failed answer, and one that did not fail, then counts in
+    /// 3.2, an answer unlike the accepted value is outvoted (SYNC.md 3.3 step 5), and a read no value agrees on is a
+    /// disagreement (3.6, `olobook_rpc_disagreements_total`). Every read of the chain's; not a token's metadata, whose
+    /// answers, and the time they take, the token's code decides (5.3).
+    pub judges_providers: bool,
 }
 
 impl<'a> Read<'a> {
@@ -33,12 +39,26 @@ impl<'a> Read<'a> {
         Read {
             name,
             lowest: Some(lowest),
+            judges_providers: true,
         }
     }
 
     /// A read that touches a finalized block whatever the latest `Fz`, or whose blocks are not known.
     pub fn finalized(name: &'a str) -> Read<'a> {
-        Read { name, lowest: None }
+        Read {
+            name,
+            lowest: None,
+            judges_providers: true,
+        }
+    }
+
+    /// A field of a token's metadata, pinned by a block's hash (SYNC.md 5.3): its answers judge no provider.
+    pub fn token(name: &'a str) -> Read<'a> {
+        Read {
+            name,
+            lowest: None,
+            judges_providers: false,
+        }
     }
 }
 
@@ -146,8 +166,8 @@ impl<T: RpcTransport> Pool<T> {
     }
 
     /// The read agreed on `hash` (SYNC.md 3.3 steps 3 and 5): the value, every agreeing answer, each counted as not
-    /// failed (3.2), and every answer of another value outvoted. None only when no answer has `hash`, which `winning`
-    /// rules out.
+    /// failed (3.2), and every answer of another value outvoted; neither when the read judges no provider (5.3). None
+    /// only when no answer has `hash`, which `winning` rules out.
     pub(super) fn settle<V: Clone + Disputed>(
         &self,
         read: Read<'_>,
@@ -162,14 +182,17 @@ impl<T: RpcTransport> Pool<T> {
         for (index, answer) in answers {
             match answer {
                 Ok((answered, bytes)) if normalize::digest(&bytes) == hash => {
-                    self.answered(index, false, read.name);
+                    if read.judges_providers {
+                        self.answered(index, false, read.name);
+                    }
                     votes.push(answered);
                 }
-                Ok((answered, bytes)) => {
+                Ok((answered, bytes)) if read.judges_providers => {
                     let dispute = dispute_text((&answered, &bytes), (&value, hash));
                     self.outvoted(index, read, &dispute);
                 }
-                Err(_) => {}
+                // SYNC.md 5.3: the token's code decides its answer, which says nothing of the provider
+                Ok(_) | Err(_) => {}
             }
         }
         Some(Agreed { value, votes })
@@ -190,6 +213,28 @@ impl<T: RpcTransport> Pool<T> {
                 "provider outvoted on unfinalized blocks: a failed answer"
             );
             self.answered(index, true, read.name);
+        }
+    }
+
+    /// What a read that fewer than `T` providers answered ended with (SYNC.md 3.6): the block too big when fewer than
+    /// `T` of the deployment's providers are left without those that refused it in every way (2.3), else the list ran
+    /// out.
+    pub(super) fn unanswered<V>(&self, read: &str, answers: &[(usize, Answer<V>)]) -> AgreeError {
+        let mut refused = answers.iter().filter_map(|(_, answer)| match answer {
+            Err(Attempt::TooBig { block, .. }) => Some(*block),
+            Ok(_) | Err(Attempt::Split { .. } | Attempt::Failed { .. }) => None,
+        });
+        let count = refused.clone().count();
+        match refused.next() {
+            // each provider is asked once a read: no more answers than providers
+            Some(block)
+                if self.slots.len().saturating_sub(count) < self.settings.threshold.max(1) =>
+            {
+                AgreeError::TooBig { block }
+            }
+            Some(_) | None => AgreeError::Unavailable {
+                read: read.to_owned(),
+            },
         }
     }
 

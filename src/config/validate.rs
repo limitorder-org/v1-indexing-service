@@ -230,13 +230,10 @@ fn live(chain: &ChainConfig, path: &str) -> Result<(), ConfigError> {
     Ok(())
 }
 
-/// `rpc_ws` (CONFIG.md 3.4): empty, or one entry per provider, each a ws or wss URL or `""`; or one ws or wss URL.
+/// `rpc_ws` (CONFIG.md 3.4): empty, or one entry per provider, each a ws or wss URL or `""`.
 fn rpc_ws(chain: &ChainConfig, path: &str) -> Result<(), ConfigError> {
     let entries = chain.rpc_ws.entries();
-    if chain.rpc_ws.is_single() && entries.iter().all(Option::is_none) {
-        return Err(refuse(&format!("{path}.rpc_ws"), "not a ws or wss URL"));
-    }
-    if !chain.rpc_ws.is_single() && !entries.is_empty() && entries.len() != chain.rpc_http.len() {
+    if !entries.is_empty() && entries.len() != chain.rpc_http.len() {
         return Err(refuse(
             &format!("{path}.rpc_ws"),
             "needs one entry per rpc_http entry",
@@ -246,11 +243,7 @@ fn rpc_ws(chain: &ChainConfig, path: &str) -> Result<(), ConfigError> {
         if let Some(url) = entry
             && !(url.starts_with("ws://") || url.starts_with("wss://"))
         {
-            let at = if chain.rpc_ws.is_single() {
-                format!("{path}.rpc_ws")
-            } else {
-                format!("{path}.rpc_ws[{index}]")
-            };
+            let at = format!("{path}.rpc_ws[{index}]");
             return Err(refuse(&at, "not a ws or wss URL"));
         }
     }

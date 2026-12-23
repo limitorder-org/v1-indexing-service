@@ -117,24 +117,33 @@ pub const RESPONSE_MAX: usize = 16 * 1024 * 1024;
 /// What a page's envelope (`meta`, `next`, a list's other fields) may take of a response.
 const ENVELOPE: usize = 64 * 1024;
 
+/// What a page's rows may take of a response, its envelope beside them.
+pub const PAGE_MAX: usize = RESPONSE_MAX - ENVELOPE;
+
 /// How many of a page's rows, in page order, fit in `budget` bytes of JSON: at least one, so a page always moves on.
 pub fn fitting(rows: &[Value], budget: usize) -> usize {
-    let mut used: usize = 0;
-    for (n, row) in rows.iter().enumerate() {
+    fitting_sizes(rows.iter().map(|row| row.to_string().len()), budget)
+}
+
+/// As [`fitting`], for rows whose JSON has these `sizes`.
+pub fn fitting_sizes(sizes: impl Iterator<Item = usize>, budget: usize) -> usize {
+    let (mut used, mut rows) = (0_usize, 0_usize);
+    for size in sizes {
         // a row's JSON and its separator; sizes are far below usize::MAX
-        used = used.saturating_add(row.to_string().len()).saturating_add(1);
+        used = used.saturating_add(size).saturating_add(1);
         if used > budget {
-            return n.max(1);
+            return rows.max(1);
         }
+        rows = rows.saturating_add(1);
     }
-    rows.len()
+    rows
 }
 
 /// API.md 7: a page that would exceed 16 MiB of JSON besides `used` bytes is cut: `rows` and their JSON keep the rows
 /// that fit, and the answer is whether it was cut (so `next` is given).
 pub fn cut<T>(rows: &mut Vec<T>, json: &mut Vec<Value>, used: usize) -> bool {
     // the envelope and `used` stay far below 16 MiB
-    let budget = RESPONSE_MAX.saturating_sub(ENVELOPE).saturating_sub(used);
+    let budget = PAGE_MAX.saturating_sub(used);
     let kept = fitting(json, budget);
     let was = json.len() > kept;
     json.truncate(kept);

@@ -58,6 +58,8 @@ fn bloom_of(logs: &[ChainLog]) -> Bloom {
 struct Node {
     logs: Vec<ChainLog>,
     bloom: Option<Bloom>,
+    /// Whether it refuses every `eth_getLogs` as too big.
+    too_big: bool,
     posts: Mutex<Vec<Value>>,
 }
 
@@ -72,6 +74,7 @@ impl Node {
         Arc::new(Node {
             logs,
             bloom,
+            too_big: false,
             posts: Mutex::new(Vec::new()),
         })
     }
@@ -87,7 +90,7 @@ impl Node {
         match method {
             "eth_getBlockByNumber" => {
                 let mut header = json!({ "number": format!("{NUMBER:#x}"), "hash": HASH, "parentHash": PARENT,
-                                         "timestamp": "0x3e8" });
+                                         "timestamp": "0x3e8", "transactions": ([0, 1, 2].map(B256::repeat_byte)) });
                 if let Some(bloom) = self.bloom {
                     header["logsBloom"] = json!(bloom);
                 }
@@ -155,9 +158,12 @@ impl RpcTransport for Scripted {
         let request: Value = serde_json::from_slice(&body).unwrap();
         self.0.posts.lock().unwrap().push(request.clone());
         let answer = |request: &Value| {
-            let result = self
-                .0
-                .answer(request["method"].as_str().unwrap(), &request["params"]);
+            let method = request["method"].as_str().unwrap();
+            if self.0.too_big && method == "eth_getLogs" {
+                return json!({ "jsonrpc": "2.0", "id": request["id"],
+                               "error": { "code": -32_005, "message": "query returned more than 10000 results" } });
+            }
+            let result = self.0.answer(method, &request["params"]);
             json!({ "jsonrpc": "2.0", "id": request["id"], "result": result })
         };
         let response = match &request {
@@ -399,6 +405,30 @@ fn a_log_its_bloom_leaves_out_turns_the_gate_off_and_is_counted() {
             .any(|line| line == "olobook_logs_bloom_misses_total{chain=\"4663\"} 1"),
         "{rendered}"
     );
+}
+
+/// Spec: SYNC 10.4 ("The logs bloom": each block whose logs are read is checked, one read by its receipts too, 2.3 "A
+/// block refused as too big"; a bloom that holds its logs leaves the gate on)
+#[tokio::test]
+async fn a_block_read_by_its_receipts_is_checked_against_its_bloom() {
+    let refusing = |bloom: Bloom| {
+        Arc::new(Node {
+            logs: book_and_other(),
+            bloom: Some(bloom),
+            too_big: true,
+            posts: Mutex::new(Vec::new()),
+        })
+    };
+    let own = bloom_of(&book_and_other());
+    let input = fetch(&[refusing(own)], (1, 4663, true), &[(0, Some(own))]).await;
+    assert_eq!(indices(&input), vec![0]);
+    assert!(LogsBloom::of(4663, true).unwrap().active());
+    let mut router_only = Bloom::ZERO;
+    router_only.accrue_raw_log(ROUTER, &[]);
+    let named = [(0, Some(router_only))];
+    let input = fetch(&[refusing(router_only)], (1, 4663, true), &named).await;
+    assert_eq!(indices(&input), vec![0], "the logs read stand");
+    assert!(!LogsBloom::of(4663, true).unwrap().active());
 }
 
 /// Spec: SYNC 10.4 ("The logs bloom": a clone created in the block has its own logs read as without the gate: the

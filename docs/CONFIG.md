@@ -160,7 +160,7 @@ One table per deployment. `(chain_id, book.address)` MUST be unique in the confi
 | `max_head_lag_blocks` | integer | by chain (3.5) | 1 to 10,000 | SYNC.md 3.2 |
 | `quarantine_secs` | integer | 600 | 10 to 86,400 | SYNC.md 3.2 |
 | `max_disagreement_secs` | integer | 60 | 1 to 3,600 | SYNC.md 3.6 |
-| `rpc_ws` | array of strings, or a string | `[]` | empty, or as many entries as `rpc_http`, each a `ws` or `wss` URL or `""`; or one `ws` or `wss` URL | entry `i` is provider `i`'s WebSocket, `""` for a provider without one (SYNC.md 3.1). Its `newHeads` trigger the live mode (SYNC.md 10.3); no block's data comes from a WebSocket. A single string is also accepted: it is provider 1's (index 0), and every other provider has none |
+| `rpc_ws` | array of strings | `[]` | empty, or as many entries as `rpc_http`, each a `ws` or `wss` URL or `""` | entry `i` is provider `i`'s WebSocket, `""` for a provider without one (SYNC.md 3.1). Its `newHeads` trigger the live mode (SYNC.md 10.3); no block's data comes from a WebSocket |
 | `finality` | string or integer | `"finalized"` | `"finalized"`, `"safe"`, or a depth 1 to 10,000 | SYNC.md 3.4 |
 | `health_max_lag_blocks` | integer | 40 | 1 to 1,000,000 | API.md 2.2 |
 | `verify_every_blocks` | integer | 10,000 | 0 (off) to 10,000,000 | STATE.md 9.2 |

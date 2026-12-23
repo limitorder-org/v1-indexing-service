@@ -2,15 +2,15 @@
 //! owner's live records in the served state at the response's view (the owner index, STATE.md 3; list 5); closed ones
 //! are read from `pool_orders` and `batch_orders` by their `*_owner_closed` indexes (SCHEMA.md 3.5, 3.6; list 6).
 //! `rebateUnclaimed`, `flipPending` and `savedVsTaking` come from the olobook-core derived layer at the served state
-//! (ALGORITHMS.md 6, 7.3, 8.3); `orderId` is OI 1.4's `pos | tag << 206`; `pair` is the live pair whose leg a pool
-//! record is (EVENTS.md 5.6, "Pairs and legs"), from the state's pairs and bindings; a closed order's `closed.open` is
-//! read from the `order_events` row that ended it (SCHEMA.md 4.3).
+//! (ALGORITHMS.md 6, 7.3, 8.3); `orderId` is OI 1.4's `pos | tag << 206`; `pair` is the pair a pool record is of
+//! (EVENTS.md 5.6, "An order's pair"), read in the response's transaction (`order_pairs`); a closed order's
+//! `closed.open` is read from the `order_events` row that ended it (SCHEMA.md 4.3).
 
 use alloy_primitives::{Address, U256};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::Response;
-use olobook_core::derived::balances::{flip_pending, pair_leg};
+use olobook_core::derived::balances::flip_pending;
 use olobook_core::derived::prices::pair_markets;
 use olobook_core::derived::rebates::unclaimed_rebate;
 use olobook_core::derived::svt::{SavedVsTaking, saved_vs_taking};
@@ -28,7 +28,8 @@ use super::list::{
     Canonical, PageOf, cut, generation, hex_address, key_of, limits, next, ordinal, page_before,
     signed, small,
 };
-use super::meta::{Attempts, Needs, at_one_view, at_view, consistent};
+use super::meta::{Attempts, Meta, Needs, at_one_view, at_view, consistent};
+use super::order_pairs::{Pairs, Record};
 use super::params::Params;
 use super::server::json_response;
 use super::state::{ApiState, Served};
@@ -155,44 +156,13 @@ fn merge(mut object: Value, extra: Value) -> Value {
     object
 }
 
-/// The live pair whose leg the pool record at `key` is (API.md 3.1 `pair`; EVENTS.md 5.6, "Pairs and legs"): the leg
-/// the core finds on the record's side of the pair its position is bound to is this record; none for any other.
-fn leg_pair(state: &DeploymentState, key: PositionKey, record: &PoolOrder) -> Value {
-    let book = state.book();
-    let Some(strategy) = book.broker(record.maker).and_then(|b| b.strategy) else {
-        return Value::Null;
-    };
-    let Some(pair) = book
-        .binding((strategy, key.0, key.1, key.2))
-        .and_then(|id| book.flip_pair((strategy, id)))
-    else {
-        return Value::Null;
-    };
-    let pos = if record.is_bid {
-        pair.bid_pos
-    } else {
-        pair.ask_pos
-    };
-    let is_leg = (pair.market_id, pair.version, pos) == key
-        && pair_leg(state, pair, record.maker, record.is_bid)
-            .is_some_and(|leg| leg.incarnation == record.incarnation);
-    if is_leg {
-        json!({
-            "strategy": hex_address(strategy),
-            "clone": hex_address(record.maker),
-            "pairId": pair.pair_id,
-        })
-    } else {
-        Value::Null
-    }
-}
-
-/// A pool record as an Order (API.md 3.1). `rebateUnclaimed`, `flipPending` and `pair` are the state's for its
-/// record at the key when it is this incarnation (an ended one is not live there: 0, false and null).
+/// A pool record as an Order (API.md 3.1). `rebateUnclaimed` and `flipPending` are the state's for its record at the
+/// key when it is this incarnation (an ended one is not live there: 0 and false); `pair` is the record's, live or not.
 fn pool_json(
     state: &DeploymentState,
     (key, record): (PositionKey, &PoolOrder),
     open: Option<U256>,
+    pairs: &Pairs,
 ) -> Result<Value, ApiError> {
     let version = state
         .book()
@@ -208,11 +178,6 @@ fn pool_json(
         U256::ZERO
     };
     let flip = current && flip_pending(state, key).map_err(derived)?.is_some();
-    let pair = if current {
-        leg_pair(state, key, record)
-    } else {
-        Value::Null
-    };
     let svt = saved_vs_taking(record, version, record.filled_total).map_err(derived)?;
     Ok(merge(
         common_fields!(record, open),
@@ -228,7 +193,7 @@ fn pool_json(
             "rebateUnclaimed": rebate.to_string(),
             "status": pool_status(record.status),
             "flipPending": flip,
-            "pair": pair,
+            "pair": pairs.of(state, Record::at(key, record)),
             "savedVsTaking": svt.as_ref().map(svt_json),
         }),
     ))
@@ -272,14 +237,16 @@ fn batch_json(
     ))
 }
 
-/// An Order (API.md 3.1) of a closed order, or of a live one the state holds; `open` is a closed one's `closed.open`.
+/// An Order (API.md 3.1) of a closed order, or of a live one the state holds; `open` is a closed one's `closed.open`,
+/// `pairs` the response's.
 pub fn order_json(
     state: &DeploymentState,
     order: &Closed,
     open: Option<U256>,
+    pairs: &Pairs,
 ) -> Result<Value, ApiError> {
     match order {
-        Closed::Pool(key, record) => pool_json(state, (*key, record), open),
+        Closed::Pool(key, record) => pool_json(state, (*key, record), open, pairs),
         Closed::Batch(key, record) => batch_json(state, (*key, record), open),
     }
 }
@@ -423,6 +390,20 @@ async fn closed_page(
     Ok((rows, more))
 }
 
+/// The pairs of a page's pool records.
+async fn page_pairs(
+    tx: &mut sqlx::PgConnection,
+    served: &Served,
+    meta: &Meta,
+    rows: &[Closed],
+) -> Result<Pairs, ApiError> {
+    let records = rows.iter().filter_map(|order| match order {
+        Closed::Pool(key, record) => Some(Record::at(*key, record)),
+        Closed::Batch(..) => None,
+    });
+    Pairs::read(tx, (&served.publisher, meta, served.target.dep), records).await
+}
+
 /// `GET /v1/{chain}/accounts/{owner}/orders` (API.md 6.2).
 pub async fn orders(
     State(state): State<Arc<ApiState>>,
@@ -501,6 +482,7 @@ async fn orders_at(
     } else {
         vec![None; rows.len()]
     };
+    let pairs = page_pairs(&mut tx, served, &meta, &rows).await?;
     drop(tx);
     let cursor = |order: &Closed| {
         if filter.closed {
@@ -513,7 +495,7 @@ async fn orders_at(
     let mut orders = at_view(&served.publisher, &meta, |s| {
         rows.iter()
             .zip(opens.iter())
-            .map(|(order, open)| order_json(s, order, *open))
+            .map(|(order, open)| order_json(s, order, *open, &pairs))
             .collect::<Result<Vec<_>, _>>()
     })??;
     let more = cut(&mut rows, &mut orders, 0) || more;

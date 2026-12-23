@@ -120,22 +120,61 @@ async fn a_refused_batch_goes_as_single_requests_while_its_wait_runs() {
     }
 }
 
-/// Spec: SYNC 2.5 (Batches: a call that fails with a `retry` error sends the whole batch to that provider again
-/// after the backoff)
+/// Spec: SYNC 2.5 (Batches: a call other than an `eth_getLogs` refused as too big has its batch's calls sent again as
+/// single requests, after the backoff, by either way of settling a batch; the next batch goes as a batch), 9
+/// (`olobook_rpc_batch_fallbacks_total{reason="refused"}`)
+#[test]
+fn a_call_refused_as_too_big_sends_its_batch_as_single_requests() {
+    let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+    let handle = recorder.handle();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .start_paused(true)
+        .build()
+        .unwrap();
+    // the first call's error is another one: every call's error is looked at
+    let errors = vec![
+        ("eth_a", -32_000, "try again"),
+        ("eth_b", -32_003, "response too large"),
+    ];
+    metrics::with_local_recorder(&recorder, || {
+        runtime.block_on(async {
+            for each in [false, true] {
+                let (provider, scripted) = provider(vec![Batches::Answer], errors.clone());
+                let answers: Vec<Value> = if each {
+                    let answers = provider.batched(&calls(), &|_, _| false).await;
+                    answers.into_iter().map(Result::unwrap).collect()
+                } else {
+                    let answers = provider.batch_with_retries(&calls(), &|_, _| false).await;
+                    answers.unwrap()
+                };
+                assert_eq!(answers, vec![json!(1), json!(2)]);
+                assert_eq!((batches(&scripted), singles(&scripted)), (1, 2), "{each}");
+                assert!(!provider.sends_singles(), "no refusal of batches");
+            }
+        });
+    });
+    let fallbacks =
+        "olobook_rpc_batch_fallbacks_total{chain=\"\",provider=\"0\",reason=\"refused\"} 2";
+    let rendered = handle.render();
+    assert!(rendered.lines().any(|line| line == fallbacks), "{rendered}");
+}
+
+/// Spec: SYNC 2.5 (Batches: a call that fails with a `retry` error, or with a refusal of the class `split` that names
+/// no size, sends the whole batch to that provider again after the backoff)
 #[tokio::test]
 async fn a_calls_retry_error_sends_the_batch_again() {
-    let (provider, scripted) = provider(
-        vec![Batches::Answer],
-        vec![("eth_b", -32_000, "rate limit")],
-    );
-    let answers = provider
-        .batch_with_retries(&calls(), &|_, _| false)
-        .await
-        .unwrap();
-    assert_eq!(answers, vec![json!(1), json!(2)]);
-    let posts = scripted.posts.lock().unwrap();
-    assert_eq!(posts.len(), 2);
-    assert!(posts.iter().all(Value::is_array));
+    for error in ["rate limit", "Exceeded maximum concurrent connections"] {
+        let (provider, scripted) = provider(vec![Batches::Answer], vec![("eth_b", -32_000, error)]);
+        let answers = provider
+            .batch_with_retries(&calls(), &|_, _| false)
+            .await
+            .unwrap();
+        assert_eq!(answers, vec![json!(1), json!(2)]);
+        let posts = scripted.posts.lock().unwrap();
+        assert_eq!(posts.len(), 2);
+        assert!(posts.iter().all(Value::is_array), "{error}");
+    }
 }
 
 /// Spec: SYNC 2.5 (Batches: a call that fails with a `fatal` error makes that provider's answer to the read failed)
@@ -166,6 +205,89 @@ async fn temporary_errors_and_a_lacking_answer_are_retried_as_a_batch() {
         assert!(!provider.sends_singles());
         assert_eq!(singles(&scripted), 0);
     }
+}
+
+/// A provider that answers each call with its first param after 100 ms, and counts the requests it holds at once.
+#[derive(Default)]
+struct Slow {
+    held: Mutex<usize>,
+    most: Mutex<usize>,
+    sizes: Mutex<Vec<usize>>,
+}
+
+impl RpcTransport for std::sync::Arc<Slow> {
+    async fn post(&self, body: Vec<u8>) -> Result<Vec<u8>, TransportError> {
+        let batch: Vec<Value> = serde_json::from_slice(&body).unwrap();
+        self.sizes.lock().unwrap().push(batch.len());
+        {
+            let mut held = self.held.lock().unwrap();
+            *held += 1;
+            let mut most = self.most.lock().unwrap();
+            *most = (*most).max(*held);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        *self.held.lock().unwrap() -= 1;
+        let answers: Vec<Value> = batch
+            .iter()
+            .map(|call| json!({ "jsonrpc": "2.0", "id": call["id"], "result": call["params"][0] }))
+            .collect();
+        Ok(serde_json::to_vec(&answers).unwrap())
+    }
+}
+
+/// Spec: SYNC 2.5 (Batches: a batch holds at most 100 calls; more go as several, sent at once, at most 10 in flight to
+/// one provider: 1,150 calls are 12 batches in two waves; the answers are the calls', in order)
+#[tokio::test(start_paused = true)]
+async fn a_reads_calls_go_in_batches_of_100_ten_at_once() {
+    let slow = std::sync::Arc::new(Slow::default());
+    let provider = Provider::new(0, std::sync::Arc::clone(&slow));
+    let calls: Vec<(&str, Value)> = (0..1_150).map(|n| ("eth_n", json!([n]))).collect();
+    let start = Instant::now();
+    let answers = provider
+        .batch_with_retries(&calls, &|_, _| false)
+        .await
+        .unwrap();
+    assert_eq!(answers, (0..1_150).map(|n| json!(n)).collect::<Vec<_>>());
+    let mut sizes = [100; 12];
+    sizes[11] = 50;
+    assert_eq!(*slow.sizes.lock().unwrap(), sizes);
+    assert_eq!(*slow.most.lock().unwrap(), 10);
+    assert_eq!(start.elapsed(), Duration::from_millis(200));
+}
+
+/// Spec: SYNC 2.5 (Batches: each batch retried on its own; "Not found": a call whose block the provider lacks sends its
+/// batch again after 50 ms, and says so): of 250 calls, only the batch of the call answered as not found, the 151st, is
+/// sent again, and each answer is judged as the call it answers
+#[tokio::test(start_paused = true)]
+async fn only_the_batch_of_a_lacking_call_is_sent_again() {
+    let (provider, scripted) = provider(
+        vec![Batches::Answer],
+        vec![("eth_late", -32_000, "header not found")],
+    );
+    let calls: Vec<(&str, Value)> = (0..250)
+        .map(|n| (if n == 150 { "eth_late" } else { "eth_n" }, json!([n])))
+        .collect();
+    let (misplaced, lacked) = (Mutex::new(0), Mutex::new(0));
+    let missing = |index: usize, value: &Value| {
+        if *value != json!(index) {
+            *misplaced.lock().unwrap() += 1;
+        }
+        false
+    };
+    let start = Instant::now();
+    let answers = provider
+        .batch_noting(&calls, &missing, 0, &|| *lacked.lock().unwrap() += 1)
+        .await
+        .unwrap();
+    assert_eq!(answers, (0..250).map(|n| json!(n)).collect::<Vec<_>>());
+    assert_eq!(*misplaced.lock().unwrap(), 0);
+    assert_eq!(*lacked.lock().unwrap(), 1);
+    assert_eq!(start.elapsed(), NOT_FOUND_WAIT);
+    let posts = scripted.posts.lock().unwrap();
+    let firsts: Vec<u64> = (posts.iter().map(|post| &post[0]["params"][0]))
+        .map(|first| first.as_u64().unwrap())
+        .collect();
+    assert_eq!(firsts, vec![0, 100, 200, 100]);
 }
 
 /// Spec: SYNC 2.5 (Batches: after a refusal, single requests for 10 minutes, then one batch is tried again; refused
@@ -336,6 +458,15 @@ async fn ask_each_class() {
         })
         .await;
     assert!(answers.last().unwrap().is_err());
+    // a response read up to a size: a longer one, and one refused
+    let h = labelled(
+        "h",
+        vec![Batches::Answer],
+        vec![("eth_call", -32_000, "rate limit")],
+    );
+    let call = || h.call_up_to::<Value>("eth_call", json!(["0".repeat(100)]), 100);
+    assert!(call().await.is_err());
+    assert_eq!(call().await, Ok(None));
 }
 
 /// Spec: SYNC 9 (`olobook_rpc_requests_total{result}`: `not_found`, an answer of 2.5's "Not found" class, a JSON-RPC
@@ -394,4 +525,5 @@ fn each_answer_counts_under_its_result() {
         (0, 0, 11),
         "the 101st call"
     );
+    assert_eq!(at("h", "eth_call"), (1, 1, 0), "a longer one is an answer");
 }

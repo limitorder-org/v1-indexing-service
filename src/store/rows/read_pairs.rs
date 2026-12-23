@@ -2,7 +2,9 @@
 //! `open_after` of its record's newest `modify` row in `order_events` (SCHEMA.md 4.3, by `order_events_pool`), each
 //! pair's round trips since a time, its `flips` rows with `round_trip` (SCHEMA.md 4.4, by `flips_strategy`), and each
 //! pair's hosting and last update, its `flip_pair_events` rows of kinds `hosted` and `updated` (SCHEMA.md 4.9, by
-//! `flip_pair_events_pair`).
+//! `flip_pair_events_pair`). And the pairs of orders (EVENTS.md 5.6, "An order's pair"; API.md 3.1), each read by its
+//! record's creating log from `pool_orders` (SCHEMA.md 3.5), its maker's strategy from `flip_strategies` (3.9), and
+//! the `flip_pair_events` and `flips` of that transaction.
 
 use alloy_primitives::{Address, B256, U256};
 use sqlx::PgConnection;
@@ -157,6 +159,96 @@ pub async fn hostings(
         };
         let updated = row.updated.map(|t| unsigned(t, "block_time")).transpose()?;
         *out.get_mut(at).ok_or_else(bad)? = (hosted, updated);
+    }
+    Ok(out)
+}
+
+/// An order's pair (EVENTS.md 5.6, "An order's pair") as the tables give it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OrderPair {
+    /// The pair whose log bound the record's position in the transaction that created it.
+    Bound {
+        /// The maker's strategy.
+        strategy: Address,
+        /// The pair.
+        pair_id: u32,
+    },
+    /// No pair log did: the order is of no pair.
+    Unbound,
+    /// The record was created up to the deployment's import, whose pair logs are not held (STATE.md 8.6).
+    Imported,
+}
+
+/// The pairs of these orders, in `records`' order: each pool record's, by the first of a `PairSet` of its maker's
+/// strategy naming its position on its side at its placed tick, and a `Flipped` of it naming its position and
+/// incarnation, both after the log that created it and in its transaction. A `PairSet` names no incarnation, so one
+/// logged after the position's next incarnation was created is not this record's. A record `pool_orders` does not
+/// hold is of no pair.
+pub async fn order_pairs(
+    conn: &mut PgConnection,
+    dep: i16,
+    records: &[RecordKey],
+) -> Result<Vec<OrderPair>, StoreError> {
+    let index: Vec<i64> = (0..records.len())
+        .map(|i| i64::try_from(i).map_err(|_| StoreError::Column("index", i.to_string())))
+        .collect::<Result<_, _>>()?;
+    let markets: Vec<i64> = records.iter().map(|k| k.0).collect();
+    let versions: Vec<i32> = records.iter().map(|k| k.1).collect();
+    let positions: Vec<i64> = records.iter().map(|k| k.2).collect();
+    let incarnations: Vec<i32> = records.iter().map(|k| k.3).collect();
+    let rows = sqlx::query!(
+        r#"SELECT k.i AS "i!", s.strategy AS "strategy?", b.pair_id AS "pair_id?",
+                  coalesce(o.created_block <= d.imported_block, false) AS "imported!"
+             FROM unnest($2::bigint[], $3::bigint[], $4::integer[], $5::bigint[], $6::integer[])
+                  AS k(i, market_id, version, pos, incarnation)
+             JOIN pool_orders o ON o.dep = $1 AND o.market_id = k.market_id AND o.version = k.version
+                  AND o.pos = k.pos AND o.incarnation = k.incarnation
+             JOIN deployments d ON d.dep = $1
+             LEFT JOIN flip_strategies s ON s.dep = $1 AND s.broker = o.maker
+             LEFT JOIN LATERAL (
+                   SELECT l.pair_id FROM (
+                          SELECT e.pair_id, e.log_index FROM flip_pair_events e
+                           WHERE e.dep = $1 AND e.owner = s.owner AND e.block_number = o.created_block
+                             AND e.log_index > o.created_log_index AND e.strategy = s.strategy
+                             AND e.tx_hash = o.created_tx AND e.kind <> 3
+                             AND e.market_id = o.market_id AND e.version = o.version
+                             AND CASE WHEN o.is_bid THEN e.bid_pos = o.pos AND e.bid_tick = o.placed_tick
+                                      ELSE e.ask_pos = o.pos AND e.ask_tick = o.placed_tick END
+                             AND NOT EXISTS (
+                                 SELECT 1 FROM pool_orders n
+                                  WHERE n.dep = $1 AND n.market_id = o.market_id AND n.version = o.version
+                                    AND n.pos = o.pos AND n.incarnation = o.incarnation + 1
+                                    AND n.created_block = o.created_block AND n.created_log_index < e.log_index)
+                          UNION ALL
+                          SELECT f.pair_id, f.log_index FROM flips f
+                           WHERE f.dep = $1 AND f.strategy = s.strategy AND f.block_number = o.created_block
+                             AND f.tx_hash = o.created_tx
+                             AND f.market_id = o.market_id AND f.version = o.version
+                             AND f.leg_pos = o.pos AND f.leg_incarnation = o.incarnation
+                   ) l
+                    ORDER BY l.log_index LIMIT 1) b ON true"#,
+        dep,
+        &index,
+        &markets,
+        &versions,
+        &positions,
+        &incarnations,
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut out = vec![OrderPair::Unbound; records.len()];
+    for row in rows {
+        let bad = || StoreError::Column("index", row.i.to_string());
+        let at = usize::try_from(row.i).map_err(|_| bad())?;
+        let found = match (&row.strategy, row.pair_id) {
+            _ if row.imported => OrderPair::Imported,
+            (Some(strategy), Some(pair_id)) => OrderPair::Bound {
+                strategy: parse_address(strategy, "strategy")?,
+                pair_id: narrow(pair_id, "pair_id")?,
+            },
+            _ => OrderPair::Unbound,
+        };
+        *out.get_mut(at).ok_or_else(bad)? = found;
     }
     Ok(out)
 }

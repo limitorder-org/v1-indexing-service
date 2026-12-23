@@ -85,6 +85,15 @@ What follows depends on the emitter:
   and Broker or Hosting detail to the book's state; none of them can make the book's state wrong.
 - **Token logs** (F8, F9): one that does not decode is dropped without an anomaly (3.6).
 
+**Amounts past 256 bits.** An amount the book holds too (an order's `open` and `unclaimed`, what a settle pays, a
+take's quote and fee, a fee pot) fits 256 bits in every log, so one that does not is an inconsistent log. An amount only
+this service computes never pauses the chain, whatever the logs hold. A sum of them is exact up to `2^256 − 1` and
+**held** there past it, so it does not depend on the order of its terms: an order's lifetime totals (1.7), the amounts
+of a clone's Hosting totals (7.4), an owner's sums (ALGORITHMS.md 6, 7), an hourly value (ALGORITHMS.md 9.2), the value
+of the orders a take filled (ALGORITHMS.md 9.1). Three have a rule of their own: a flip's amount (ALGORITHMS.md 7.3); a
+Hosting's values, null where they do not fit: a transfer's, a total's and its own (ALGORITHMS.md 11.1, 11.2); and an
+account's flows (SYNC.md 5.4). A count only this service keeps is held too, at `2^31 − 1`, the most its column holds: an
+order's `modifications`, a slot's `update_count`, a clone's `unknown_transfers`.
 
 ### 1.6 Touched accounts
 
@@ -110,6 +119,9 @@ moment:
 
 - **add_proceeds(r, x)**: `proceeds_quote_total += x` for an ask, `proceeds_base_total += x` for a bid;
 - **add_refund(r, x)**: `refunded_base_total += x` for an ask, `refunded_quote_total += x` for a bid.
+
+These four and `maker_part_total` are held at `2^256 − 1` (1.5). `filled_total` and `claimed_total` are always exact:
+a fill is below 2^114 base wei (OI 1.2), so no number of fills a chain can log takes them past 256 bits.
 
 Status values (OI 5.3): pool `open`, `partially_filled`, `filled`, `claimed`, `cancelled`; batch `open`,
 `partially_filled`, `filled`, `settled`, `cancelled`. After any change to `open`, `unclaimed` or `filled_total` of a
@@ -189,9 +201,9 @@ transaction with `Transfer`s only changes nothing: section 6, API.md 4.3).
 
 - F2 only with the Router source; F4, F5 with Broker; F6, F7 with Hosting (which requires Broker); F8 and F9 when
   Broker or Router is configured.
-- F4 and F6 are fetched for a range before F5 and F7, and the clones and strategies they create in the range are
-  added to F5 and F7 for the same range (a clone's or a strategy's first logs are in its creation transaction, before
-  its creation log: 2.1).
+- F4 and F6 are fetched for a range before F5 and F7, and the clones and strategies they create in the range (2.1,
+  "Creations of a read") are added to F5 and F7 for the same range (a clone's or a strategy's first logs are in its
+  creation transaction, before its creation log: 2.1).
 - A log is fetched by every filter that matches it (a Transfer to the book from the router matches F8 only once: F8
   and F9 cannot both match unless `from = to = book`, which the book never logs). Logs are deduplicated by position
   before they are applied.
@@ -214,6 +226,20 @@ range's creation logs are therefore read first (step 1 of SYNC.md 2.3: F4 and F6
 A block read on its own is read again by its hash for the addresses its creation logs name, which brings
 the new contracts' earlier logs and their later ones in the block; a block read before an earlier block's creations
 were known is read again with them (SYNC.md 10.4).
+
+**Creations of a read.** What a read of creation logs adds to F5 and F7: the clone of every `BrokerCreated`, and the
+strategy of a `StrategyCreated` only when its broker is a clone the read was made with (registered before it, or found
+by an earlier read: SYNC.md 2.1, 2.3, 10.4) or the clone of one of the read's own `BrokerCreated` logs, before or after
+it in the read (`createWith` logs the strategy's before the clone's). The addresses a read is made with are the
+registered strategies as well as the clones, and a broker among them is kept too: that changes nothing, as no
+strategy is the broker of a `StrategyCreated` of the configured factory (its `factory()` is the FlipStrategyFactory,
+not the BrokerFactory, 5.5). A strategy of any other broker is one the
+prologue never registers (step 2 below, 5.5), so its address is never added and its own logs are never fetched: the
+core would find their emitter registered nowhere. The reads are SYNC.md's: the Q1 of a final part, of a span of one,
+or of a range read ahead; the Q1 of every block of a tail part, together; the kept logs of a block read on its own.
+A `create(broker)` calls its broker, so a clone that is a strategy's broker exists before the strategy's transaction:
+a clone the read creates after a `StrategyCreated` naming it is the same transaction's (`createWith`), which the
+prologue registers first (step 1), and the read keeps exactly the strategies the prologue registers.
 
 The **transaction prologue** runs before the first fetched log of each transaction is applied. For each creation of
 the transaction, in log order of the creation logs, `BrokerCreated` ones first:
@@ -745,15 +771,19 @@ initialization logs pass). A failed check is an anomaly (1.5): the row named bel
 
 ### 5.5 StrategyCreated
 
-The configured FlipStrategyFactory makes strategies only for clones of its own BrokerFactory, at most one a clone
-(v1-periphery `src/hosting/FlipStrategyFactory.sol`): `create(broker)` by the clone's owner, and `createModule` while
-that BrokerFactory makes the clone (`createWith`, 2.1). CONFIG.md configures it with that BrokerFactory, so every
-strategy's broker is a registered clone.
+The configured FlipStrategyFactory makes at most one strategy a broker (v1-periphery
+`src/hosting/FlipStrategyFactory.sol`): `createModule` while its BrokerFactory makes the clone (`createWith`, 2.1), and
+`create(broker)` by the broker's owner. `create` checks what the broker answers, its `owner()` the caller and its
+`factory()` that BrokerFactory, not that the BrokerFactory made it: a contract that answers so has a strategy too, and
+logs nothing a clone logs. CONFIG.md configures the factory with that BrokerFactory, so a strategy whose broker is a
+registered clone is that clone's.
 
 The strategy was registered by its transaction's prologue (2.1). Checks: the registration's owner and broker equal the
 event's, the clone's owner is `owner`, and the clone had no other strategy. A `StrategyCreated` whose broker is not a
-registered clone (a factory configured without its BrokerFactory) registered nothing: no strategy, no F7 address. It is
-an anomaly. A registered strategy's flips, flip-pending fills and Hosting numbers are computed (ALGORITHMS.md 7.3, 11).
+registered clone (a contract that only answers as one, or a factory configured without its BrokerFactory) registered
+nothing: no strategy, and no F7 address, since no read adds it (2.1, "Creations of a read"), so the strategy's own logs
+are never fetched. It is an anomaly. A registered strategy's flips, flip-pending fills and Hosting numbers are computed
+(ALGORITHMS.md 7.3, 11).
 
 The strategy is in F7 for the whole range (2).
 
@@ -776,6 +806,12 @@ such a record of its version on the leg's side at the leg's tick: hosting, amend
 before it, and relocating logs it before the flip that rests the legs. A `Flipped` binds its leg's position when the
 leg's record is such a record: a flip that rested an empty leg, or a move that rested a leg it grew in the newer
 version (a leg the move did not grow is bound by the move's `PairSet`). Each binding takes its record off the list.
+
+**An order's pair.** An order is of the pair whose `PairSet` or `Flipped` bound its position in the transaction that
+created its record, and of none when no pair log did. The pair is the record's, its incarnation included, not the
+position's, and nothing changes it later: not a flip that grows the order, an amend, a claim or a cancel, nor what
+becomes of the pair or of the position. So an order the clone placed itself where a live pair's leg would rest is of no
+pair, though the strategy takes it for that leg; and an order its pair left behind is still of that pair [product].
 
 | Event | Checks | State and rows |
 | --- | --- | --- |
@@ -1030,8 +1066,8 @@ clone's own pull after it loses its row. Where reconciliation runs, the clone's 
 **Totals.** Once the transaction's rows are written, they update the clone's Hosting totals (state: `hosting_totals`
 per clone and token, `brokers.unknown_transfers`):
 
-- A row with `attributed = true` adds its amount to its token's `deposited` or `withdrawn`, and its value as
-  ALGORITHMS.md 11.2 sets out.
+- A row with `attributed = true` adds its amount to its token's `deposited` or `withdrawn`, each held at `2^256 − 1`
+  (1.5), and its value as ALGORITHMS.md 11.2 sets out.
 - A row with `attributed = false` adds 1 to `brokers.unknown_transfers` and changes no total. From then on the clone's
   PnL is unknown (ALGORITHMS.md 11.3).
 

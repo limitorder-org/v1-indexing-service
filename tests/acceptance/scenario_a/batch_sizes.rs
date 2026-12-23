@@ -37,6 +37,7 @@ async fn run_in_batches(fixture: &Fixture, url: &str, size: u32) -> (TestDb, Out
             cancel: CancellationToken::new(),
             held: Box::leak(Box::new(olobook_indexer::store::Held::new(&db.pool))),
             months: Box::leak(Box::default()),
+            pending: Box::leak(Box::default()),
         },
         sizer: RangeSizer::new(u64::from(size), u64::from(size)),
         status: CursorStatus::Backfill,

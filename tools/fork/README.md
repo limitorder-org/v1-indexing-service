@@ -41,7 +41,7 @@ fork's node: each request it served, and its errors reading the provider through
 loopback one redacted, as a provider's error may name a link of its own), `run.txt` (each
 block's transactions and whether each succeeded), `verify.txt` (the `verify` command's answer at the last block) and
 `report.json` (the chain, the fork block, the snapshot's block, the first block of history, the head, the blocks
-compared).
+compared, the empty blocks mined for tokens read late).
 
 **The snapshot.** Each service imports the same manifest at its first start (STATE.md 8.3) and syncs on from its block,
 so a run replays the day since the deployment's latest daily export at most (about 7,200 blocks on Ethereum), whatever
@@ -86,7 +86,7 @@ docs/VERIFICATION.md 3), covers it, and `verify` compares the run's state with t
    (`tests/acceptance/fast_chain.rs`), not this one's. A deployment on Robinhood Chain or Base takes that chain's other
    defaults (CONFIG.md 3.5).
 2. Two services start on the fork: the follower and the reference, each importing the snapshot first. Once both serve
-   the fork block, the reference is stopped (SIGSTOP).
+   the fork block and neither has a token pending (step 3), the reference is stopped (SIGSTOP).
 3. The scenario (`scenario.rs`), each block mined once the follower serves the one before: anvil's funded accounts get
    both tokens (the wrapped native token by wrapping, the other from an impersonated holder of it, the largest among the
    recipients of its latest transfers, read back from the head in the deployment's windows, `holders`: in the example
@@ -98,15 +98,19 @@ docs/VERIFICATION.md 3), covers it, and `verify` compares the run's state with t
    block; another creates a clone with its FlipStrategy and places an order through the new clone in the same block; the
    maker withdraws and the taker withdraws to the payer; the impersonated book owner lists a market over the first of
    the deployment's `new_tokens` the book has not registered (in the example file, on Ethereum USDC, WBTC, DAI and LINK;
-   on Robinhood Chain USDe; on Base cbBTC, USDbC, DAI and AERO), paying the listing fee, so its metadata is read from
-   the real token; the maker claims its bid and cancels its ask. Then the finality lag's empty blocks. A transaction
-   that reverts fails the run.
+   on Robinhood Chain USDe; on Base cbBTC, USDbC, DAI and AERO), at the first market's fee or, where that is higher, the
+   pair's fee floor, paying the listing fee, so its metadata is read from the real token; the maker claims its bid and
+   cancels its ask. A token's first read goes through the fork to the provider and can outlast the second a batch gives
+   it (SYNC.md 5.3); the token is then pending, and what is read later comes with a later block. So while the follower's
+   `olobook_tokens_pending` is above 0, the run mines an empty block a second, for 60 s at most; then the finality lag's
+   empty blocks. A transaction that reverts fails the run.
 4. The reference resumes and syncs the new blocks by catch-up rounds alone: its `live.max_lag_blocks` is 1, so its
    live mode hands them over to catch-up mode at once (SYNC.md 10.1).
-5. The checks: the follower took every block by the live mode's per-block fetch with no handover, and the reference
-   none, handing over once (`olobook_live_blocks_total`, `olobook_live_handovers_total`, SYNC.md 9); the reference's
-   every published block has the follower's full hash; the two end with the same state and tables (ACCEPTANCE.md 1);
-   `olobook-indexer verify` finds the follower's state equal to the fork's at the last block (STATE.md 9.2).
+5. The checks: neither service has a token pending; from the reference's stop on, the follower took every block by the
+   live mode's per-block fetch with no handover, and the reference none, handing over once (`olobook_live_blocks_total`,
+   `olobook_live_handovers_total`, SYNC.md 9); the reference's every published block has the follower's full hash; the
+   two end with the same state and tables (ACCEPTANCE.md 1); `olobook-indexer verify` finds the follower's state equal
+   to the fork's at the last block (STATE.md 9.2).
 
 The follower takes each block as the service does at the chain's head: by the live mode's per-block fetch (SYNC.md
 10.4).

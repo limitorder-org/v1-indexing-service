@@ -138,7 +138,7 @@ impl FakeChain {
     /// A receipt: every log the stream holds of the transaction (the logs the filters return: a Transfer that no
     /// filter returns is not in the stream, and no rule reads it), its sender when the stream has it, else the zero
     /// address.
-    fn receipt(&self, hash: &str) -> Value {
+    pub(crate) fn receipt(&self, hash: &str) -> Value {
         let Some(block) = self.blocks.values().find(|b| {
             b.logs.iter().any(|log| {
                 log["txHash"]
@@ -189,8 +189,13 @@ impl FakeChain {
             }
         };
         block.map_or(Value::Null, |b| {
+            // the transactions the stream has logs of, by their index
+            let transactions: BTreeMap<u64, &Value> = (b.logs.iter())
+                .map(|log| (log["txIndex"].as_u64().unwrap(), &log["txHash"]))
+                .collect();
             json!({ "number": format!("{:#x}", b.number), "hash": b.hash, "parentHash": b.parent_hash,
-                    "timestamp": format!("{:#x}", b.time) })
+                    "timestamp": format!("{:#x}", b.time),
+                    "transactions": transactions.values().collect::<Vec<_>>() })
         })
     }
 

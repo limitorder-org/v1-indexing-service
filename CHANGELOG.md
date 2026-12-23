@@ -1,9 +1,55 @@
 # Changelog
 
-What each release of the indexing service changes for an operator, newest first. Each release is the commit its tag
-names: `vX.Y.Z` for a release, and `vX.Y.Z+N` for the same release published again with only its `v1-sdk` pin or its
-public text changed. A new reducer version (`olobook.reducer_version`, the image's label) means an existing database is
-built again from the chains (`docs/SYNC.md` 7.7).
+What each release of the indexing service changes for an operator and for a client of its API (`docs/API.md` 1.8),
+newest first. Each release is the commit its tag names: `vX.Y.Z` for a release, and `vX.Y.Z+N` for the same release
+published again with only its `v1-sdk` pin or its public text changed. A new reducer version
+(`olobook.reducer_version`, the image's label) means an existing database is built again from the chains
+(`docs/SYNC.md` 7.7).
+
+## v0.15.0
+
+- Every row that concerns an order names its Flip to Make pair, whether the order or the pair is live or not: `pair` on
+  every Order, closed ones included (`docs/API.md` 3.1), on every Fill (3.3), and on the `fill`, `claim` and `cancel`
+  rows of an owner's History (6.3). It is the pair the order was created for (`docs/EVENTS.md` 5.6, "An order's pair").
+  So an order its cancelled pair left behind is still of that pair, and an order the clone placed itself where a pair's
+  empty leg would rest is of none.
+- A Fill's `legPair` has the value of its `pair` and is removed in the next release: read `pair` (3.3).
+- `olobook-core` from `v1-sdk` v0.8.0, the same reducer (version 5). No migration changes, so an existing database is
+  kept and the release is rolling (`docs/SYNC.md` 7.7).
+
+## v0.14.0
+
+- `olobook-core` from `v1-sdk` v0.7.0, the same reducer (version 5). No migration changes, so an existing database is
+  kept and the release is rolling (`docs/SYNC.md` 7.7).
+- `docs/API.md` 1.8: `v1` is not final. A release may change or remove what a client sees, and says so here.
+- The API no longer has four fields that repeated another or never varied: `rollback` of `/events`, which was always
+  null (4.2); `ordinal` of a fill and of a take, whose `block`, `logIndex` and `subIndex` say the same (3.3, 3.4);
+  `asOfBlock` of an owner's balances, which was `meta.syncedBlock` (6.1); and `inflow` of a delegate, which no Broker in
+  use sets (6.5). `v1-sdk` before v0.7.0 requires `rollback`: move a reader built on it to v0.7.0 first.
+- `GET /v1/{chain}/accounts/{owner}/rebates` computes the 24-hour APR over `L`: the mean of 24 whole hours and now, as
+  before, but never less than the value of the orders that earned the rebates, so an order that rested only between
+  whole hours counts for what it was worth when it was filled (`docs/ALGORITHMS.md` 9.1). `avgLiquidity24h` is `L`, and
+  a pair's is not the sum of its markets' (`docs/API.md` 6.4). No field changes its name or type.
+- A batch waits at most 1 s for the metadata of its tokens, all of them together. A token not read by then is served
+  with what is known, null for the rest, and `metadataBlock` null; it is read again beside the pipeline, up to 16 times
+  over about 5 h, and a later block's `tokens` holds it with what was read. A client sets every token of a block's
+  `tokens`, registered in the block or before it (`docs/SYNC.md` 5.3, `docs/API.md` 4.3). Of the response to a token's
+  call, 16 KiB are read; a longer one counts as null. The gauge `olobook_tokens_pending` counts the tokens not read yet,
+  and a token's calls count for no provider's health (`docs/SYNC.md` 3.2, 9).
+- A page of `/events` ends before the block that would take it past 16 MiB, its `next` given. A client of the stream
+  takes messages of up to 128 MiB, and reloads the snapshot for one it cannot read, or after a second close with 1009
+  at the same block (`docs/API.md` 4.2, 4.3).
+- A block whose logs a provider refuses as too big for one answer is read from its transactions' receipts. When fewer
+  than `rpc_threshold` providers can give them, the deployment pauses with the reason `block_too_big`, which an
+  `unpause` lifts (`docs/SYNC.md` 2.3, 3.6, 6.4).
+- Every read goes out in batches of at most 100 calls, the live mode's receipts included (`docs/SYNC.md` 2.5).
+- The provider probe has three new checks, `metadata gas`, `execution failures` and `metadata time`: how a provider
+  answers a token's metadata call (`docs/VERIFICATION.md` 7).
+- `/v1/health` has a new pause reason, `commit_refused` (`docs/SYNC.md` 6.4).
+- A token's metadata call names 30,000,000 gas (`docs/SYNC.md` 5.3).
+- `rpc_ws` is an array of strings, one entry per provider (`docs/CONFIG.md` 3.4). A single string is refused at the
+  start.
+- A follower refuses a stream's heartbeat without a `status`, which every release sends (`docs/SYNC.md` 7.5).
 
 ## v0.13.0
 

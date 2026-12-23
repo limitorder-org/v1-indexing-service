@@ -5,12 +5,12 @@
 //! and its answers to the step's other reads count as any other's. A read with no agreement is the step's (3.6).
 
 use alloy_primitives::B256;
-use futures_util::future::join_all;
+use futures_util::future::{BoxFuture, join_all};
 use serde_json::Value;
 
 use super::{AgreeError, Agreed, Answer, Disputed, Pool, Read, winning};
 use crate::rpc::classify::Attempt;
-use crate::rpc::provider::RpcError;
+use crate::rpc::provider::{Provider, RpcError};
 use crate::rpc::transport::RpcTransport;
 
 /// One read of a step asked together with the others (SYNC.md 3.3): its name, for the alerts and errors, and its
@@ -29,14 +29,20 @@ pub struct Joint {
 /// `usize` is the read's index in the step.
 pub type Decode<'d, V> = dyn Fn(usize, Vec<Value>) -> Result<(V, Vec<u8>), RpcError> + Sync + 'd;
 
+/// A provider's answer to a read it refused as too big, read in another way (SYNC.md 2.3, "A block refused as too
+/// big"); `usize` is the read's index in the step.
+pub type Whole<'w, T, V> =
+    dyn for<'p> Fn(&'p Provider<T>, usize) -> BoxFuture<'p, Answer<V>> + Sync + 'w;
+
 impl<T: RpcTransport> Pool<T> {
     /// Agrees on each of `reads` on its own, asked together (SYNC.md 3.3, "Reads asked together"); their agreed values
-    /// in the order of `reads`. The step errs with its first read that has no agreement, or a provider's refusal of a
-    /// range as too big, as [`Pool::agree`] does.
+    /// in the order of `reads`. A read a provider refuses as too big is asked of it again with `whole`. The step errs
+    /// with its first read that has no agreement, or, without `whole`, with that refusal, as [`Pool::agree`] does.
     pub async fn agree_each<V: Clone + Send + Disputed>(
         &self,
         reads: &[Joint],
         decode: &Decode<'_, V>,
+        whole: Option<&Whole<'_, T, V>>,
     ) -> Result<Vec<Agreed<V>>, AgreeError> {
         let threshold = self.settings.threshold.max(1);
         let order = self.healthy();
@@ -56,7 +62,7 @@ impl<T: RpcTransport> Pool<T> {
         let asked = join_all(first.iter().map(|&provider| async move {
             (
                 provider,
-                self.ask_each(provider, reads, every, decode).await,
+                self.ask_each(provider, (reads, every), decode, whole).await,
             )
         }))
         .await;
@@ -84,7 +90,7 @@ impl<T: RpcTransport> Pool<T> {
             let Some(provider) = next.next() else {
                 break;
             };
-            let answered = self.ask_each(provider, reads, &pending, decode).await;
+            let answered = (self.ask_each(provider, (reads, &pending), decode, whole)).await;
             record(&mut answers, provider, answered);
         }
         let mut agreed = Vec::with_capacity(reads.len());
@@ -93,6 +99,7 @@ impl<T: RpcTransport> Pool<T> {
             let vote = Read {
                 name: &read.name,
                 lowest: read.lowest,
+                judges_providers: true,
             };
             match hash {
                 Some(hash) => match self.settle(vote, hash, votes) {
@@ -118,9 +125,9 @@ impl<T: RpcTransport> Pool<T> {
     async fn ask_each<V>(
         &self,
         index: usize,
-        reads: &[Joint],
-        which: &[usize],
+        (reads, which): (&[Joint], &[usize]),
         decode: &Decode<'_, V>,
+        whole: Option<&Whole<'_, T, V>>,
     ) -> Vec<(usize, Answer<V>)> {
         let mut calls: Vec<(&str, Value)> = Vec::new();
         let mut counts = Vec::with_capacity(which.len());
@@ -150,30 +157,30 @@ impl<T: RpcTransport> Pool<T> {
             .batched(&calls, &|_, _| false)
             .await
             .into_iter();
-        counts
-            .into_iter()
-            .map(|(read, count)| {
-                let mut values = Vec::with_capacity(count);
-                let mut failed = None;
-                for answer in answers.by_ref().take(count) {
-                    match answer {
-                        Ok(value) => values.push(value),
-                        Err(attempt) => {
-                            failed.get_or_insert(attempt);
-                        }
+        let mut settled = Vec::with_capacity(counts.len());
+        for (read, count) in counts {
+            let mut values = Vec::with_capacity(count);
+            let mut failed = None;
+            for answer in answers.by_ref().take(count) {
+                match answer {
+                    Ok(value) => values.push(value),
+                    Err(attempt) => {
+                        failed.get_or_insert(attempt);
                     }
                 }
-                let answer = match failed {
-                    Some(attempt) => Err(attempt),
-                    None => {
-                        decode(read, values).map_err(|error| Attempt::Failed { attempts: 1, error })
-                    }
-                };
-                let name = reads.get(read).map_or("", |read| read.name.as_str());
-                self.arrived(index, name, &answer);
-                (read, answer)
-            })
-            .collect()
+            }
+            let answer = match (failed, whole) {
+                (Some(Attempt::Split { .. }), Some(whole)) => whole(&slot.provider, read).await,
+                (Some(attempt), _) => Err(attempt),
+                (None, _) => {
+                    decode(read, values).map_err(|error| Attempt::Failed { attempts: 1, error })
+                }
+            };
+            let name = reads.get(read).map_or("", |read| read.name.as_str());
+            self.arrived(index, name, &answer);
+            settled.push((read, answer));
+        }
+        settled
     }
 
     /// A read with no value of `T` votes (SYNC.md 3.6): its answers that did not fail counted as such (3.2); a
@@ -192,9 +199,7 @@ impl<T: RpcTransport> Pool<T> {
                 read: read.to_owned(),
             }
         } else {
-            AgreeError::Unavailable {
-                read: read.to_owned(),
-            }
+            self.unanswered(read, votes)
         }
     }
 }
@@ -219,6 +224,6 @@ fn split<V>(answers: &[Vec<(usize, Answer<V>)>]) -> Option<Option<u64>> {
         .flatten()
         .find_map(|(_, answer)| match answer {
             Err(Attempt::Split { hint, .. }) => Some(*hint),
-            Ok(_) | Err(Attempt::Failed { .. }) => None,
+            Ok(_) | Err(Attempt::TooBig { .. } | Attempt::Failed { .. }) => None,
         })
 }

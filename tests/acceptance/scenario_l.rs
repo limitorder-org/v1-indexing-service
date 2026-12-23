@@ -46,6 +46,7 @@ async fn reference_blocks(fixture: &Fixture, url: &str) -> BTreeMap<u64, B256> {
             cancel: CancellationToken::new(),
             held: Box::leak(Box::new(olobook_indexer::store::Held::new(&db.pool))),
             months: Box::leak(Box::default()),
+            pending: Box::leak(Box::default()),
         },
         sizer: RangeSizer::new(5_000, 100_000),
         status: CursorStatus::Backfill,

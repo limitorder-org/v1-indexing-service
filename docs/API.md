@@ -171,9 +171,13 @@ appears only when the list is read again. No order is listed twice, and none is 
 
 ### 1.8 Versioning
 
-`v1` only grows: new fields, new endpoints, new enumeration values (clients MUST accept unknown values). Anything else
-is `v2`. A client reads `/v1/info` first and refuses a service whose `protocolVersion` or `reducerVersion` it does not
-support. A new `reducerVersion` comes with a rebuilt stack and new generations (SYNC.md 7.7): a client that sees
+**`v1` is not final.** A release may add, change or remove an endpoint, a parameter, a field or a message of the
+stream. Every change a client can see is in the changelog, `CHANGELOG.md` at the repository's root, under the release
+that brings it; `/v1/info` gives the service's version. A client MUST accept a field and an enumeration value it does
+not know, and skips a message of the stream whose `type` it does not know.
+
+A client reads `/v1/info` first and refuses a service whose `protocolVersion` or `reducerVersion` it does not support.
+A new `reducerVersion` comes with a rebuilt stack and new generations (SYNC.md 7.7): a client that sees
 `meta.generation` change reloads its snapshot and drops its list cursors. A resync (SYNC.md 7.4) changes the
 generation too, under the same `reducerVersion`, and the client does the same.
 
@@ -307,7 +311,7 @@ A pool order or a batch sub-order, one incarnation:
 | `savedVsTaking` | SavedVsTaking or null | pool orders with a reference, for `f = filledTotal` |
 | `created` | `{ block, logIndex, subIndex, time, tx }` | |
 | `closed` | `{ block, logIndex, time, open }` or null | the log that ended it; `open` its open amount just before it ended, base wei: `open_before` of its last `order_events` row, the one that ended it (what a cancel returned; 0 for an order paid once filled); null when that row is not held (before `meta.historyFrom`, or in a dropped month) |
-| `pair` | `{ strategy, clone, pairId }` or null | the live pair whose leg the order is (EVENTS.md 5.6, "Pairs and legs"): a clone's pool record at a position bound to a live pair of the clone's strategy, on the pair's side for it, at the pair's tick for that side, in the pair's version; null for any other order |
+| `pair` | `{ strategy, clone, pairId }` or null | the Flip to Make pair the order is of (EVENTS.md 5.6, "An order's pair"), whether the order or the pair is live or not; null for an order of none and for a batch sub-order. In a deployment imported from a snapshot, an order created up to the import has the live pair whose leg it is, else null (STATE.md 8.6). The legs of the live pairs are 6.7's |
 
 ### 3.2 SavedVsTaking
 
@@ -320,7 +324,6 @@ values (`s < 0`, `t < 0`), the same for every `f`.
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `cursor` | cursor | |
-| `ordinal` | ordinal | |
 | `block`, `logIndex`, `subIndex`, `time` | number | |
 | `tx` | hash | |
 | `marketId`, `version` | number | |
@@ -334,13 +337,14 @@ values (`s < 0`, `t < 0`), the same for every `f`.
 | `taker`, `takerOwner` | address | the take's |
 | `selfTrade` | boolean | |
 | `rebate` | amount | per fill, ALGORITHMS.md 6 |
-| `legPair` | `{ strategy, clone, pairId }` or null | the Flip to Make pair whose leg the maker's strategy last rested at the order's position, its `legPairOf`, at the response's view (EVENTS.md 5.6, "Pairs and legs"). It is read by position and never cleared: it outlives the leg and the pair, and every order of the clone's at the position has it, one filled there before the leg came to rest too, so a fill may gain it between two reads. An open order's own pair is its `pair` (3.1). Null for a batch sub-order, a maker with no strategy, and a position it rested no leg at |
+| `pair` | `{ strategy, clone, pairId }` or null | the order's pair (3.1) |
+| `legPair` | `{ strategy, clone, pairId }` or null | the same value as `pair`; removed in the next release |
 
 ### 3.4 Take
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `cursor`, `ordinal`, `block`, `logIndex`, `time`, `tx` | | |
+| `cursor`, `block`, `logIndex`, `time`, `tx` | | |
 | `marketId`, `version` | number | |
 | `taker` | address | as logged |
 | `owner` | address | EVENTS.md 7.2 |
@@ -405,13 +409,13 @@ The block is not always finalized: a client applies `rollback` messages to it li
 | `generation` | number | required | the generation of the state the client applied: its snapshot's `x-olobook-generation` |
 | `limit` | number | 100 | blocks, 1 to 1,000 |
 
-Answers `{ meta, "rollback": Rollback | null, "blocks": BlockMessage[], "next": number | null }` from the events window
-(STATE.md 4.2). A `generation` other than `meta.generation` is `410 reload_snapshot` at once: another deployment, or
+Answers `{ meta, "blocks": BlockMessage[], "next": number | null }` from the events window (STATE.md 4.2). A
+`generation` other than `meta.generation` is `410 reload_snapshot` at once: another deployment, or
 another stack of a rebuild (SYNC.md 7.7), replays the same chain to the same `(block, hash)` pairs, but its state may
 differ. Otherwise the service decides by `(after, hash)`:
 
 1. **On its chain**: `after` is the block just before the window's first, or a block in the window, and `hash` is its
-   hash there: `rollback` is null and `blocks` start after `after`.
+   hash there: `blocks` start after `after`.
 2. **Anything else** (older than the window, or a block the service published and then rolled back, or a hash it
    never published): `410 reload_snapshot`. A client that was connected when a block was rolled back got the
    `rollback` message live (4.3); one that comes back after it reloads, since the service keeps no record of the
@@ -420,7 +424,9 @@ differ. Otherwise the service decides by `(after, hash)`:
 Then up to `limit` blocks in order; `next` is the last block's number when more follow. Every page is of the response's
 view, whatever page of a read it is: when the window's last block at or below the view's block is not the view's block
 (a rollback, and another branch's blocks at the same heights, published since the view was read), the read starts
-again from the published view, an attempt of 1.3's 20, as a read of the served state that finds it moved does.
+again from the published view, an attempt of 1.3's 20, as a read of the served state that finds it moved does. A page
+whose blocks would exceed 7's 16 MiB ends before the first that does not fit, `next` given; it has at least one block,
+whatever its size.
 
 ### 4.3 WS /v1/{chain}/stream
 
@@ -447,11 +453,22 @@ A `BlockMessage`:
 | `finalized` | boolean | whether it is at or below the finalized block when published |
 | `logs` | Log[] | the block's fetched logs, every source, in position order: every log of each transaction that has at least one log other than a `Transfer`, its F8 and F9 `Transfer`s included (the epilogue reads them, EVENTS.md 7.3, 7.4). A transaction whose only fetched logs are `Transfer`s is left out: it changes nothing (EVENTS.md 6) |
 | `senders` | `{ txHash: address }` | the transaction senders the writer read for it (EVENTS.md 7.1) |
-| `tokens` | `[{ tokenId, address, symbol, name, decimals, metadataBlock }]` | the tokens registered in this block, with the metadata the writer read (SYNC.md 5.3; each of the three null when unreadable); empty in a block that registers none |
+| `tokens` | `[{ tokenId, address, symbol, name, decimals, metadataBlock }]` | the tokens whose records this block changed, each with its metadata as it is after the block: those the block registered, and those registered before whose metadata was read since (SYNC.md 5.3). `metadataBlock` is the block the metadata was read at, null until it is, and the token then comes again in a later block's message; `symbol`, `name` and `decimals` are each null when not read yet, unreadable or not agreed. A client sets each token by its `tokenId` as a change of this block, which a `rollback` of the block undoes. Empty in a block that changes none |
 | `bookHash`, `fullHash` | hash | STATE.md 9.1, after the block |
 
 A `Log` is the RPC's: `{ address, topics: [hash], data: "0x…", logIndex, txHash, txIndex }`. Clients decode with
 `olobook-core`; EVENTS.md 3 is the decoder.
+
+**Size.** Each message is one frame, and a block's message has all the block's logs, so its size grows with the block's
+gas: at most about one byte of JSON for every 3.45 gas (the log with the most JSON for its gas is a `Transfer` of two
+topics, 326 bytes for 1,125 gas), 17 MB for a block of 60,000,000 gas. A client takes frames and messages of up to
+**128 MiB**, a block of about 460,000,000 gas; a WebSocket library's own limits are often lower (16 MiB for a frame, 64
+MiB for a message) and must be raised. A client that cannot take a message gets it again from every resume, so it
+reloads the snapshot instead, which is at the message's block or past it: at once after a message over the limit, and
+after a second failure in reading an open stream while its last applied block is the same. A connection refused, or a
+stream closed with a code other than 1009 (message too big, which a party between the two with a limit of its own sends
+for the same block each time), is no such failure. The blocks between its last applied one and the snapshot's then come
+as no message: a client that needs their fills reads them from the global fill feed (5.2).
 
 Flow control: the server keeps up to 1,000 unsent messages per connection; past that it closes the connection with code
 1013 and the client reconnects with `after`/`hash`. A writer that stops (SYNC.md 7.6) closes every stream with 1012,
@@ -509,7 +526,9 @@ alone are in its History (6.3).
 
 Query: `fills` by the matching index (SCHEMA.md 4.2). With `flips=true`, also `flips` by `flips_feed` (4.4), each from
 the cursor's key up to `limit` rows, then merged by the full key; a flip's `paid` by `order_events_owner` (4.3) in the
-flip's block.
+flip's block. Each fill's `pair` is read for its order as for an Order (3.1): the order's creating log from
+`pool_orders`, its maker's strategy from `flip_strategies`, and in that transaction a `PairSet` from
+`flip_pair_events` or a `Flipped` from `flips` (SCHEMA.md 3.5, 4.4, 4.9).
 
 ### 5.3 GET /v1/{chain}/batch-updates
 
@@ -550,8 +569,7 @@ has a book account, an order or a claimable of the owner (an order names both to
 | `internal` | amount or null | `book + claimable`; null when `book` is |
 | `locked` | amount | ALGORITHMS.md 7.2 |
 | `flipPending` | amount | ALGORITHMS.md 7.2: what a claim of the flip-pending records would pay (rebate part included) |
-| `accounts` | `[{ address, balance, readBlock, touchedBlock, current, claimable }]` | the owner's and each clone's row; `current` = `readBlock ≥ touchedBlock` (SCHEMA.md 3.7); `balance` is null when not current, never an old value; `claimable` is ALGORITHMS.md 7.1 over the account's own records (their `maker`). A record's maker has a row of both tokens of its market (a `Placed`, an Ops PLACE and a `BatchUpdated` touch them, EVENTS.md 4.6, 4.10, 4.12), so the accounts' claimables add up to `claimable` |
-| `asOfBlock` | number | `meta.syncedBlock`: a current balance read at `readBlock` holds until a later event touches it, so it is the balance at `asOfBlock` |
+| `accounts` | `[{ address, balance, readBlock, touchedBlock, current, claimable }]` | the owner's and each clone's row; `current` = `readBlock ≥ touchedBlock` (SCHEMA.md 3.7); `balance` is null when not current, never an old value, and one read at `readBlock` holds until a later event touches it, so it is the balance at `meta.syncedBlock`; `claimable` is ALGORITHMS.md 7.1 over the account's own records (their `maker`). A record's maker has a row of both tokens of its market (a `Placed`, an Ops PLACE and a `BatchUpdated` touch them, EVENTS.md 4.6, 4.10, 4.12), so the accounts' claimables add up to `claimable` |
 
 ### 6.2 GET /v1/{chain}/accounts/{owner}/orders
 
@@ -564,7 +582,7 @@ has a book account, an order or a claimable of the owner (an order names both to
 
 Answers `{ meta, "orders": Order[], "next" }`. Open orders come from the published view (every live record of the
 owner, ordered by the key of list 5); closed ones from `pool_orders` and `batch_orders` by the `*_owner_closed`
-indexes (SCHEMA.md 3.5, 3.6), merged by the key of list 6.
+indexes (SCHEMA.md 3.5, 3.6), merged by the key of list 6. Each pool order's `pair` is read as a fill's (5.2).
 
 ### 6.3 GET /v1/{chain}/accounts/{owner}/history
 
@@ -592,7 +610,7 @@ newest first by their full key:
 | `orders` | number | batch_settle: its sub-orders with fills settled |
 | `take` | Take | market, and each part of swap |
 | `swap` | `{ sender, flowsKnown, tokenIn, amountIn, payer, nativeIn, tokenOut, amountOut, recipient, nativeOut, takes: Take[] }` (ALGORITHMS.md 10.1: each side's fields null when not determined) | swap |
-| `pair` | `{ strategy, clone, pairId }` | flip, and the four `pair_*` kinds |
+| `pair` | `{ strategy, clone, pairId }` or null | fill, claim, cancel (the order's, 3.1), flip, and the four `pair_*` kinds |
 | `flip` | `{ caller, fromVersion, grownBy, legAmount, roundTrip }` (EVENTS.md 5.6: `grownBy` what the flip added to the leg, `legAmount` the leg's stored amount after it, base wei; `fromVersion` the version its fills were in) | flip |
 | `legs` | `{ bidPos, askPos, bidTick, askTick, bidAmount, askAmount }` (EVENTS.md 5.6: the amounts after a `PairSet`, before the cancels for `pair_cancelled`, base wei) | the four `pair_*` kinds |
 
@@ -620,7 +638,8 @@ by the full key:
 
 A swap row stands at its transaction's last router take. Its earlier takes are never read as rows of their own, so a
 cursor at a swap row continues below the whole swap. A Take in a row (`take`, and each of a swap's `takes`) carries
-its first 10 fills, 5.1's default.
+its first 10 fills, 5.1's default. The `pair` of a fill, claim or cancel row, and of each fill in a Take, is its
+order's, read as a fill's in the feed (5.2).
 
 ### 6.4 GET /v1/{chain}/accounts/{owner}/rebates
 
@@ -634,15 +653,15 @@ Exactly one of the pair or `market`. Answers:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `apr` | rational (8 places) or null | ALGORITHMS.md 9; null when `mean = 0` or the window is not covered |
+| `apr` | rational (8 places) or null | `rebate24h` × 365 / `L` (ALGORITHMS.md 9.1); null when `L = 0` or the window is not covered |
 | `rebate24h` | amount or null | quote wei; null when the last 24 hours are not covered (ALGORITHMS.md 1.5) |
 | `covered24h` | boolean | `historyComplete`, or `historyFrom.time ≤ now − 86,400` (ALGORITHMS.md 1.5); when false, `apr`, `rebate24h`, `cells` and `savedVsTaking24h` are null and `uncoveredReason` is `history_incomplete` |
-| `avgLiquidity24h` | rational (0 places: quote wei, floored) | the mean of 9.1, of the values of the owner's book orders and its JIT orders (9.2) |
-| `markets` | `[{ marketId, apr, rebate24h, avgLiquidity24h }]` | per market of the scope |
+| `avgLiquidity24h` | rational (0 places: quote wei, floored) | `L` of ALGORITHMS.md 9.1, what `apr` divides by: the mean of the values of the owner's book orders and its JIT orders (9.2), and never less than the value of the orders that earned the last 24 hours' rebates, weighted by those rebates; the mean alone without a rebate or when the window is not covered |
+| `markets` | `[{ marketId, apr, rebate24h, avgLiquidity24h }]` | per market of the scope, each computed over that market alone: a pair's `avgLiquidity24h` is not the sum of its markets' |
 | `cells` | 96 × `{ rebate, fills, volume }` or null | the 15-minute cells, oldest first (ALGORITHMS.md 6) |
 | `savedVsTaking24h` | SavedVsTaking or null (sums; `throughBest`, `excluded` false) | over the owner's fills of the last 24 hours, excluded orders left out |
 | `openOrders`, `openValue` | number, amount | the owner's live book orders in the scope and `V_now` (ALGORITHMS.md 9.2: their value and that of its JIT orders) |
-| `summary` | `{ savedVsTaking, rebate, orders }` | over this answer's `unclaimed` and `rows` |
+| `summary` | `{ savedVsTaking, rebate, orders }` | over this answer's `unclaimed` and `rows`; `rebate` held at `2^256 − 1` past it, as the lifetime sums are (ALGORITHMS.md 6) |
 | `lifetime` | `{ paid, unclaimed }` | quote wei, ALGORITHMS.md 6: `paid` the rebates the owner's records in the scope were ever paid (`Σ rebatePaid`, ended records included), null for a deployment imported from a snapshot, whose tables lack the records that ended before the import (a dropped month of history leaves it a number); `unclaimed` what claims of its live records in the scope would pay now (`Σ rebateUnclaimed`, the whole unclaimed group, past 7's limit too) |
 | `unclaimed` | RebateRow[] or null | the unclaimed group, whole, on the first page only (no `before`); null on later pages |
 | `unclaimedComplete` | boolean or null | false when the group has more than 10,000 rows (7) and only its first 10,000 are given; null on later pages |
@@ -680,8 +699,7 @@ and settled second [product]. Each group has its own order and is read on its ow
 
 Answers `{ meta, "brokers": [Broker] }`, the owner's clones: `{ clone, paused, createdBlock, createdTime, homeMarketId,
 strategy: { address, policy: { enabled, minEligibleFilled } } | null, delegates:
-[{ who, generation, expiry, actions, allMarkets, retired, marketPermissions: { "<id>": bool }, inflow: { "<token>": {
-remaining, set } } }] }`.
+[{ who, generation, expiry, actions, allMarkets, retired, marketPermissions: { "<id>": bool } }] }`.
 
 ### 6.6 GET /v1/{chain}/hostings/{clone}
 
@@ -696,7 +714,7 @@ remaining, set } } }] }`.
 | `mid` | rational (36 places) or null | the home market's mid now |
 | `value` | amount or null | 11.1, home market's quote wei |
 | `pnl` | signed or null | 11.3 |
-| `deposited`, `withdrawn` | `[{ tokenId, amount, valueQuote }]` | lifetime totals per token, from `hosting_totals` (ALGORITHMS.md 11.2; `valueQuote` null before the home market and for a token not of it) |
+| `deposited`, `withdrawn` | `[{ tokenId, amount, valueQuote }]` | lifetime totals per token, from `hosting_totals` (ALGORITHMS.md 11.2; `valueQuote` null before the home market, for a token not of it, and when it does not fit 256 bits) |
 | `unknownTransfers` | number | transfers that may or may not be the clone's (EVENTS.md 7.4); above 0, `pnl` is null |
 | `transfers` | `[{ cursor, block, logIndex, time, tx, tokenId, direction, amount, attributed, valueQuote }]` | newest first, paged (1.6, list 9); from `meta.historyFrom` on (the totals cover every transfer, before it too). `valueQuote` is null for a transfer made before the home market (valued in the totals when it was set) and for one not attributed |
 | `flips`, `roundTrips` | number | lifetime counts over the strategy's pairs, from the state, flips before an import included (ALGORITHMS.md 11.4) |
@@ -713,7 +731,7 @@ live pairs are state, as its brokers are, 6.5):
 | `pairId` | number | |
 | `marketId`, `version` | number | the version the pair lives in |
 | `bidPos`, `askPos`, `bidTick`, `askTick` | number | |
-| `bid`, `ask` | Order or null | the pair's leg on that side (EVENTS.md 5.6, "Pairs and legs"), an Order (3.1) with one more field, `storedAmount` (amount or null: ALGORITHMS.md 11.5); null when that leg is empty |
+| `bid`, `ask` | Order or null | the pair's leg on that side (EVENTS.md 5.6, "Pairs and legs"), an Order (3.1) with one more field, `storedAmount` (amount or null: ALGORITHMS.md 11.5); null when that leg is empty. Its `pair` is the order's own (3.1): null for an order the clone placed itself where the leg would rest |
 | `flips` | `{ bid, ask }` | its `Flipped` logs that grew its bid leg and its ask leg, over its life (ALGORITHMS.md 11.4) |
 | `roundTrips` | number | `min(bid, ask)` of `flips` |
 | `roundTrips24h` | number or null | its round trips in the last 24 hours (ALGORITHMS.md 11.4); null unless covered (ALGORITHMS.md 1.5) |
@@ -722,7 +740,8 @@ live pairs are state, as its brokers are, 6.5):
 
 Query: the strategies, their live pairs and their legs from the published view; `roundTrips24h` from `flips` by
 `flips_strategy`; a leg's stored amount from its record's `modify` rows by `order_events_pool`; `hosted` and
-`updatedTime` from `flip_pair_events` by `flip_pair_events_pair` (SCHEMA.md 4.3, 4.4, 4.9).
+`updatedTime` from `flip_pair_events` by `flip_pair_events_pair` (SCHEMA.md 4.3, 4.4, 4.9); each leg's `pair` as an
+Order's (5.2).
 
 ## 7. Limits
 

@@ -5,24 +5,30 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use super::chain::{Deployment, Fork};
 use super::pg::TestDb;
 use super::recorder::Recorder;
 use super::runs::{
-    Service, Way, assert_equal, config, deployment_config, history_from, live_counts, outcome,
-    snapshot_block, verify, wait_for_block, wait_for_finalized,
+    LiveCounts, Service, Way, assert_equal, config, deployment_config, history_from, live_counts,
+    outcome, snapshot_block, tokens_pending, verify, wait_for_block, wait_for_finalized,
 };
 use super::scenario::Scenario;
 
 /// The fork's finality lag: `2 × SLOTS` blocks, as the acceptance chain's (tests/acceptance/fixtures/params.json).
 const SLOTS: u64 = 2;
 
-/// What a run that passed reports: the head it ended at, the blocks it compared, the block of the snapshot its
-/// processes imported (none for a replay from the start blocks), and the first block they hold history from.
+/// How long the run mines for the tokens whose metadata is pending (`settle`).
+const SETTLE: Duration = Duration::from_secs(60);
+
+/// What a run that passed reports: the head it ended at, the blocks it compared, the empty blocks it mined while a
+/// token's metadata was pending, before the scenario and after it, the block of the snapshot its processes imported
+/// (none for a replay from the start blocks), and the first block they hold history from.
 pub(crate) struct Report {
     pub(crate) head: u64,
     pub(crate) compared: usize,
+    pub(crate) waited: [u64; 2],
     pub(crate) snapshot: Option<u64>,
     pub(crate) history_from: u64,
 }
@@ -79,17 +85,22 @@ pub(crate) async fn run(
         &dir.join("reference.log"),
     )
     .await;
+    // a token of the history may be pending too, and the reference, once stopped, reads none
+    let both = [&follower, &reference];
+    served(&fork, dep, &both).await;
+    let before = settle(&fork, dep, &both).await;
     let start = fork.head().await;
-    for run in [&follower, &reference] {
-        wait_for_block(run.base(), dep.chain_id, (start.0, &start.1)).await;
-    }
     let recorders = [&follower, &reference].map(|run| Recorder::start(run.base(), dep.chain_id));
     for recorder in &recorders {
         recorder.loaded().await;
     }
+    let counts = [
+        live_counts(&follower.metrics).await,
+        live_counts(&reference.metrics).await,
+    ];
     // the reference syncs the scenario's blocks only once they are mined, by catch-up rounds
     reference.service.pause();
-    let record = mine(&fork, dep, &[follower.base()]).await;
+    let (record, after) = mine(&fork, dep, &[&follower]).await;
     std::fs::write(dir.join("run.txt"), &record).unwrap();
     reference.service.resume();
     let head = fork.head().await;
@@ -98,8 +109,9 @@ pub(crate) async fn run(
     for run in [&follower, &reference] {
         wait_for_finalized(run.base(), dep.chain_id, finalized).await;
     }
+    check_settled([&follower, &reference]).await;
     let compared = compare(&recorders, start.0);
-    check_paths((&follower.metrics, &reference.metrics), head.0 - start.0).await;
+    check_paths([&follower, &reference], &counts, head.0 - start.0).await;
     let (verified, verdict) = verify(binary, &follower.config, dep.chain_id, follower.base()).await;
     let history_from = check_history(follower.base(), dep, snapshot).await;
     std::fs::write(dir.join("verify.txt"), &verdict).unwrap();
@@ -114,6 +126,7 @@ pub(crate) async fn run(
     Report {
         head: head.0,
         compared,
+        waited: [before, after],
         snapshot,
         history_from,
     }
@@ -151,9 +164,9 @@ async fn check_outcomes(dep: &Deployment, [follower, reference]: [&Run; 2]) {
     );
 }
 
-/// Mines the scenario, each block once the `live` processes serve the one before, then the finality lag's empty blocks.
-/// Its record.
-async fn mine(fork: &Fork, dep: &Deployment, live: &[&str]) -> String {
+/// Mines the scenario, each block once the `live` processes serve the one before, then empty blocks while one of them
+/// has a token pending (`settle`), then the finality lag's empty blocks. Its record, and how many `settle` mined.
+async fn mine(fork: &Fork, dep: &Deployment, live: &[&Run]) -> (String, u64) {
     let mut scenario = Scenario::new(fork, dep).await;
     let mut record = String::new();
     while let Some(step) = scenario.next(fork).await {
@@ -169,26 +182,68 @@ async fn mine(fork: &Fork, dep: &Deployment, live: &[&str]) -> String {
             step.what
         );
     }
+    let waited = settle(fork, dep, live).await;
     for _ in 0..2 * SLOTS {
         fork.mine(&[]).await;
     }
     served(fork, dep, live).await;
-    record
+    (record, waited)
 }
 
-/// Waits until every process at `live` serves the fork's head; its number.
-async fn served(fork: &Fork, dep: &Deployment, live: &[&str]) -> u64 {
+/// Mines an empty block a second, each once the `live` processes serve the one before, while one of them has a token
+/// whose metadata is pending (SYNC.md 5.3): a token's first read goes through the fork to the provider and can outlast
+/// the second a batch gives it, and what is read later comes only with a later block. How many it mined.
+async fn settle(fork: &Fork, dep: &Deployment, live: &[&Run]) -> u64 {
+    let (mut mined, since) = (0, Instant::now());
+    while pending(live).await > 0 {
+        assert!(
+            since.elapsed() <= SETTLE,
+            "olobook_tokens_pending is not 0 after {SETTLE:?} and {mined} empty blocks: a token's metadata is not read"
+        );
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        fork.mine(&[]).await;
+        served(fork, dep, live).await;
+        mined += 1;
+    }
+    mined
+}
+
+/// The tokens pending in the processes of `runs`, summed.
+async fn pending(runs: &[&Run]) -> u64 {
+    let mut sum = 0;
+    for run in runs {
+        sum += tokens_pending(&run.metrics).await;
+    }
+    sum
+}
+
+/// The follower and the reference hold every token's metadata, so that their states can be the same: the reference
+/// reads the new market's token from what the fork has of it since the follower's reads, within its batch's second.
+async fn check_settled([follower, reference]: [&Run; 2]) {
+    for (run, name) in [(follower, "follower"), (reference, "reference")] {
+        assert_eq!(
+            tokens_pending(&run.metrics).await,
+            0,
+            "the {name}'s olobook_tokens_pending at the last block"
+        );
+    }
+}
+
+/// Waits until every process of `live` serves the fork's head; its number.
+async fn served(fork: &Fork, dep: &Deployment, live: &[&Run]) -> u64 {
     let (number, hash) = fork.head().await;
-    for base in live {
-        wait_for_block(base, dep.chain_id, (number, &hash)).await;
+    for run in live {
+        wait_for_block(run.base(), dep.chain_id, (number, &hash)).await;
     }
     number
 }
 
 /// The follower applied the `mined` blocks in the live mode by the per-block fetch, with no handover to catch-up mode;
-/// the reference applied none in the live mode, and handed over once, at its resume (SYNC.md 9, 10.1, 10.4).
-async fn check_paths((follower, reference): (&str, &str), mined: u64) {
-    let (ours, theirs) = (live_counts(follower).await, live_counts(reference).await);
+/// the reference applied none in the live mode, and handed over once, at its resume (SYNC.md 9, 10.1, 10.4): what each
+/// one's counts grew by since `before`, when the reference was stopped.
+async fn check_paths([follower, reference]: [&Run; 2], before: &[LiveCounts; 2], mined: u64) {
+    let ours = grown(live_counts(&follower.metrics).await, &before[0]);
+    let theirs = grown(live_counts(&reference.metrics).await, &before[1]);
     assert_eq!(
         (ours, theirs),
         (
@@ -197,6 +252,20 @@ async fn check_paths((follower, reference): (&str, &str), mined: u64) {
         ),
         "the follower's blocks by the per-block fetch, the reference's by catch-up rounds alone"
     );
+}
+
+/// What each of `after`'s counts is above its value in `before`, one that did not grow left out.
+fn grown(after: LiveCounts, before: &LiveCounts) -> LiveCounts {
+    let above = |after: BTreeMap<String, u64>, before: &BTreeMap<String, u64>| {
+        (after.into_iter())
+            .map(|(reason, n)| {
+                let was = before.get(&reason).copied().unwrap_or(0);
+                (reason, n - was)
+            })
+            .filter(|(_, n)| *n > 0)
+            .collect()
+    };
+    (above(after.0, &before.0), above(after.1, &before.1))
 }
 
 /// Every block the reference (the second of `recorders`, after the follower) published above `start`, the follower

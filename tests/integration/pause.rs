@@ -97,3 +97,48 @@ async fn a_pause_is_fenced_spares_a_resync_and_only_rpc_unavailable_lifts_itself
         "a resync is never paused over"
     );
 }
+
+/// The error PostgreSQL gives `sql`.
+async fn refused(db: &TestDb, sql: &'static str) -> StoreError {
+    StoreError::from(sqlx::query(sql).execute(&db.pool).await.unwrap_err())
+}
+
+/// Spec: SYNC 6.2 (an error of SQLSTATE class 22, 23 or 54, or a value that does not fit its column before it is sent,
+/// refuses the batch's data; any other error is retried)
+#[tokio::test]
+async fn a_data_exception_a_constraint_and_a_limit_refuse_the_data() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    use olobook_indexer::pipeline::pause::refuses_data;
+    // 22021: the text PostgreSQL cannot hold
+    let zero = sqlx::query("SELECT $1::text")
+        .bind("A\0B")
+        .execute(&db.pool)
+        .await
+        .unwrap_err();
+    assert!(refuses_data(&StoreError::from(zero)));
+    assert!(refuses_data(&refused(&db, "SELECT 1 / 0").await));
+    sqlx::query("CREATE TABLE refusing (n integer CHECK (n > 0))")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert!(refuses_data(
+        &refused(&db, "INSERT INTO refusing VALUES (0)").await
+    ));
+    assert!(refuses_data(
+        &refused(&db, "SELECT repeat('x', 1073741824)").await
+    ));
+    assert!(refuses_data(&StoreError::Column(
+        "incarnation",
+        "does not fit".to_owned()
+    )));
+    // a statement that does not parse (42601), a lost connection, a fenced writer: not the batch's data
+    assert!(!refuses_data(&refused(&db, "SELEC 1").await));
+    assert!(!refuses_data(&StoreError::Database(
+        sqlx::Error::PoolTimedOut
+    )));
+    assert!(!refuses_data(&StoreError::Fenced { dep: 1, epoch: 1 }));
+    assert_eq!(PauseReason::CommitRefused.as_str(), "commit_refused");
+    assert_eq!(PauseReason::BlockTooBig.as_str(), "block_too_big");
+}

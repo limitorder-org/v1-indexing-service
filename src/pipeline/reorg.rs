@@ -96,10 +96,11 @@ pub async fn roll_back<T: RpcTransport>(
     let undo = undone
         .iter()
         .map(|block| {
+            // none in the journal, or one that breaks an invariant: a defect, which stops the rollback
             state
                 .undo_record(*block)
                 .map(|record| (*block, record))
-                .ok_or_else(|| BatchError::Journal(format!("no undo record of block {block}")))
+                .map_err(|error| BatchError::Journal(error.to_string()))
         })
         .collect::<Result<Vec<(u64, UndoRecord)>, BatchError>>()?;
     // the cursor of the lowest undone block's record: the fork point's block, hash and time
@@ -142,6 +143,8 @@ pub async fn roll_back<T: RpcTransport>(
         .rollback_to(to)
         .map_err(|error| BatchError::Publish(error.to_string()))?;
     publish(context, &target, hash)?;
+    // SYNC.md 5.3: a token whose metadata the blocks undone set is pending again
+    context.follow_pending(state, (block, Some(hash)));
     // a rollback undoes the blocks above its target
     crate::metrics::reorg(
         &crate::metrics::chain(context.deployment.config.chain_id),

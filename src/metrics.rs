@@ -149,6 +149,12 @@ pub fn live_mode(chain: &str, live: bool) {
     gauge!("olobook_live_mode", "chain" => chain.to_owned()).set(if live { 1.0 } else { 0.0 });
 }
 
+/// `olobook_tokens_pending`: the tokens whose metadata is not read yet (SYNC.md 5.3).
+pub fn tokens_pending(chain: &str, tokens: usize) {
+    let tokens = u64::try_from(tokens).unwrap_or(u64::MAX);
+    gauge!("olobook_tokens_pending", "chain" => chain.to_owned()).set(value(tokens));
+}
+
 /// `olobook_live_handovers_total{reason}`: `lag`, `queue` or `failure` (SYNC.md 10.1).
 pub fn live_handover(chain: &str, reason: &'static str) {
     counter!("olobook_live_handovers_total", "chain" => chain.to_owned(), "reason" => reason)

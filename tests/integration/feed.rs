@@ -66,10 +66,34 @@ fn expected_keys(feed: &Value) -> Vec<Key> {
         .collect()
 }
 
+/// Every fill a take embeds (API.md 3.4) names the pair its row of the feed does, an order of a pair's among them.
+async fn takes_name_the_same_pairs(base: &str, fills: &Value) {
+    let key = |f: &Value| {
+        (
+            f["block"].as_u64(),
+            f["logIndex"].as_u64(),
+            f["subIndex"].as_u64(),
+        )
+    };
+    let (status, page) = get(&format!("{base}/v1/31337/takes?limit=1000")).await;
+    assert_eq!(status, 200, "{page}");
+    let mut named = 0;
+    for take in page["takes"].as_array().unwrap() {
+        for fill in take["fills"].as_array().unwrap() {
+            let listed = (fills.as_array().unwrap().iter())
+                .find(|f| key(f) == key(fill))
+                .unwrap();
+            assert_eq!(fill["pair"], listed["pair"], "{fill}");
+            named += usize::from(!fill["pair"].is_null());
+        }
+    }
+    assert!(named > 0, "scenario A's takes fill orders of its pair");
+}
+
 /// Spec: API 5.2 (`flips=true`: one list of the fills and the flips in log order, `limit` counting both, `next` the last
 /// row's cursor of either kind; without it `flips` is null and the fills are the same), 1.6 (list 10: every row's
 /// cursor resumes after it, a page boundary skips and repeats none; oldest first, an empty page's `next` is the
-/// request's cursor), 3.3 (`legPair`), 3.5 (every field of a Flip, and no other); ACCEPTANCE 2 ("Fills and flips")
+/// request's cursor), 3.3 (`pair`, `legPair`), 3.4 (a take's fills), 3.5 (every field of a Flip, and no other); ACCEPTANCE 2 ("Fills and flips")
 #[tokio::test]
 async fn the_feed_lists_the_fills_and_the_flips_as_one_list() {
     let Some(db) = TestDb::new().await else {
@@ -135,6 +159,7 @@ async fn the_feed_lists_the_fills_and_the_flips_as_one_list() {
         assert_eq!(keys(&page), of, "from block {from}");
     }
 
+    takes_name_the_same_pairs(&base, &whole["fills"]).await;
     let (_, alone) = get(&format!("{url}?fromBlock=0&limit=1000")).await;
     assert_eq!(alone["flips"], Value::Null, "not asked for");
     assert_eq!(uncursored(&alone["fills"]), uncursored(&whole["fills"]));

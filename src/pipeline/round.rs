@@ -219,6 +219,7 @@ impl<T: RpcTransport> Pipeline<'_, T> {
             .publisher
             .update_view(|view| view.status = status);
         crate::metrics::paused(&crate::metrics::chain(deployment.config.chain_id), false);
+        self.context.pending.pause(false);
         self.unavailable = false;
         tracing::info!(
             dep = deployment.dep,
@@ -235,6 +236,8 @@ impl<T: RpcTransport> Pipeline<'_, T> {
         let mut conn = self.context.held.take().await?;
         let paused = cursor::pause(&mut conn, deployment.dep, deployment.epoch, &row).await?;
         self.context.held.give_back(conn);
+        // SYNC.md 5.3: no token is read while the deployment is paused
+        self.context.pending.pause(true);
         if paused {
             (self.context.publisher).update_view(|view| view.status = CursorStatus::Paused);
             crate::metrics::paused(&crate::metrics::chain(deployment.config.chain_id), true);

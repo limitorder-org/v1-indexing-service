@@ -1,7 +1,7 @@
 //! The history lists (API.md 5.1, 5.2) and their objects (3.3 Fill, 3.4 Take, 3.5 Flip): a page of rows read in the
 //! order of the list's full key at the response's view (1.3), its cursors (1.6), each fill's base, quote and rebate from
-//! the olobook-core derived layer at the served state (ALGORITHMS.md 6, 10) and its pair from that state's bindings
-//! (EVENTS.md 5.6). With `flips=true` the global fill feed is one list of the fills and the flips.
+//! the olobook-core derived layer at the served state (ALGORITHMS.md 6, 10) and its pair, its order's (EVENTS.md 5.6,
+//! "An order's pair"; `order_pairs`). With `flips=true` the global fill feed is one list of the fills and the flips.
 
 use alloy_primitives::Address;
 use axum::extract::{Path, Query, State};
@@ -17,10 +17,10 @@ use std::sync::Arc;
 use super::cursor::{Direction, List, Scope, filter_of};
 use super::error::ApiError;
 use super::list::{
-    Canonical, PageOf, cut, generation, hex_address, key_of, limits, next, ordinal, page_of,
-    signed, small,
+    Canonical, PageOf, cut, generation, hex_address, key_of, limits, next, page_of, signed, small,
 };
 use super::meta::{Attempts, Meta, Needs, at_one_view, at_view, consistent};
+use super::order_pairs::{Pairs, Record, pair_json};
 use super::params::Params;
 use super::server::json_response;
 use super::state::{ApiState, Served};
@@ -55,28 +55,9 @@ pub const FILLS_PARAMS: &[&str] = &[
 const DEFAULT_FILLS: u64 = 10;
 const MAX_FILLS: u64 = 100;
 
-/// A Fill's `legPair` (API.md 3.3): the pair whose leg the maker's strategy last rested at the order's position, the
-/// binding of EVENTS.md 5.6; null for a batch sub-order, a maker with no strategy and a position it rested no leg at.
-fn leg_pair(state: &DeploymentState, fill: &FillRow) -> Value {
-    let RowOrder::Pool { pos } = fill.order else {
-        return Value::Null;
-    };
-    let book = state.book();
-    let Some(strategy) = book.broker(fill.maker).and_then(|b| b.strategy) else {
-        return Value::Null;
-    };
-    book.binding((strategy, fill.market_id, fill.version, pos))
-        .map_or(Value::Null, |id| pair_json(strategy, fill.maker, id))
-}
-
-/// A Flip to Make pair as a row names it: `{ strategy, clone, pairId }`.
-fn pair_json(strategy: Address, clone: Address, pair_id: u32) -> Value {
-    json!({ "strategy": hex_address(strategy), "clone": hex_address(clone), "pairId": pair_id })
-}
-
-/// A Fill (API.md 3.3).
+/// A Fill (API.md 3.3); `pairs` the response's.
 pub(super) fn fill_json(
-    state: &DeploymentState,
+    (state, pairs): (&DeploymentState, &Pairs),
     fill: &FillRow,
     take: &TakeOf,
     cursor: String,
@@ -87,9 +68,9 @@ pub(super) fn fill_json(
         RowOrder::Pool { pos } => ("pool", Some(pos.0), None, None),
         RowOrder::Batch { slot, idx } => ("batch", None, Some(slot.0), Some(idx)),
     };
+    let pair = Record::filled(fill).map_or(Value::Null, |record| pairs.of(state, record));
     Ok(json!({
         "cursor": cursor,
-        "ordinal": ordinal(fill.block_number, fill.log_index, fill.sub_index),
         "block": fill.block_number,
         "logIndex": fill.log_index,
         "subIndex": fill.sub_index,
@@ -116,7 +97,8 @@ pub(super) fn fill_json(
         "takerOwner": hex_address(take.owner),
         "selfTrade": fill.self_trade,
         "rebate": fill_rebate(state, fill).map_err(derived)?.to_string(),
-        "legPair": leg_pair(state, fill),
+        "pair": pair,
+        "legPair": pair,
     }))
 }
 
@@ -192,7 +174,6 @@ fn take_json(served: &Served, take: &TakeRow, cursor: String, fills: Vec<Value>)
     let router = chain.router.as_ref().map(|s| s.address.0);
     json!({
         "cursor": cursor,
-        "ordinal": ordinal(take.block_number, take.log_index, 0),
         "block": take.block_number,
         "logIndex": take.log_index,
         "time": take.block_time,
@@ -268,7 +249,7 @@ fn take_bound(page: &PageOf, key: Option<Vec<u64>>, floor: i64) -> Result<Bound,
 
 /// A take as a Take object with its first fills (API.md 3.4), its cursor `scope`'s, each fill's the take's fill list's.
 pub(super) fn take_object(
-    (served, state): (&Served, &DeploymentState),
+    (served, state, pairs): (&Served, &DeploymentState, &Pairs),
     take: &TakeRow,
     first: &std::collections::BTreeMap<(u64, u32), Vec<FillRow>>,
     scope: &Scope,
@@ -289,7 +270,7 @@ pub(super) fn take_object(
                 u64::from(f.log_index),
                 u64::from(f.sub_index),
             ];
-            fill_json(state, f, &of, fill_scope.encode(&key))
+            fill_json((state, pairs), f, &of, fill_scope.encode(&key))
         })
         .collect::<Result<Vec<_>, _>>()?;
     let cursor = scope.encode(&[take.block_number, u64::from(take.log_index)]);
@@ -315,12 +296,15 @@ pub(super) fn all_takes(generation: u64) -> Scope {
 fn render_takes(
     (served, meta): (&Served, &Meta),
     rows: &[TakeRow],
-    first: &std::collections::BTreeMap<(u64, u32), Vec<FillRow>>,
+    (first, pairs): (
+        &std::collections::BTreeMap<(u64, u32), Vec<FillRow>>,
+        &Pairs,
+    ),
     scope: &Scope,
 ) -> Result<Vec<Value>, ApiError> {
     at_view(&served.publisher, meta, |s| {
         rows.iter()
-            .map(|take| take_object((served, s), take, first, scope))
+            .map(|take| take_object((served, s, pairs), take, first, scope))
             .collect::<Result<Vec<_>, ApiError>>()
     })?
 }
@@ -387,8 +371,15 @@ async fn takes_at(
     let first = read_takes::first_fills(&mut tx, served.target.dep, &keys, fills)
         .await
         .map_err(store)?;
+    let records = first.values().flatten().filter_map(Record::filled);
+    let pairs = Pairs::read(
+        &mut tx,
+        (&served.publisher, &meta, served.target.dep),
+        records,
+    )
+    .await?;
     drop(tx);
-    let mut takes = render_takes((served, &meta), &rows, &first, &scope)?;
+    let mut takes = render_takes((served, &meta), &rows, (&first, &pairs), &scope)?;
     let more = cut(&mut rows, &mut takes, 0) || more;
     let last = rows
         .last()
@@ -539,13 +530,18 @@ async fn fills_at(
         rows.extend(more.into_iter().map(FeedRow::Flip));
         rows.sort_unstable_by_key(FeedRow::key);
     }
+    let records = rows.iter().filter_map(|row| match row {
+        FeedRow::Fill(f, _) => Record::filled(f),
+        FeedRow::Flip(_) => None,
+    });
+    let pairs = Pairs::read(&mut tx, (&served.publisher, &meta, dep), records).await?;
     drop(tx);
     let more = rows.len() > limit;
     rows.truncate(limit);
     let mut json = at_view(&served.publisher, &meta, |s| {
         rows.iter()
             .map(|row| match row {
-                FeedRow::Fill(f, of) => fill_json(s, f, of, scope.encode(&row.key())),
+                FeedRow::Fill(f, of) => fill_json((s, &pairs), f, of, scope.encode(&row.key())),
                 FeedRow::Flip(f) => Ok(flip_json(f, scope.encode(&row.key()))),
             })
             .collect::<Result<Vec<Value>, ApiError>>()

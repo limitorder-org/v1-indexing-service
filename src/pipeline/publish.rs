@@ -4,21 +4,19 @@
 
 use alloy_primitives::B256;
 use olobook_core::state::DeploymentState;
-use std::collections::BTreeMap;
 
 use super::batch::{BatchError, Committed};
+use super::chain_reads::BlockTokens;
 use crate::apply::AppliedBlock;
 use crate::store::cursor::NewCursor;
-use crate::view::{
-    BlockMessage, FinalizedMessage, MessageLog, MessageToken, PublishedView, Publisher,
-};
+use crate::view::{BlockMessage, FinalizedMessage, MessageLog, PublishedView, Publisher};
 
 /// Publishes the batch committed at `cursor`; `finalized_before` the finalized block before it, `head` the round's head.
 pub fn publish(
     publisher: &Publisher,
     state: &mut DeploymentState,
     applied: &[AppliedBlock],
-    tokens: &BTreeMap<u64, Vec<MessageToken>>,
+    tokens: &BlockTokens,
     (cursor, finalized_before, head): (&NewCursor, u64, u64),
 ) -> Result<Committed, BatchError> {
     if applied.is_empty() {
@@ -67,11 +65,7 @@ pub fn publish(
 }
 
 /// The batch's block messages (API.md 4.3), each final when at or below `finalized`.
-fn messages(
-    applied: &[AppliedBlock],
-    tokens: &BTreeMap<u64, Vec<MessageToken>>,
-    finalized: u64,
-) -> Vec<BlockMessage> {
+fn messages(applied: &[AppliedBlock], tokens: &BlockTokens, finalized: u64) -> Vec<BlockMessage> {
     applied
         .iter()
         .map(|block| BlockMessage {

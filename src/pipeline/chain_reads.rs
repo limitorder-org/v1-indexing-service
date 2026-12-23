@@ -1,17 +1,20 @@
 //! The chain reads before a batch commits (SYNC.md 6.1 steps 1 to 3): the balance reads of 5.1 and the
-//! reconciliation of 5.4, in `live` or with `reconcile_in_backfill`; the token metadata of 5.3. Each read is agreed and
-//! pinned by a block's hash: the balances by the batch's last block, the metadata by the round's head; what it reads is
-//! written into the state as changes of the block the section names, which leaves every hash as it was (STATE.md
-//! 9.1).
+//! reconciliation of 5.4, in `live` or with `reconcile_in_backfill`; the token metadata of 5.3, within its bound. Each
+//! read is agreed and pinned by a block's hash: the balances by the batch's last block, the metadata by the round's
+//! head; what it reads is written into the state as changes of the block the section names, which leaves every hash as
+//! it was (STATE.md 9.1).
 
-use alloy_primitives::Address;
+use alloy_primitives::{Address, B256};
+use olobook_core::protocol::ids::TokenId;
 use olobook_core::state::types::Account;
-use olobook_core::state::{DeploymentState, Flows};
+use olobook_core::state::{DeploymentState, Flows, TokenMetadata};
 use std::collections::{BTreeMap, BTreeSet};
+use tokio::time::{Instant, timeout_at};
 
 use super::balances::{self, Pair};
 use super::batch::BatchError;
-use super::metadata;
+use super::metadata::{self, Fields};
+use super::pending::Key;
 use super::reconcile::{self, Outcome, Window};
 use crate::apply::AppliedBlock;
 use crate::rpc::RpcTransport;
@@ -64,11 +67,8 @@ pub async fn balances_and_reconcile<T: RpcTransport>(
     let mut flows = Flows::new();
     for block in applied {
         for (pair, flow) in &block.output.flows {
-            flows
-                .entry(*pair)
-                .or_default()
-                .add(flow)
-                .map_err(|error| BatchError::Journal(error.to_string()))?;
+            // a sum past 256 bits is held and leaves the pair `skipped_unknown` (SYNC.md 5.4)
+            flows.entry(*pair).or_default().add(flow);
         }
     }
     let window = Window {
@@ -112,44 +112,93 @@ pub enum MetadataAt {
     Block,
 }
 
-/// SYNC.md 5.3: each registered token's metadata, read where `at` says (at the round's agreed head, its hash agreed
-/// when a block of the batch registers a token; in the live mode at the registering block's hash, once it is applied),
-/// set in the block that registered it. Returns each block's registered tokens for its message.
+/// Each block's tokens for its message (API.md 4.3 `tokens`).
+pub type BlockTokens = BTreeMap<u64, Vec<MessageToken>>;
+
+/// SYNC.md 5.3: the metadata of each token `applied` registers, read where `at` says (at the round's agreed head, its
+/// hash agreed when a block of the batch registers a token; in the live mode at the registering block's hash, once it
+/// is applied) within [`metadata::BOUND`], set in the block that registered it: a token with a field open by then is
+/// pending. The `settled` tokens, pending ones read since, are set in the batch's last block; one that the state no
+/// longer holds as it was read for, after a rollback, is dropped. Every block changed is one of the batch, neither
+/// committed nor published yet: a change of any other would reach neither the database nor a follower. Returns each
+/// block's tokens for its message. No read of it fails the batch.
 pub async fn token_metadata<T: RpcTransport>(
     rpc: &Pool<T>,
     state: &mut DeploymentState,
     applied: &[AppliedBlock],
-    at: MetadataAt,
-) -> Result<BTreeMap<u64, Vec<MessageToken>>, BatchError> {
-    let mut tokens: BTreeMap<u64, Vec<MessageToken>> = BTreeMap::new();
-    if applied
+    (at, settled): (MetadataAt, Vec<(Key, TokenMetadata)>),
+) -> Result<BlockTokens, BatchError> {
+    let mut tokens = BlockTokens::new();
+    let registered: Vec<(&AppliedBlock, TokenId, Address)> = applied
         .iter()
-        .all(|block| block.output.registered.is_empty())
-    {
-        return Ok(tokens);
+        .flat_map(|block| {
+            let registered = block.output.registered.iter();
+            registered.map(move |(token_id, address)| (block, *token_id, *address))
+        })
+        .collect();
+    let read = registered_metadata(rpc, &registered, at).await;
+    for ((block, token_id, address), metadata) in registered.into_iter().zip(read) {
+        set(
+            state,
+            &mut tokens,
+            block.number,
+            (token_id, address, metadata),
+        )?;
     }
-    let head = match at {
-        MetadataAt::Head(head) => {
-            Some((head, rpc.agree_hash(head).await.map_err(BatchError::Read)?))
-        }
-        MetadataAt::Block => None,
-    };
-    for block in applied {
-        let (number, hash) = head.unwrap_or((block.number, block.hash));
-        for (token_id, address) in &block.output.registered {
-            let metadata = metadata::agreed(rpc, *address, hash, number).await?;
-            tokens.entry(block.number).or_default().push(MessageToken {
-                token_id: token_id.0,
-                address: *address,
-                symbol: metadata.symbol.clone(),
-                name: metadata.name.clone(),
-                decimals: metadata.decimals,
-                metadata_block: metadata.block,
-            });
-            state
-                .set_token_metadata(*token_id, metadata)
-                .map_err(|error| BatchError::Journal(error.to_string()))?;
+    if let Some(last) = applied.last() {
+        for (key, metadata) in settled {
+            if key.is_pending_in(state) {
+                let token = (key.id, key.address, metadata);
+                set(state, &mut tokens, last.number, token)?;
+            }
         }
     }
     Ok(tokens)
+}
+
+/// The metadata of the tokens `registered`, in their order, within [`metadata::BOUND`]; all pending when the head they
+/// are read at is not agreed by then.
+async fn registered_metadata<T: RpcTransport>(
+    rpc: &Pool<T>,
+    registered: &[(&AppliedBlock, TokenId, Address)],
+    at: MetadataAt,
+) -> Vec<TokenMetadata> {
+    if registered.is_empty() {
+        return Vec::new();
+    }
+    let started = Instant::now();
+    let until = started.checked_add(metadata::BOUND).unwrap_or(started);
+    let head = match at {
+        MetadataAt::Head(head) => match timeout_at(until, rpc.agree_hash(head)).await {
+            Ok(Ok(hash)) => Some((head, hash)),
+            Ok(Err(_)) | Err(_) => {
+                return vec![Fields::OPEN.metadata(0); registered.len()];
+            }
+        },
+        MetadataAt::Block => None,
+    };
+    let asked: Vec<(Address, u64, B256)> = (registered.iter())
+        .map(|(block, _, address)| {
+            let (number, hash) = head.unwrap_or((block.number, block.hash));
+            (*address, number, hash)
+        })
+        .collect();
+    metadata::batch(rpc, &asked, until).await
+}
+
+/// Sets a token's metadata as a change of block `block`, whose message then has the token.
+fn set(
+    state: &mut DeploymentState,
+    tokens: &mut BlockTokens,
+    block: u64,
+    (token_id, address, metadata): (TokenId, Address, TokenMetadata),
+) -> Result<(), BatchError> {
+    if metadata.block == 0 {
+        tracing::info!(token = %address, token_id = token_id.0, block, "token metadata not read in time: pending");
+    }
+    let token = MessageToken::new(token_id, address, &metadata);
+    tokens.entry(block).or_default().push(token);
+    state
+        .set_token_metadata(block, token_id, metadata)
+        .map_err(|error| BatchError::Journal(error.to_string()))
 }

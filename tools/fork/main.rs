@@ -104,10 +104,11 @@ async fn main() {
     let snapshot = report
         .snapshot
         .map_or_else(|| "null".to_owned(), |at| at.to_string());
+    let waited: u64 = report.waited.iter().sum();
     let json = format!(
         "{{\"chain\":\"{}\",\"forkBlock\":{block},\"snapshotBlock\":{snapshot},\"historyFrom\":{},\"head\":{},\
-         \"blocksCompared\":{},\"verified\":true}}\n",
-        dep.name, report.history_from, report.head, report.compared
+         \"blocksCompared\":{},\"blocksWaited\":{},\"verified\":true}}\n",
+        dep.name, report.history_from, report.head, report.compared, waited
     );
     std::fs::write(dir.join("report.json"), &json).unwrap();
     let start = report.snapshot.map_or_else(

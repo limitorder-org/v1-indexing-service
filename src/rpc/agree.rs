@@ -44,6 +44,13 @@ pub enum AgreeError {
         /// The read.
         read: String,
     },
+    /// One block's logs and a receipt of it refused as too big by so many providers that fewer than `T` are left
+    /// (SYNC.md 3.6, "The block is too big").
+    #[error("block {block} is refused as too big")]
+    TooBig {
+        /// The block.
+        block: u64,
+    },
     /// Too few healthy providers answered (SYNC.md 3.6, "the list ran out").
     #[error("too few healthy providers answered {read}")]
     Unavailable {
@@ -314,11 +321,11 @@ impl<T: RpcTransport> Pool<T> {
 
     /// Provider `index`'s `answer` to `read`, counted as it arrives when it failed (SYNC.md 3.2); one that did not
     /// counts once the read knows whether it agreed (`settle`), and a range refused as too big, which the range sizer
-    /// reads in parts (2.2), counts as nothing.
+    /// reads in parts (2.2), or a block refused so in every way (2.3), counts as nothing.
     fn arrived<V>(&self, index: usize, read: &str, answer: &Answer<V>) {
         match answer {
             Err(Attempt::Failed { .. }) => self.answered(index, true, read),
-            Ok(_) | Err(Attempt::Split { .. }) => {}
+            Ok(_) | Err(Attempt::Split { .. } | Attempt::TooBig { .. }) => {}
         }
     }
 
@@ -387,7 +394,7 @@ impl<T: RpcTransport> Pool<T> {
         let first: Vec<usize> = next.by_ref().take(threshold).collect();
         let mut answers: Vec<(usize, Answer<V>)> = join_all(first.iter().map(|&index| {
             let ask = &ask;
-            async move { (index, self.ask_one(index, name, ask).await) }
+            async move { (index, self.ask_one(index, read, ask).await) }
         }))
         .await;
         loop {
@@ -402,25 +409,32 @@ impl<T: RpcTransport> Pool<T> {
             }
             match next.next() {
                 Some(index) => {
-                    let answer = self.ask_one(index, name, &ask).await;
+                    let answer = self.ask_one(index, read, &ask).await;
                     answers.push((index, answer));
                 }
                 None => break,
             }
         }
-        self.not_failed(name, &answers);
         let ok = answers.iter().filter(|(_, answer)| answer.is_ok()).count();
+        // SYNC.md 5.3: a token's metadata that no value agrees on counts in no disagreement
+        if read.judges_providers {
+            self.not_failed(name, &answers);
+            if ok >= threshold {
+                crate::metrics::rpc_disagreement(&self.label);
+            }
+        }
         Err(if ok >= threshold {
-            crate::metrics::rpc_disagreement(&self.label);
             AgreeError::Disagreement {
                 read: name.to_owned(),
             }
         } else {
-            unavailable()
+            self.unanswered(name, &answers)
         })
     }
 
-    async fn ask_one<V, F>(&self, index: usize, read: &str, ask: &F) -> Answer<V>
+    /// Provider `index`'s answer to `read`, counted for its health as it arrives (SYNC.md 3.2), unless the read's
+    /// answers judge no provider (5.3).
+    async fn ask_one<V, F>(&self, index: usize, read: Read<'_>, ask: &F) -> Answer<V>
     where
         F: for<'a> Fn(&'a Provider<T>) -> BoxFuture<'a, Answer<V>>,
     {
@@ -431,7 +445,10 @@ impl<T: RpcTransport> Pool<T> {
                 error: super::provider::RpcError::Decode("no such provider".to_owned()),
             }),
         };
-        self.arrived(index, read, &answer);
+        if !read.judges_providers {
+            return answer;
+        }
+        self.arrived(index, read.name, &answer);
         answer
     }
 
@@ -705,7 +722,7 @@ pub use hedged::{Hedging, Lacking, Trigger};
 
 #[path = "agree_each.rs"]
 mod each;
-pub use each::{Decode, Joint};
+pub use each::{Decode, Joint, Whole};
 
 #[path = "agree_vote.rs"]
 mod vote;

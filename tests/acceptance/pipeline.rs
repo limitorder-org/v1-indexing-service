@@ -163,6 +163,7 @@ async fn rounds_reach_live_and_roll_a_replaced_tail_block_back() {
             cancel: CancellationToken::new(),
             held: Box::leak(Box::new(olobook_indexer::store::Held::new(&db.pool))),
             months: Box::leak(Box::default()),
+            pending: Box::leak(Box::default()),
         },
         // ranges of 4 blocks: the final blocks take several rounds, each read ahead of the batch before it, and A2's
         // clone is created in one range and logs in later ones (the discovery watermark, SYNC.md 2.1)

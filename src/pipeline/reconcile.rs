@@ -7,7 +7,7 @@
 //! batch: `A0`) and the batch read it (`A1`). One outcome each, decided in this order: unread, unexpected, unknown,
 //! then the equation.
 
-use alloy_primitives::{Address, U256};
+use alloy_primitives::{Address, U256, U512};
 use olobook_core::state::types::Account;
 use olobook_core::state::{BalanceRead, DeploymentState, Flow, Flows};
 use std::collections::{BTreeMap, BTreeSet};
@@ -62,8 +62,8 @@ pub struct Reconciled {
     /// The `account_mismatches` rows.
     pub mismatches: Vec<MismatchRow>,
     /// Each `skipped_unknown` pair's residual `A1 − A0 − G − X`, as a magnitude and whether it is negative: which
-    /// candidate the unknown Transfers belonged to (logged; SYNC.md 5.4).
-    pub residuals: Vec<(Pair, (U256, bool))>,
+    /// candidate the unknown Transfers belonged to (logged; SYNC.md 5.4). Taken in 512 bits, as the check is.
+    pub residuals: Vec<(Pair, (U512, bool))>,
 }
 
 /// The accounts the state checks: its registered clones with the Broker source, and the router with the Router source.
@@ -95,30 +95,36 @@ fn signed(a: U256, b: U256) -> (U256, bool) {
     }
 }
 
-/// Whether `A1 − A0 = (gross_in − gross_out) + (external_in − external_out)`, compared as `A1 + gross_out +
-/// external_out = A0 + gross_in + external_in`; a sum past 2^256 cannot hold.
-fn holds(a0: U256, a1: U256, flow: &Flow) -> bool {
-    let left = a1
-        .checked_add(flow.gross_out)
-        .and_then(|sum| sum.checked_add(flow.external_out));
-    let right = a0
-        .checked_add(flow.gross_in)
-        .and_then(|sum| sum.checked_add(flow.external_in));
-    matches!((left, right), (Some(left), Some(right)) if left == right)
+/// `A1 + gross_out + external_out` and `A0 + gross_in + external_in`, the two sides of the check, in 512 bits: each a
+/// sum of three amounts of 256 bits, which can pass 256 bits though no term does.
+fn sides(a0: U256, a1: U256, flow: &Flow) -> (U512, U512) {
+    let wide = U512::from;
+    // saturating: three terms below 2^256 each, whose sum is below 2^258, never near 2^512
+    let left = wide(a1)
+        .saturating_add(wide(flow.gross_out))
+        .saturating_add(wide(flow.external_out));
+    // saturating: as above
+    let right = wide(a0)
+        .saturating_add(wide(flow.gross_in))
+        .saturating_add(wide(flow.external_in));
+    (left, right)
 }
 
-/// `A1 − A0 − G − X` = `(A1 + gross_out + external_out) − (A0 + gross_in + external_in)`, signed; a sum past 2^256
-/// saturates, which no balance reaches.
-fn residual(a0: U256, a1: U256, flow: &Flow) -> (U256, bool) {
-    // saturating: amounts are balances and flows of one batch, far below 2^256
-    let left = a1
-        .saturating_add(flow.gross_out)
-        .saturating_add(flow.external_out);
-    // saturating: as above
-    let right = a0
-        .saturating_add(flow.gross_in)
-        .saturating_add(flow.external_in);
-    signed(left, right)
+/// Whether `A1 − A0 = (gross_in − gross_out) + (external_in − external_out)`, exactly (SYNC.md 5.4): its two sides
+/// equal in 512 bits.
+fn holds(a0: U256, a1: U256, flow: &Flow) -> bool {
+    let (left, right) = sides(a0, a1, flow);
+    left == right
+}
+
+/// `A1 − A0 − G − X` = `(A1 + gross_out + external_out) − (A0 + gross_in + external_in)`, signed, in 512 bits.
+fn residual(a0: U256, a1: U256, flow: &Flow) -> (U512, bool) {
+    let (left, right) = sides(a0, a1, flow);
+    match left.checked_sub(right) {
+        Some(difference) => (difference, false),
+        // right > left here, so the subtraction cannot underflow
+        None => (right.saturating_sub(left), true),
+    }
 }
 
 /// Reconciles the batch: `accounts` the checked accounts after it, `before` their rows before it, `touched` and
@@ -320,12 +326,88 @@ mod tests {
         // 9 − 5 − 0 − 0 = +4
         assert_eq!(
             reconciled.residuals,
-            vec![((CLONE, TokenId(1)), (u(4), false))]
+            vec![((CLONE, TokenId(1)), (U512::from(4_u64), false))]
         );
         let reconciled = run(before, unexpected, Some(9));
         assert_eq!(
             reconciled.outcomes,
             vec![((CLONE, TokenId(1)), Outcome::SkippedUnexpected)]
         );
+    }
+
+    /// Spec: SYNC 5.4 (the check is exact, `A1 + G's debits + X's outflow = A0 + G's credits + X's inflow`, though its
+    /// sides pass 256 bits and none of its terms does; the residual of a `skipped_unknown` pair taken whole)
+    #[test]
+    fn the_check_is_exact_past_256_bits() {
+        let max = U256::MAX;
+        let pair = (CLONE, TokenId(1));
+        let check = |flow: Flow| {
+            reconcile(
+                &BTreeSet::from([CLONE]),
+                &BTreeMap::from([(
+                    pair,
+                    Account {
+                        balance: Some(max),
+                        read_block: Some(100),
+                        touched_block: 100,
+                    },
+                )]),
+                &BTreeSet::from([pair]),
+                &Flows::from([(pair, flow)]),
+                &[BalanceRead {
+                    owner: CLONE,
+                    token_id: TokenId(1),
+                    balance: max,
+                }],
+                WINDOW,
+            )
+        };
+        // A1 − A0 = 0 = (max − max) + (7 − 7): each side 2^257 + 5
+        let flow = Flow {
+            gross_in: max,
+            gross_out: max,
+            external_in: u(7),
+            external_out: u(7),
+            ..Flow::default()
+        };
+        assert_eq!(check(flow).outcomes, vec![(pair, Outcome::Ok)]);
+        // one wei more pulled in than the balance shows: a mismatch
+        let off = check(Flow {
+            external_in: u(8),
+            ..flow
+        });
+        assert_eq!(off.outcomes, vec![(pair, Outcome::Mismatch)]);
+        assert_eq!(off.mismatches[0].external, (u(1), false));
+        // A1 − A0 − G − X = 0 − (2^256 − 1) − (2^256 − 1)
+        let unknown = check(Flow {
+            gross_in: max,
+            external_in: max,
+            unknown: true,
+            ..Flow::default()
+        });
+        assert_eq!(unknown.outcomes, vec![(pair, Outcome::SkippedUnknown)]);
+        let twice = U512::from(max).saturating_add(U512::from(max));
+        assert_eq!(unknown.residuals, vec![(pair, (twice, true))]);
+        // sides that differ by exactly 2^256: A0 = 0, A1 = 2^256 − 1, one wei out is 2^256 on one side and 0 on the
+        // other, equal only modulo 2^256
+        let wrapped = reconcile(
+            &BTreeSet::from([CLONE]),
+            &BTreeMap::from([(pair, account(Some(0), Some(100), 100))]),
+            &BTreeSet::from([pair]),
+            &Flows::from([(
+                pair,
+                Flow {
+                    gross_out: u(1),
+                    ..Flow::default()
+                },
+            )]),
+            &[BalanceRead {
+                owner: CLONE,
+                token_id: TokenId(1),
+                balance: max,
+            }],
+            WINDOW,
+        );
+        assert_eq!(wrapped.outcomes, vec![(pair, Outcome::Mismatch)]);
     }
 }

@@ -1,10 +1,10 @@
 //! The probe's run (VERIFICATION.md 7): each provider's HTTP side probed as http.rs says (its chain id, its answer for
 //! a block it does not have, a JSON-RPC batch) and as finality.rs says (its `safe` and `finalized` tags, the state of
-//! a block the deployment's depth below its head), its WebSocket as socket.rs and heads.rs say; the fingerprints of
-//! every provider taken side by side for a person to judge whether two resell one backend (CONFIG.md 3.4). Every
-//! request is a read: over HTTP `eth_chainId`, `eth_blockNumber`, `eth_getBlockByNumber`, `eth_call`,
-//! `web3_clientVersion` and one method no node has, through the service's own `Provider` and request shapes
-//! (src/rpc).
+//! a block the deployment's depth below its head, an `eth_call` naming a token metadata call's gas, its failures in
+//! execution), its WebSocket as socket.rs and heads.rs say; the fingerprints of every provider taken side by side for a
+//! person to judge whether two resell one backend (CONFIG.md 3.4). Every request is a read: over HTTP `eth_chainId`,
+//! `eth_blockNumber`, `eth_getBlockByNumber`, `eth_call`, `web3_clientVersion` and one method no node has, through the
+//! service's own `Provider` and request shapes (src/rpc).
 
 use futures_util::future::join_all;
 use olobook_core::state::DeploymentConfig;
@@ -158,6 +158,9 @@ async fn one(
         )
         .await,
     );
+    findings.push(finality::metadata_gas(provider, deployment.config.book, mask).await);
+    findings.push(finality::execution_failures(provider, mask).await);
+    findings.push(finality::metadata_time(provider, mask).await);
     let mut prints = vec![
         (
             "web3_clientVersion over HTTP",

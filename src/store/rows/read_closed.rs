@@ -15,7 +15,7 @@ use sqlx::PgConnection;
 
 use super::read_orders::{BatchRecord, PoolRecord, batch_orders_of, pool_orders_of};
 use crate::store::StoreError;
-use crate::store::columns::{big, int, parse_amount};
+use crate::store::columns::{big, int, parse_amount, parse_held_sum};
 
 /// A closed order: a pool record or a batch sub-order, with its key.
 #[derive(Clone, Debug)]
@@ -171,7 +171,8 @@ pub async fn closed_rebates_paid(
     )
     .fetch_one(&mut *conn)
     .await?;
-    paid.map(|p| parse_amount(&p, "maker_part_total"))
+    // the lifetime sum is held at 2^256 − 1 past it (ALGORITHMS.md 6)
+    paid.map(|p| parse_held_sum(&p, "maker_part_total"))
         .transpose()
 }
 

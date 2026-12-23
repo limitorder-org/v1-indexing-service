@@ -96,7 +96,10 @@ fn record(seen: &Mutex<Vec<Seen>>, event: Seen) {
 }
 
 /// The snapshot at `base`: the served state, and the block, hash and generation to resume from.
-async fn snapshot(base: &str, config: DeploymentConfig) -> Option<(Served, u64, B256, i64)> {
+pub(crate) async fn snapshot(
+    base: &str,
+    config: DeploymentConfig,
+) -> Option<(Served, u64, B256, i64)> {
     let response = reqwest::get(format!("{base}/v1/31337/snapshot"))
         .await
         .ok()?;

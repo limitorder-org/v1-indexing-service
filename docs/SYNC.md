@@ -40,7 +40,9 @@ A deployment's pipeline fetches block ranges `[from, to]` and applies them in or
   is the cursor. A read ahead that fails ends the round: the reads still in flight are discarded with the creations they
   found, and the next round reads from its cursor. A range's clone and strategy filters wait for the **discovery
   watermark**: its request Q2 (2.3) is sent only once Q1 of every earlier range is agreed and the creations it found are
-  added to the address lists, so a clone created in an earlier range is never missed by a later one;
+  added to the address lists, so a clone created in an earlier range is never missed by a later one. A range's own
+  creations are taken from its agreed Q1 with those lists too (EVENTS.md 2.1, "Creations of a read": a strategy counts
+  only when its broker is a clone of the lists or of the same Q1), so they are known once every earlier range's are;
 - in `live` status (5.1) nothing is fetched ahead: one range at a time. When a reorg rolls the state back (4.3), every
   read already made for blocks above the fork point is discarded, with the creations it found;
 - when `c = H`, the pipeline waits for a new head: the next WebSocket `newHeads` notification from `rpc_ws` or
@@ -58,7 +60,8 @@ One range sizer per deployment, shared by every filter and provider:
   max(1, min(rangeSize, hint < span ? hint : (good > 0 ? good : floor(span / 2)), ceiling − 1))`; refetch the range as
   consecutive ranges of `hint` blocks when a hint below the span was given, else as its two halves `[from, mid]` and
   `[mid + 1, to]`, `mid = from + floor((to − from) / 2)`. `good` is the largest span any provider answered; when `good
-  ≥ ceiling`, `good = ceiling − 1`.
+  ≥ ceiling`, `good = ceiling − 1`. One block alone cannot be split: a provider that refuses it is read by the block's
+  receipts instead (2.3, "A block refused as too big").
 - **Many logs.** When one filter of a range returns more than `targetLogs` logs, `rangeSize = max(1,
   floor(rangeSize / 2))`.
 - **Growth.** After a range of span ≥ `rangeSize` answered with fewer than `targetLogs / 4` logs in under 3 s:
@@ -131,6 +134,22 @@ whose agreed header's `logsBloom` holds none of the addresses of Q1 and Q2 has n
 for (10.4, "The logs bloom"): the same input, an empty one, as reading them would give. With `live.push_empty_blocks`
 too, the header of such a block may be taken from the providers' notifications (10.4, "Pushed blocks").
 
+**A block refused as too big.** An `eth_getLogs` of one block alone, by its number or by its hash, that a provider
+refuses as too big (2.5, class `split`) has no smaller part to ask for. In any of the reads above that provider is
+then asked for the whole block instead: its transactions, `eth_getBlockByNumber(n, false)`, and the receipt of every one
+of them, `eth_getTransactionReceipt`, in the batches of 2.5. The block's hash MUST be the one the read names, when it
+names one. Each receipt MUST be of the transaction asked for and name that block, by number and hash; and the
+receipts' logs, taken in the order of the transactions, MUST each name their transaction, its index and that block, and
+have the log indices 0, 1, 2, ... with no gap. Anything else is a failed answer (3.3): receipts with a log missing among
+the others are never taken for the block. The read's requests are then answered from those logs as `eth_getLogs`
+matches them (addresses, and topics by position), so the answer has the bytes of one read by logs (3.5), and is agreed
+as any other (3.3): providers that answered in different ways vote together, and none is trusted on its own.
+
+A receipt refused as too big too, by a refusal that names a size (2.5), leaves that provider no way to answer once the
+receipt's attempts are spent: it gives no answer, which is not a failed one (3.2), the next healthy provider is asked
+(3.3 step 4), and 3.6 says what follows when too few are left. A receipt refused for any other reason is a failed
+answer (3.2), as any call's failure is.
+
 ### 2.4 One-time reads
 
 Read once per deployment, at its first start (7.1), agreed, and stored:
@@ -148,7 +167,7 @@ causes' messages):
 
 | Class | When |
 | --- | --- |
-| `split` | HTTP 413; or the text matches "too big" (block range, range too large or wide, too many results or logs or blocks, more than N results, result window, response size, exceeds the max or limit, max block range, query timeout, payload too large, request entity too large, limited to a N, returned more than, query returned, range limit, block limit, log limit); or a client-side timeout of an `eth_getLogs` |
+| `split` | HTTP 413; or the text matches "too big" (block range, range too large or wide, too many results or logs or blocks, more than N results, result window, response size, response too large, exceeds the max or limit, max block range, query timeout, payload too large, request entity too large, limited to a N, returned more than, query returned, range limit, block limit, log limit); or a client-side timeout of an `eth_getLogs` |
 | `retry` | HTTP 429 or ≥ 500; rate limit, too many requests, throttled, capacity, quota or compute units exceeded, backoff; past the head (beyond the current head, extends beyond, out of range, after the latest block, greater than the head); transient (timeout, network, socket, ECONNRESET, ECONNREFUSED, ENOTFOUND, EAI_AGAIN, gateway, unavailable, internal error, header not found, unknown block, missing trie node, try again, temporary); anything else not `fatal` |
 | `fatal` | JSON-RPC code −32601 (method not found) or −32602 (invalid params), when no rule above matched |
 
@@ -156,13 +175,18 @@ The rules are tried in this order: the HTTP status (413 splits; 429 and ≥ 500 
 past the head (retry); too big (split); a client-side timeout of an `eth_getLogs` (split); transient (retry); the fatal
 codes; anything else retries. So "block range extends beyond the head" is past the head, not too big.
 
-A `split` error of an `eth_getLogs` is handled by the range sizer (2.2); of any other request, it is retried as a
-`retry` error. A `retry` error is retried against the same provider after a
-backoff of `min(15 s, 250 ms × 2^n) × uniform[0.5, 1)` before attempt `n + 1` (n from 0), up to 8 attempts. A `fatal`
-error, or the 8th failure, makes that provider's answer **failed** for the round (3.3); so does an answer that does
-not decode, at once, never taken for a block not found. The hint of a `split` error is
-the span it names: `data.from`/`data.to` (`to − from + 1`); a `[0x.., 0x..]` pair in the text; or "limited to a N",
-"max block range N", "block range limit N", "up to a N", with a `k` suffix meaning × 1,000.
+A `split` error of an `eth_getLogs` is handled by the range sizer (2.2) or, of one block alone, by reading the block's
+receipts (2.3, "A block refused as too big"); of any other request, it is retried as a `retry` error. Any other request
+is **refused as too big** only by a `split` error that names a size: HTTP 413, or a text that says that the response is
+too large or too big, names the response size, or says that the payload or the request entity is too large. A limit on
+the rate, the plan or the time of requests can have the words of the class ("exceeded the limit of your plan", "query
+timeout"), but says nothing of the answer's size and may pass by itself.
+
+A `retry` error is retried against the same provider after a backoff of `min(15 s, 250 ms × 2^n) × uniform[0.5, 1)`
+before attempt `n + 1` (n from 0), up to 8 attempts. A `fatal` error, or the 8th failure, makes that provider's answer
+**failed** for the round (3.3); so does an answer that does not decode, at once, never taken for a block not found. The
+hint of a `split` error is the span it names: `data.from`/`data.to` (`to − from + 1`); a `[0x.., 0x..]` pair in the
+text; or "limited to a N", "max block range N", "block range limit N", "up to a N", with a `k` suffix meaning × 1,000.
 
 Every request has a client-side timeout of 30 s.
 
@@ -173,17 +197,18 @@ several batches, sent at once, at most 10 in flight to one provider.
 Each call of the batch counts on its own in `olobook_rpc_requests_total` (9). A call that fails is classified as
 above, on its own: `retry`, the whole batch is sent to that provider again after the backoff (the attempts counted per
 batch); `fatal`, that provider's answer to the call's read is failed (a batch may hold several reads, 3.3); `split`, as
-above; a call the answer lacks fails as a `retry` error. A provider that refuses a batch (an answer that is not an
-array, such as an error object, or an HTTP status
-4xx other than 429: a 413 is most likely a batch too big, which single requests avoid) is sent the calls of that batch,
-and of every later one for a wait of 10 minutes, as single requests, concurrently. Then one batch is tried again, the
-other calls still going as single requests while it is in flight: answered, batches go on, and the next refusal's wait
-is 10 minutes again; refused, the wait doubles, up to 1 hour; any other end (HTTP 429 or 5xx, a timeout, the network,
-a call abandoned) leaves the wait as it was and lets the next batch be tried again. Each refusal is logged with the
-provider and the batch's number of calls, one that starts a wait saying when a batch is tried again, and so are batches
-going on again; each batch sent as single requests, refused or sent while a wait runs, is counted
-(`olobook_rpc_batch_fallbacks_total`, 9). HTTP 429 and 5xx are temporary: the batch is retried as a whole after the
-backoff, and batches go on.
+above, but once a call other than an `eth_getLogs` is refused as too big, the batch's calls are sent again as single
+requests, since it may be their answers together that are too big; a call the answer lacks fails as a `retry` error. A
+provider that refuses a batch (an answer that is not an array, such as an error object, or an HTTP status 4xx other than
+429: a 413 is most likely a batch too big, which single requests avoid) is sent the calls of that batch, and of every
+later one for a wait of 10 minutes, as single requests, concurrently. Then one batch is tried again, the other calls
+still going as single requests while it is in flight: answered, batches go on, and the next refusal's wait is 10 minutes
+again; refused, the wait doubles, up to 1 hour; any other end (HTTP 429 or 5xx, a timeout, the network, a call
+abandoned) leaves the wait as it was and lets the next batch be tried again. Each refusal is logged with the provider
+and the batch's number of calls, one that starts a wait saying when a batch is tried again, and so are batches going on
+again; each batch sent as single requests, refused, sent while a wait runs or sent again after a call refused as too
+big, is counted (`olobook_rpc_batch_fallbacks_total`, 9). HTTP 429 and 5xx are temporary: the batch is retried as a
+whole after the backoff, and batches go on.
 
 **Not found.** In the live mode a provider can be asked for a block that another provider's head named
 before its own backend has it. An answer of `null` for a block asked by number or hash, or an error of class
@@ -218,8 +243,8 @@ A provider is **healthy** unless quarantined. It is quarantined for `quarantine_
   providers (checked at each round);
 - its answers have been **failed** (2.5) for 10 s by the wall clock, at least 3 of them, with none that was not failed
   in between, in either mode (the live mode has no rounds to count); an answer outvoted on a read of unfinalized blocks
-  only is a failed one (3.3 step 5);
-- it was outvoted (3.3) on a read that touches a finalized block;
+  only is a failed one (3.3 step 5), and no answer to a token's metadata call counts either way (5.3);
+- it was outvoted (3.3) on a read that touches a finalized block, a token's metadata excepted (5.3);
 - in the live mode, which reads no latest block over HTTP while a WebSocket is up: its finalized block, at
   a read of 3.4, is more than `max_head_lag_blocks` below the highest among the providers asked for that read (a
   provider that lags would hold `Fz`, and with it `fc`, back); the head poll's latest blocks (10.3) are compared the
@@ -253,13 +278,13 @@ A round agrees on one **read**: a set of requests that must give the same answer
    when `T` answers have its hash.
 4. **More.** When an answer failed, timed out or has another hash, the next healthy provider in the list is asked,
    until a hash has `T` votes or the list is exhausted.
-5. **Outvoted.** A provider whose answer differs from the accepted value is quarantined (3.2) and an alert names it and
-   the read when the read touches a finalized block (3.6: its lowest block number at or below the latest `Fz` agreed,
-   or a read whose blocks are not known, such as one pinned by a block's hash, or one before any `Fz`): its answer is
-   wrong. On a read of unfinalized blocks only, its answer counts as a failed answer (3.2) instead: such a provider is
-   usually on another fork near the head, or a moment behind one the others have taken, such as a block just replaced.
-   Either way, one line is logged with the block in dispute and the hash each side gives for it, or that one side has no
-   such block.
+5. **Outvoted.** A provider whose answer differs from the accepted value (on any read but a token's metadata's, 5.3) is
+   quarantined (3.2) and an alert names it and the read when the read touches a finalized block (3.6: its lowest block
+   number at or below the latest `Fz` agreed, or a read whose blocks are not known, such as one pinned by a block's
+   hash, or one before any `Fz`): its answer is wrong. On a read of unfinalized blocks only, its answer counts as a
+   failed answer (3.2) instead: such a provider is usually on another fork near the head, or a moment behind one the
+   others have taken, such as a block just replaced. Either way, one line is logged with the block in dispute and the
+   hash each side gives for it, or that one side has no such block.
 6. **No agreement** (3.6).
 
 **Hedged asks.** A read of the live mode's per-block fetch also asks a provider that has named the block, without
@@ -334,8 +359,12 @@ When no value reaches `T` votes:
   lasted `max_disagreement_secs` does the deployment pause (6.4) with reason `rpc_disagreement`.
 - **The read touches a finalized block**: a faulty or malicious provider, or corrupted data. The deployment pauses at
   once with reason `rpc_disagreement_finalized`.
-- **The list ran out** (too few healthy providers answered): the deployment pauses with reason `rpc_unavailable`, and
-  the writer retries every 60 s; the first round that agrees resumes it (6.4).
+- **The block is too big** (fewer than `T` answered, and fewer than `T` of the deployment's providers are left without
+  those that refused both the logs and a receipt of one block as too big, 2.3): asking again would be refused again, so
+  the deployment pauses at once with reason `block_too_big`, at that block (6.4). It needs a provider that answers for
+  the block.
+- **The list ran out** (otherwise too few healthy providers answered): the deployment pauses with reason
+  `rpc_unavailable`, and the writer retries every 60 s; the first round that agrees resumes it (6.4).
 
 Other deployments of the instance are not affected. A read of the live mode (10.4, 10.5) that does not
 agree follows the same rules; its retries are the live mode's own, and a pause it makes ends the live mode (10.1).
@@ -475,23 +504,72 @@ imported from a snapshot has them in the snapshot.
 ### 5.3 Token metadata
 
 For each token a batch registers: `symbol()`, `name()`, `decimals()` with `eth_call` at the round's agreed head, agreed.
-In the live mode, which has no round, at the registering block itself, pinned by its hash (3.3). A call
-that reverts or returns bytes that do not decode stores null (SCHEMA.md 3.3); a transport failure fails the batch. They
-are read once and never refreshed.
+In the live mode, which has no round, at the registering block itself, pinned by its hash (3.3). Each call names its
+gas, 30,000,000, beside `to` and `data`: a provider's default gas for an `eth_call` is its own, and a token's answer may
+depend on the gas it runs with, so every provider runs the call with the same. Once read they are never refreshed.
 
-They are state like any other field of the token, set in the block that registered it, and they reach every holder of
-the state through the stream, not by a read of their own:
+- **What a provider answers.** A provider answers a field with the call's bytes, or with the call's failure in
+  execution: a JSON-RPC error of code 3, or one whose message says the call reverted or halted, a revert (with data or
+  without), running out of gas, an invalid or undefined opcode, a stack underflow, overflow or limit, an invalid jump,
+  a write in a static call (write protection), return data out of bounds, the call depth, or an `EVM error` (a halt as
+  some nodes write it). Both are answers of the token's code, and a failure counts as null. Any other JSON-RPC error
+  (a block the provider lacks, a limit, its own timeout) is no answer, as a transport failure is: that provider's
+  answer to the read failed (2.5), and the next provider is asked (3.3 step 4).
+- **How much of a response is read.** At most 16 KiB, many times what a text that decodes needs: a longer response is
+  not read further, and is an answer of the token's code that counts as null. A request that fails, an HTTP status other
+  than 2xx among them, is a failure whatever the length of its response.
+- **Each field agreed on its own.** The three calls are three reads (3.3), asked at once. A field whose answers reach no
+  value with `T` votes, at least `T` providers having answered (3.6), stores null and pauses nothing: a token's metadata
+  is not the book's state (it is in no hash, STATE.md 9.1). A field with fewer than `T` answers in the time its read has
+  (below) is **open**: null until it is read. No answer to it, and no lack of one, fails a batch or pauses the
+  deployment.
+- **A field's answers judge no provider.** What a field's call returns, and how long it takes, is the token's code's to
+  decide, not a provider's fault, so its answers say nothing of the providers: an answer unlike the accepted value
+  quarantines no provider, a failed one is no failed answer of 3.2, one that did not fail ends no row of them, and a
+  field no value agrees on counts in no disagreement (`olobook_rpc_disagreements_total`, 9). Every other read keeps the
+  rules of 3.3.
+- **Decoding.** A call that fails in execution or whose response is too long (above), or that returns bytes that do not
+  decode, stores null (SCHEMA.md 3.3). `decimals` is one word below 256. A text, `symbol` or `name`, is an ABI `string`,
+  or a 32-byte answer read up to its first zero byte, and decodes only when it is valid UTF-8, holds no zero byte and
+  has at most 256 bytes: any other is null. PostgreSQL's `text` holds no zero byte, and the text goes with the token
+  into its block's message, every snapshot and every read that names it (API.md 4.3).
 
-- the writer reads them after applying the batch's logs and before it fixes the batch's per-block hashes (6.1), and
-  sets them in the token's entity as a change of the registering block (its undo records the token as `Absent` there
-  anyway);
-- the registering block's message carries them (`tokens`, API.md 4.3); a follower or a thick client sets them from it
-  when it applies the block, with no RPC;
-- they are **not** in the state hashes (STATE.md 9.1). They are read at the head of the round that registers the
-  token (in the live mode, at its block), so two replays made at different times can read different values from a
-  token whose metadata changes. The
-  hashes must be the same for the same logs, so they leave the metadata out; the token keeps the block it was read at
-  (`tokens.metadata_block`, SCHEMA.md 3.3), and the stream and snapshots carry both as they are.
+**Before the commit.** The writer reads the metadata of the batch's tokens after it applied the batch's logs and before
+the commit (6.1 step 3), 10 tokens at a time, within **1 s for the whole batch**, whatever the number of its tokens; the
+agreement on the head's hash, in catch-up mode, is part of it. Nothing is asked once the second is over. A token whose
+three fields are agreed by then has them, and the block they were read at, `metadata_block`. A token with an open field
+keeps the fields agreed and has `metadata_block` 0: it is **pending**.
+
+**Pending tokens.** A deployment reads its pending tokens again beside its pipeline, 4 at a time, of those due the one
+tried least first: 1 s after a token became pending, then 2 s, 4 s, ... up to 1 h after its last try ended, **16 tries**
+in all, about 5 h. A try has 5 s for the token's open fields together, and keeps each field agreed by then. It reads at
+the cursor's block, pinned by its hash: the last commit's, whose state a provider still has. While a catch-up round's
+batch ends below the round's head, it reads at that head instead, whose hash it agrees on first within its 5 s. A token
+with no field open, or whose tries are used, is **settled**: it has what was agreed, null for the rest, and
+`metadata_block` is the block of its last try. No try starts while the deployment is paused. Which tokens are pending is
+the state's to say, `metadata_block` 0, so a restart, a takeover and a rollback go on from it, each token's tries
+counted from the first again.
+
+They are state like any other field of the token, a change of a block, and they reach every holder of the state through
+the stream, not by a read of their own:
+
+- the writer sets them in the token's entity as a change of the block that registered it (its undo records the token as
+  `Absent` there anyway), pending or not; a settled token's as a change of the **last block of the next batch**, which
+  has a message always (6.1). That block's undo record has the token as it was before, so a rollback of the block makes
+  the token pending again. A block is changed so only in the batch that applies it, before its commit: a committed
+  block's rows, undo record and message are written, and a change of it would reach none of them;
+- what a try read is for the token it was asked for: its id, its address and the number of the block that registered it.
+  A rollback can take that token while it is read or settled, and give its id to another, or to the same one registered
+  at another height. What was read is then dropped before the next batch sets it, with no error, and the token the state
+  holds is pending as any new one. For the same token registered again at the same height it stands: it is the same
+  contract's own text;
+- the message of the block they are a change of carries them (`tokens`, API.md 4.3); a follower or a thick client sets
+  them from it when it applies the block, with no RPC;
+- they are **not** in the state hashes (STATE.md 9.1). They are read at a block that depends on when the writer came to
+  the token, and may come blocks later, so two replays made at different times can read different values from a token
+  whose metadata changes, or set them in other blocks. The hashes must be the same for the same logs, so they leave the
+  metadata out; the token keeps the block it was read at (`tokens.metadata_block`, SCHEMA.md 3.3), and the stream and
+  snapshots carry both as they are.
 
 ### 5.4 Account reconciliation
 
@@ -561,7 +639,7 @@ rules of this section are thus written once, beside the rows they sum. The servi
 | `ok` | the equation holds | none |
 | `mismatch` | it does not | an `account_mismatches` row (SCHEMA.md 4.8) with `A0`, `A1`, `G`, `X` and the window, a warning log and an alert. No state changes; reads that rest on the pair's flows report them unknown (ALGORITHMS.md 10.1, 11.3). A mismatch means an attribution rule is wrong (the fix is a code change and a replay) or a token moved money without a Transfer log (Why it holds). The chain does not pause: attribution is periphery data (EVENTS.md 1.5) |
 | `skipped_unread` | `A0` or `A1` is unknown: no earlier read, a failed read, the first batch after an import | none |
-| `skipped_unknown` | the batch holds a row of `(a, t)` with `attributed = false` (a clone), or a router take with `flows_known = false` whose input or output token is `t` (the router): X is not determined | the residual `A1 − A0 − G − X` is logged. It shows which candidate the unknown Transfers belonged to; v1 changes no row with it |
+| `skipped_unknown` | the batch holds a row of `(a, t)` with `attributed = false` (a clone), or a router take with `flows_known = false` whose input or output token is `t` (the router): X is not determined. Or one of the pair's four sums, the credits and the debits of G and the inflow and the outflow of X, passes 256 bits, and is held at `2^256 − 1` (EVENTS.md 1.5) | the residual `A1 − A0 − G − X` is logged. It shows which candidate the unknown Transfers belonged to; v1 changes no row with it |
 | `skipped_unexpected` | a call the table above does not cover | a warning log |
 
 A batch's mismatches are found before it commits, and their rows are written in its transaction. They are history
@@ -590,16 +668,17 @@ state change is recorded in the block's undo record (STATE.md 6). Then, in this 
 
 1. the chain reads of 5.1;
 2. the reconciliation of 5.4, which changes no state;
-3. the token metadata of 5.3, set in their registering blocks;
+3. the token metadata of 5.3: the registered tokens', read within 1 s and set in their registering blocks, and the
+   settled tokens', set in the batch's last block;
 4. each block's hashes fixed (STATE.md 9.1);
 5. the commit.
 
 Every input a block's state rests on that is not in its logs (transaction senders, token metadata) is in its block
 message (API.md 4.3), so a follower that applies the message reaches the same hashes.
 
-A batch that fails before the commit (an RPC failure of 5, a database error) is undone in memory with its undo records
-and retried from the fetch, with the backoff of 2.5 counted per batch (in the live mode, from its blocks'
-inputs, which stay valid while their hashes do: 10.6).
+A batch that fails before the commit (an RPC failure of 5, a database error other than one that refuses its data,
+6.2) is undone in memory with its undo records and retried from the fetch, with the backoff of 2.5 counted per batch
+(in the live mode, from its blocks' inputs, which stay valid while their hashes do: 10.6).
 
 ### 6.2 The commit
 
@@ -620,7 +699,13 @@ ensured being remembered). Each deployment's task holds one connection of the po
 commits as long as it runs, in either mode, so no commit waits for a connection or tests one first (CONFIG.md 3.2).
 
 **The outcome of a commit.** `COMMIT` returned success: the batch is durable. An error in steps 1 to 6, before `COMMIT`
-was sent: the transaction is rolled back, the batch is undone in memory (STATE.md 6.3) and retried. An error from
+was sent: the transaction is rolled back, the batch is undone in memory (STATE.md 6.3) and retried, unless the error
+refuses data. That is an error of SQLSTATE class 22 (data exception), 23 (integrity constraint violation) or 54
+(program limit exceeded), or a value that does not fit its column, one to be written or one read back: the same work
+would be refused each time it is retried, so the deployment pauses with `commit_refused` instead (6.4). The rule is the
+round's, not the transaction's alone: any database error a round ends with that refuses data pauses so, whatever step
+gave it, among them a batch's commit, the DDL of its partitions (SCHEMA.md 5), a rollback's transaction (4.3) and a
+read of the cursor's or a row's column; the name stays `commit_refused`. An error from
 `COMMIT` itself, or a connection lost while it was in flight, leaves the outcome **unknown**: the server may have
 committed. The writer then reads `chain_cursor` on a fresh connection (retrying with the backoff of 2.5 until it can)
 and decides by the durable cursor, never by the error:
@@ -656,19 +741,21 @@ the state.
 ### 6.4 Pausing
 
 A deployment pauses on a decode error or an inconsistent log of the book (EVENTS.md 1.5; a periphery log only records
-an anomaly), an RPC disagreement (3.6), a deep reorg (4.4), a verification mismatch (STATE.md 9.2; also
-`verify_mismatch`, a pushed block found with logs, 10.4), or, at a start, a change of its sources in the config
-(`config_changed`, SCHEMA.md 2.1, only over no pause or an `rpc_unavailable` one, 7.3; no batch is failing, so steps 2
-and 3 only):
+an anomaly), an RPC disagreement (3.6), a block too big for its providers (3.6), a deep reorg (4.4), a verification
+mismatch (STATE.md 9.2; also `verify_mismatch`, a pushed block found with logs, 10.4), a database error that refuses
+data (6.2), or, at a start, a change of its sources in the config (`config_changed`, SCHEMA.md 2.1, only over no pause
+or an `rpc_unavailable` one, 7.3; no batch is failing, so steps 2 and 3 only):
 
 1. the failing batch is rolled back in memory and in the database (it was not committed);
 2. `chain_cursor.status = 2`, `paused_reason`, `paused_at_block`, `paused_at_log` are written in a transaction of
    their own (a block the core refuses, at the log's position when there is one: `decode_error` for a book log that
-   does not decode and `inconsistent_log` for one that breaks a consistency check or whose amounts leave 256 bits,
-   both data of the chain, EVENTS.md 1.5; `reducer_defect` for a state the reducer cannot hold or that breaks an
-   invariant of STATE.md 2, a defect of this code, so `/v1/health` tells an operator which side to look at; a block
-   input the core refuses as malformed pauses nothing: the batch fails), with the fencing check and only `WHERE status <> 3` (a `resyncing` deployment is never paused over,
-   7.4);
+   does not decode and `inconsistent_log` for one that breaks a consistency check or takes an amount the book holds too
+   past 256 bits, both data of the chain, EVENTS.md 1.5; `reducer_defect` for a state the reducer cannot hold or that
+   breaks an invariant of STATE.md 2, a defect of this code, so `/v1/health` tells an operator which side to look at; a
+   block input the core refuses as malformed pauses nothing: the batch fails; `commit_refused` for a database error
+   that refuses data, 6.2, at no position, since the error names no block: data this service did not keep within what
+   its tables hold, so an operator looks at this code, not at the chain; `block_too_big` at its block), with the
+   fencing check and only `WHERE status <> 3` (a `resyncing` deployment is never paused over, 7.4);
 3. an alert fires; `/v1/health` reports the deployment as paused; its stream sends heartbeats only, with status
    `paused` (API.md 4.3): the published view's status is set once the row is written, and set back to the
    pipeline's status when an `rpc_unavailable` pause is lifted (3.6). A writer that starts a deployment paused with
@@ -1133,23 +1220,26 @@ which opens the deployments' providers to prepare and writes its claim and its r
    cursor's block, never `live` by default; a status it cannot read is a failed load;
 3. it applies each `block` message exactly as the writer applied the block (the same prologue, logs, epilogues and
    touched pairs: `olobook-core` applies them all, 5.1 step 1), from the message's logs, senders and token metadata,
-   with no RPC. It checks the state hash against the message's and appends the message to its own events window. It
+   with no RPC: each token of the message is set as a change of the message's block, whichever block registered it
+   (5.3). It checks the state hash against the message's and appends the message to its own events window. It
    applies `rollback` and `finalized` messages as a client does, and takes each `heartbeat`'s `chainHead` and
-   `status` for its view (a heartbeat without a `status`, or with one it does not know, keeps the view's, API.md 1.8),
-   so that its own heartbeats carry the writer's pause and its lift (6.4 step 3). A paused writer publishes no block
-   above the block its pause stands at (6.4): for the follower, the cursor's block when it loaded the deployment
-   paused (step 2), or the `syncedBlock` of the writer's heartbeat that said `paused`. A `block` message above it
-   makes the view `live`, since on a chain whose blocks keep coming no heartbeat comes, so that a lift shows with the
-   first block after it; one at or below it, published before the pause and replayed by a resume, after a cold start
-   above all, leaves the view paused;
+   `status` for its view (one with a `status` it does not know keeps the view's, API.md 1.8), so that its own heartbeats
+   carry the writer's pause and its lift (6.4 step 3). A paused writer publishes no block above the block its pause
+   stands at (6.4): for the follower, the cursor's block when it loaded the deployment paused (step 2), or the
+   `syncedBlock` of the writer's heartbeat that said `paused`. A `block` message above it makes the view `live`, since
+   on a chain whose blocks keep coming no heartbeat comes, so that a lift shows with the first block after it; one at or
+   below it, published before the pause and replayed by a resume, after a cold start above all, leaves the view paused;
 4. a dropped stream resumes from its last applied block (`after`, `hash`, `generation`, API.md 4.2 case 1), with no
    reload, at the endpoint of the row as last read (step 1): at once after a close with 1012 (a writer's announcement or
    stop, 7.8, 7.6, which sends every message it published before ahead of the close; a process that ends otherwise
    closes at once, and the follower resumes from its last applied block all the same), 1 s after any other drop. A
-   follower stopped to take over first applies what its stream already holds. A state hash mismatch or a `410
-   reload_snapshot` reloads from step 1, and every reload first empties the follower's events window and closes its own
-   streams with code 4410 and reason `reload_snapshot`, as a takeover does (7.3): its clients hold state that its new
-   snapshot does not continue.
+   follower stopped to take over first applies what its stream already holds. It takes frames and messages of up to 128
+   MiB (API.md 4.3, "Size"). A state hash mismatch, a `410 reload_snapshot`, a message over that limit, or a second
+   failure in reading an open stream while the last applied block is the same (a close with 1009, message too big, is
+   one, API.md 4.3; a connection that could not be made, and any other close, are not) reloads from step 1; a stream
+   that could not be read is warned of, with the last applied block and the error or the message's size. Every reload
+   first empties the follower's events window and closes its own streams with code 4410 and reason `reload_snapshot`, as
+   a takeover does (7.3): its clients hold state that its new snapshot does not continue.
 
 A follower reaches the writer at `instance_writer.endpoint`, with the API key when one is configured; the network must
 let indexing service processes reach each other on the API port. Each connection to the
@@ -1199,8 +1289,10 @@ migrations; SCHEMA.md, opening section):
 | Rebuild | either number differs: a change of what EVENTS.md, STATE.md or ALGORITHMS.md make of the logs (state, rows, hashes, events, snapshots), or a migration the running image cannot work with | a new stack replays every chain beside the running one, then traffic moves to it (below) |
 
 `REDUCER_VERSION` changes with any change to the reducer's output for the same logs: state, rows, hashes, the event
-stream or the snapshot encoding. A deploy should compare the two labels with the running service's image and refuse a
-rolling deploy when they differ: the release is a rebuild.
+stream or the snapshot encoding. A batch with a block the reducer refuses (6.4), or with a count past what its column
+holds (EVENTS.md 1.5), is in no database, so a change of what the reducer makes of such blocks alone keeps the number:
+every committed state is what the running image makes of its logs. A deploy should compare the two labels with the
+running service's image and refuse a rolling deploy when they differ: the release is a rebuild.
 
 The image also carries `olobook.switch_fence="1"`: its exports write the published snapshot pointer only while it names
 their own stack's manifest, or, with `publish` set, while there is none, and the pointer moves from one stack to another
@@ -1470,18 +1562,19 @@ each on its own, 2.5: `not_found`, an answer of 2.5's "Not found" class, a JSON-
 not found or unknown, or a `null` its read asks again because the provider lacks the block; `error`, every other
 failure, the request's own included (429, 5xx, a timeout, the network); `ok`, any other answer),
 `olobook_rpc_batch_fallbacks_total{provider,reason}` (each batch whose calls went as single requests, 2.5: `refused`, a
-batch the provider refused; `waiting`, one sent while a refusal's wait ran), `olobook_rpc_quarantined{provider}` (1
-while the provider is quarantined, 3.2, else 0: set for every provider from the
+batch the provider refused, or refused a call of as too big; `waiting`, one sent while a refusal's wait ran),
+`olobook_rpc_quarantined{provider}` (1 while the provider is quarantined, 3.2, else 0: set for every provider from the
 health its pool holds at each look the pool makes at its providers, which a read or a round makes, 3.3, so within a
 round of a quarantine's end while the deployment runs, and over a value another pool of the deployment left; while a
 resync's check of 7.4 runs, its pool and the deployment's both look, and the gauge follows whichever looked last, until
 the deployment's next look; a planned handover's successor that abandons its preparation sets its providers' to 0, and
-none again, below), `olobook_rpc_disagreements_total`, `olobook_reorgs_total`, `olobook_reorg_depth`
-(histogram), `olobook_paused` (1 while the deployment is paused, whatever the reason of 6.4 or 3.6, `rpc_unavailable`
-included: from the row written, or a start under it, until the first round that agrees for an `rpc_unavailable` pause,
-whoever lifted its row (an operator's `unpause` while the providers are still down leaves the gauge and the published
-view paused until that round, 7.4), or, for another reason's, until the start that follows its end (an operator's
-`unpause` or `resync-chain`, or 7.3's own lift of `config_changed`); else 0), `olobook_balance_reads_pending`,
+none again, below), `olobook_rpc_disagreements_total`, `olobook_reorgs_total`, `olobook_reorg_depth` (histogram),
+`olobook_paused` (1 while the deployment is paused, whatever the reason of 6.4 or 3.6, `rpc_unavailable` included: from
+the row written, or a start under it, until the first round that agrees for an `rpc_unavailable` pause, whoever lifted
+its row (an operator's `unpause` while the providers are still down leaves the gauge and the published view paused until
+that round, 7.4), or, for another reason's, until the start that follows its end (an operator's `unpause` or
+`resync-chain`, or 7.3's own lift of `config_changed`); else 0), `olobook_balance_reads_pending`,
+`olobook_tokens_pending` (the tokens whose metadata is not read yet, 5.3, after each commit and rollback),
 `olobook_stream_subscribers`, `olobook_snapshot_age_seconds`, `olobook_anomalies_total{kind}`,
 `olobook_reconcile_total{account,outcome}` (5.4; `account` is `clone` or `router`, never an address),
 `olobook_attribution_unknown_total{kind}` (`kind`: `transfer`, a `broker_transfers` row with `attributed = false`;
@@ -1498,8 +1591,8 @@ follower's, which all serve the API: `olobook_http_requests_total{route,method,s
 `olobook_http_request_seconds{route,method,role}` (buckets from 5 ms to 30 s, API.md 7's timeout; every other
 histogram's from 50 ms to 120 s), each request the API answers, from its arrival until its answer's head is ready (a
 body's sending is not timed), a refusal for the API key, the rate or the timeout included (API.md 1.9, 7); a request
-whose client leaves before its answer is neither counted nor timed, so the high percentiles can read low: `route` is
-the template of the route it matched (`/v1/{chain}/snapshot`), never its path, which names owners and hashes, and
+whose client leaves before its answer is neither counted nor timed, so the high percentiles can read low: `route` is the
+template of the route it matched (`/v1/{chain}/snapshot`), never its path, which names owners and hashes, and
 `unmatched` when it matched none (a `404`); `method` one of HTTP's own methods, else `other`; `status` the answer's
 code; `role` the process's when it answers (API.md 2.1). `/v1/live`, which the container health check asks, and
 `/v1/health` count under their own routes: a query of the API's traffic leaves them out by `route`. A stream counts as
@@ -1586,8 +1679,8 @@ planned handover), and a deployment's step with its `chain` and `block`:
   was read (`head_read`) and its fetch had `answered`, the block whose fetch was in flight or waiting to be made again
   (`fetching`), its fetches that answered (`fetched`), those of a block the writer had already published (`late`) and
   those that `failed`, with the kind of the last failure of a fetch or of the head read (`error`: `not_chained`,
-  `disagreement`, `unavailable` or `split`, never the error's text), the `reloads` and the `rollbacks` it followed, its
-  `looks` and the `prepared_looks` among them; `abandoned`, with why;
+  `disagreement`, `unavailable`, `split` or `too_big`, never the error's text), the `reloads` and the `rollbacks` it
+  followed, its `looks` and the `prepared_looks` among them; `abandoned`, with why;
 - every writer that takes the lock (7.2, 7.3): `granted`; `registered`; per deployment, `raised`, with the cursor;
   `caught_up` (7.8, the successor's step 4), whether the state it followed reached the cursor, and how long its
   following took to stop (`stopped_ms`); `loaded`, whether the held state was kept; `started`, `live` with the inputs
@@ -1740,7 +1833,8 @@ has named one, a hash `h` for `N`: the first provider's in list order to name on
 notification gave, if any. In the live mode, a provider that named a hash for `N` itself is asked with its own as `h`
 ("Hedged asks"), and its own bloom.
 
-Each provider asked answers in at most three round trips, each one batch (2.5): one for a block with no log, two for a
+Each provider asked answers in at most three round trips, each one batch, or as many sent at once as 2.5 says when it
+holds more than 100 calls (a block with logs of more than 100 transactions): one for a block with no log, two for a
 block with logs, three for a block whose new clones or strategies log in transactions the first logs did not name
 (step 2); one more in each case when no `h` is known, or the header's hash is not `h` (step 1):
 
@@ -1763,6 +1857,10 @@ block with logs, three for a block whose new clones or strategies log in transac
    are exactly the `Transfer`s Q3 and Q4 return for it. The receipt's `from` is the transaction's sender, kept for
    each transaction whose logs hold a `Take` whose taker is `router` (EVENTS.md 7.1). A block whose step 1 kept no
    log has no step 2: it is empty.
+
+A provider that refuses the logs of step 1 as too big is read by the receipts of all the block's transactions, checked
+as 2.3 says ("A block refused as too big"), in two more round trips: the logs of both steps, the creations and the
+senders are taken from them by the same rules, so the answer is the one the logs give.
 
 The provider's **answer** is the header, the logs of both steps and the senders, normalized as "One block fetched on
 its own" (3.5). The block is agreed as any read (3.3 steps 2 to 6): the first `T` healthy providers asked at once, the
@@ -1836,7 +1934,8 @@ lacks it or is slow ("Hedged asks", below). Then:
   to, rules out logs the block has, so the state lacks them, and any block excluded before may lack its own. Reading
   that block again would not find the others, so the deployment is an operator's, to resync (7.4).
 - **Token metadata** of the tokens the block registers is read at the block's hash (5.3) once the task has applied it
-  in memory (6.1 step 3), and is not part of its input (10.2): the core's registration says which tokens need it.
+  in memory (6.1 step 3), for 1 s at most, and is not part of its input (10.2): the core's registration says which
+  tokens need it.
 - A block's agreed answer is its input: an "apply block `N`" instruction (10.2).
 
 A block with no log thus costs one round trip per provider asked, one with logs two, and one with a creation at most

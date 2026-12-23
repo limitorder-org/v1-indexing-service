@@ -206,11 +206,15 @@ v1-indexing-service/
       plan.rs                 the filters of EVENTS.md 2 as the requests Q1 to Q4 (SYNC.md 2.3)
       sizer.rs                the range sizer (SYNC.md 2.2)
       reads.rs                a range's agreed reads: logs, headers, senders (SYNC.md 2.3, 3.3)
-      range.rs, tail.rs       one range's final part and tail part (SYNC.md 2.3); range_tests.rs, the senders read for a
-                              router's take only (EVENTS.md 7.1); tail_tests.rs, the tail's steps, their round trips
-                              and agreement
+      whole.rs                a block read by all its receipts, for a provider that refuses its logs as too big
+                              (SYNC.md 2.3)
+      range.rs, tail.rs       one range's final part and tail part (SYNC.md 2.3), read in order (`Reader::range`),
+                              and the creations a read adds (EVENTS.md 2.1); range_tests.rs, the senders
+                              read for a router's take only (EVENTS.md 7.1) and which strategies a read adds;
+                              tail_tests.rs, the tail's steps, their round trips and agreement
       discovery.rs            the clones and strategies Q2 reads, and the discovery watermark (SYNC.md 2.1)
-      ahead.rs                a final part read ahead: its Q1 first, its Q2 at the watermark (SYNC.md 2.1)
+      ahead.rs                a final part read ahead: its Q1 first, its creations and its Q2 at the watermark (SYNC.md
+                              2.1); ahead_tests.rs, the creations each read path takes (EVENTS.md 2.1)
       once.rs                 the one-time reads of a first start (SYNC.md 2.4)
     pipeline/
       run.rs                  one deployment's task: rounds, waits, retries, the pauses of SYNC.md 3.6, its end; which
@@ -230,7 +234,8 @@ v1-indexing-service/
       publish.rs              a committed batch's messages and view (SYNC.md 6.3)
       reorg.rs                the fork point and the rollback (SYNC.md 4.3, 4.4)
       balances.rs             which pairs a batch reads, and their book balances (SYNC.md 5.1)
-      metadata.rs             token metadata (SYNC.md 5.3)
+      metadata.rs             token metadata (SYNC.md 5.3): its fields, their agreement, and a batch's within its bound
+      pending.rs              the tokens whose metadata is not read yet, tried again beside the pipeline (SYNC.md 5.3)
       reconcile.rs            account reconciliation (SYNC.md 5.4): the check and its rows; the flows it checks are
                               olobook-core's
       pause.rs                the pause reasons (SYNC.md 6.4)
@@ -245,6 +250,7 @@ v1-indexing-service/
                               (SYNC.md 10.3)
       block_fetch.rs          the per-block fetch (SYNC.md 10.4): one provider's answer, the agreed block (with hedged
                               asks in the live mode), discovery in flight
+      block_whole.rs          its answer from a provider that refuses the block's logs as too big (SYNC.md 10.4)
       bloom.rs                the logs bloom's gate per chain, the addresses test and the self-check (SYNC.md 10.4)
       push.rs                 the blocks taken from pushed headers: which, the wait for them, what is inconsistent in
                               them, the check over HTTP of one in 100 (SYNC.md 10.4)
@@ -274,8 +280,8 @@ v1-indexing-service/
                               objects.rs (S3, or a local directory in a `fault-injection` build), signer.rs (KMS, or a
                               local key), import.rs (8.3), export.rs (8.2: the build, the manifest, the pointer,
                               retention)
-    follow.rs                 the follower (SYNC.md 7.5, 7.7); process.rs: one process, a follower until the lock, then
-                              the writer (SYNC.md 7.2)
+    follow.rs                 the follower (SYNC.md 7.5, 7.7); follow/stream.rs, one session of its stream from the
+                              writer; process.rs: one process, a follower until the lock, then the writer (SYNC.md 7.2)
     leader.rs                 the advisory lock, tried every second or, by a planned handover's successor, waited for
                               queued; the writer's heartbeat (SYNC.md 7.2, 7.8)
     handover/                 the planned handover (SYNC.md 7.8): writer.rs, the announcement, the wait and the stop
@@ -306,8 +312,10 @@ v1-indexing-service/
                               admission and close rounds), params.rs (strict parameters), error.rs (1.5), meta.rs
                               (the consistent read, 1.3, 1.4), cursor.rs and list.rs (1.6), service.rs (2),
                               snapshot.rs (4.1), stream.rs (4.2, 4.3), history.rs
-                              (5.1, 5.2), calls.rs (2.3, 5.3), accounts.rs (6.1, 6.5), orders.rs (6.2, 3.1), account_history.rs (6.3),
-                              rebates.rs (6.4), hostings.rs (6.6), pairs.rs (6.7), limit.rs (7: the rate), openapi.rs
+                              (5.1, 5.2), calls.rs (2.3, 5.3), accounts.rs (6.1, 6.5), orders.rs (6.2, 3.1),
+                              order_pairs.rs (the pair of each order a response names, EVENTS.md 5.6),
+                              account_history.rs (6.3), rebates.rs (6.4; rebates_tests.rs, its held sums),
+                              hostings.rs (6.6), pairs.rs (6.7), limit.rs (7: the rate), openapi.rs
                               (`/v1/openapi.json`)
     verify.rs                 the verification against the chain: the writer's pass and the `verify` CLI (STATE.md
                               9.2)
@@ -346,7 +354,7 @@ v1-indexing-service/
                               a test for each range of them), each run as processes of the binary; scenario_h.rs,
                               scenario_h_more.rs, scenario_h_race.rs and scenario_h_chains.rs (7), the planned
                               handover; scenario_l.rs (6), L1 and L2; the hedged asks of the per-block fetch:
-                              scenario_l_hedge.rs, L9;
+                              scenario_l_hedge.rs, L9; shared_pos.rs, an order's pair where two pairs name its position;
                               live_random.rs, the random test of the two paths (VERIFICATION.md 8)
       support/                the chain (anvil.rs), the processes (service.rs: config, start, SIGKILL, SIGTERM, a
                               fault armed by a file), the comparisons of ACCEPTANCE.md 1 (dump.rs) and against an

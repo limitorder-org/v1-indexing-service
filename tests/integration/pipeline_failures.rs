@@ -114,6 +114,7 @@ pub(crate) fn pipeline<'a>(
             cancel: cancel.clone(),
             held: Box::leak(Box::new(olobook_indexer::store::Held::new(&db.pool))),
             months: Box::leak(Box::default()),
+            pending: Box::leak(Box::default()),
         },
         sizer: RangeSizer::new(5_000, 100_000),
         status: CursorStatus::Backfill,
@@ -718,4 +719,31 @@ async fn a_check_of_the_rollback_handler_that_does_not_agree_pauses_after_max_di
     assert_eq!(ended, pause("rpc_disagreement", None));
     assert_eq!(row(&db, after.dep).await.1, 126, "nothing rolled back");
     assert_paused(&db, &after, &ended).await;
+}
+
+/// Spec: SYNC 6.2 (a commit that refuses the batch's data, an error of SQLSTATE class 23 here, is not retried: the
+/// deployment pauses with `commit_refused`), 6.4 steps 1 to 3 (at no position; nothing committed; the heartbeats say
+/// `paused`, API 4.3)
+#[tokio::test]
+async fn a_commit_that_refuses_the_batchs_data_pauses() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    // a table the first batch writes that holds none of its rows: the listing's tokens
+    sqlx::query("ALTER TABLE tokens ADD CONSTRAINT refuses_every_token CHECK (token_id < 0)")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let stream = read_stream(&format!("{FIXTURE}/blocks.jsonl"));
+    let clock = Arc::new(ManualClock::new_for_test(stream[0].time));
+    let providers = [Scripted::new(&stream)];
+    let tag = Finality::Tag(FinalityTag::Finalized);
+    let (after, ended) = run_to_end(&db, &stream, (&providers, 1, tag), &clock, async |_| {}).await;
+    assert_eq!(ended, pause("commit_refused", None));
+    assert_paused(&db, &after, &ended).await;
+    assert_eq!(
+        row(&db, after.dep).await.1,
+        i64::try_from(stream[0].number - 1).unwrap(),
+        "nothing committed"
+    );
 }

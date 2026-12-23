@@ -1,7 +1,8 @@
 //! Hourly values and the APR at a whole hour (ALGORITHMS.md 9; EVENTS.md 8, step 2; ACCEPTANCE.md 2, "Hourly
 //! values"): scenario A until A15b on a live writer, then one empty block at the next whole hour's time. Its prologue
 //! writes that hour's `wallet_hourly` rows, an owner's value counting the JIT orders of its flip-pending legs (9.2), and
-//! each owner's rebates read of market M then has that hour and its value now for its mean: A.json's `hourly`.
+//! each owner's rebates read of market M then has that hour and its value now for its mean, and for 9.1's L that mean or
+//! the value of the orders that earned the rebates where that is more: A.json's `hourly`.
 
 use serde_json::{Value, json};
 

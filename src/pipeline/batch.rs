@@ -10,13 +10,14 @@ use alloy_primitives::{Address, B256};
 use olobook_core::state::types::Cursor;
 use olobook_core::state::{DeploymentConfig, DeploymentState};
 use sqlx::PgPool;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
-use super::chain_reads::{self, Before, MetadataAt};
+use super::chain_reads::{self, Before, BlockTokens, MetadataAt};
+use super::pending::{At, Pending};
 use super::publish::publish;
 use crate::apply::{AppliedBlock, ApplyFailure, apply_blocks};
 use crate::fetch::sizer::RangeSizer;
-use crate::fetch::{FetchedBlock, Parent, RangeError, Reader};
+use crate::fetch::{FetchedBlock, Parent, PartError, RangeError, Reader};
 use crate::rpc::RpcTransport;
 use crate::rpc::agree::{AgreeError, Pool};
 use crate::store::Held;
@@ -25,7 +26,7 @@ use crate::store::cursor::{CursorStatus, Expected, NewCursor};
 use crate::store::partitions::{self, Month, Months};
 use crate::store::undo;
 use crate::store::write::{CommitInput, CommitOutcome, TailBlock, commit};
-use crate::view::{BlockMessage, MessageToken, Publisher};
+use crate::view::{BlockMessage, Publisher};
 use tokio_util::sync::CancellationToken;
 
 /// A deployment as its writer holds it.
@@ -132,7 +133,8 @@ pub struct Mode {
     pub status: CursorStatus,
     /// The batch reads balances and reconciles: `live`, or `reconcile_in_backfill` (SYNC.md 5.1, 5.4).
     pub read_balances: bool,
-    /// A batch of the live mode (SYNC.md 10.6): token metadata is read at each registering block (5.3).
+    /// A batch of the live mode (SYNC.md 10.6): token metadata is read at each registering block, and a pending token's
+    /// at the cursor (5.3).
     pub live: bool,
 }
 
@@ -161,6 +163,18 @@ pub struct Context<'a, T> {
     pub held: &'a Held,
     /// The months whose partitions the writer has ensured (SCHEMA.md 5).
     pub months: &'a Months,
+    /// The tokens whose metadata is not read yet (SYNC.md 5.3).
+    pub pending: &'a Pending,
+}
+
+impl<T> Context<'_, T> {
+    /// The pending tokens are `state`'s from here on, read at `at` (SYNC.md 5.3), and counted in
+    /// `olobook_tokens_pending` (9).
+    pub(super) fn follow_pending(&self, state: &DeploymentState, at: At) {
+        let count = self.pending.follow(state, at);
+        let label = crate::metrics::chain(self.deployment.config.chain_id);
+        crate::metrics::tokens_pending(&label, count);
+    }
 }
 
 /// Awaits a chain read, or the shutdown (SYNC.md 7.6: stop fetching), whichever comes first.
@@ -190,7 +204,7 @@ pub async fn run_final<T: RpcTransport>(
     to: u64,
 ) -> (DeploymentState, Result<Committed, BatchError>) {
     let held = Held::new(pool);
-    let months = Months::default();
+    let (months, pending) = (Months::default(), Pending::default());
     let context = Context {
         pool,
         rpc,
@@ -199,6 +213,7 @@ pub async fn run_final<T: RpcTransport>(
         cancel: CancellationToken::new(),
         held: &held,
         months: &months,
+        pending: &pending,
     };
     run(&context, sizer, state, Plan::final_to(to), Mode::BACKFILL).await
 }
@@ -269,6 +284,7 @@ pub async fn run_blocks<T: RpcTransport>(
                 ..committed
             });
             if published.is_ok() {
+                context.follow_pending(&state, tries_at(&state, plan, mode));
                 let label = crate::metrics::chain(context.deployment.config.chain_id);
                 let seconds = started.elapsed().as_secs_f64();
                 crate::metrics::committed(
@@ -294,6 +310,17 @@ pub async fn run_blocks<T: RpcTransport>(
     }
 }
 
+/// Where the pending tokens are read after a batch (SYNC.md 5.3): at the cursor in the live mode, and in a catch-up
+/// round whose batch ends at its head; else at the round's head, whose hash the try agrees on.
+fn tries_at(state: &DeploymentState, plan: Plan, mode: Mode) -> At {
+    let cursor = state.book().cursor();
+    if mode.live || cursor.block == plan.head {
+        (cursor.block, Some(cursor.hash))
+    } else {
+        (plan.head, None)
+    }
+}
+
 /// The clones and strategies registered in the state: Q2's list at the discovery watermark (SYNC.md 2.1).
 pub fn watched(state: &DeploymentState) -> Vec<Address> {
     let book = state.book();
@@ -304,7 +331,7 @@ pub fn watched(state: &DeploymentState) -> Vec<Address> {
 }
 
 /// The range's blocks to apply (SYNC.md 2.3, 6.1): its final part `[cursor + 1, min(to, Fz)]`, then its tail part up
-/// to `to`, resting on the final part's last block, or on the cursor block when there is no final part.
+/// to `to` (`Reader::range`). A failure of the final part is one of final blocks (3.6).
 async fn read<T: RpcTransport>(
     context: &Context<'_, T>,
     sizer: &mut RangeSizer,
@@ -317,42 +344,19 @@ async fn read<T: RpcTransport>(
         config: &context.deployment.config,
         book_start: context.deployment.book_start,
     };
-    let mut watched = watched(state);
-    let mut parent = Parent {
+    let parent = Parent {
         number: cursor.block,
         hash: cursor.hash,
         is_cursor: true,
     };
-    let mut blocks = Vec::new();
     let final_to = plan.finalized.0.min(plan.to);
-    if final_to > cursor.block {
-        // A block number stays far below u64::MAX.
-        let part = reader
-            .final_part(sizer, &watched, cursor.block.saturating_add(1), final_to)
-            .await
-            .map_err(BatchError::FinalRead)?;
-        let last = part
-            .blocks
-            .last()
-            .filter(|block| block.number == final_to)
-            .ok_or_else(|| {
-                BatchError::FinalRead(RangeError::Inconsistent(format!(
-                    "the final part has no block {final_to}"
-                )))
-            })?;
-        parent = Parent {
-            number: last.number,
-            hash: last.hash,
-            is_cursor: false,
-        };
-        watched.extend(part.creations.iter().copied());
-        blocks.extend(part.blocks);
-    }
-    if plan.to > parent.number {
-        let part = reader.tail_part(&watched, parent, plan.to).await?;
-        blocks.extend(part.blocks);
-    }
-    Ok(blocks)
+    reader
+        .range(sizer, &watched(state), parent, (final_to, plan.to))
+        .await
+        .map_err(|error| match error {
+            PartError::Final(error) => BatchError::FinalRead(error),
+            PartError::Tail(error) => BatchError::Range(error),
+        })
 }
 
 /// Applies the blocks off the async runtime (CONTRIBUTING.md R24).
@@ -430,9 +434,10 @@ fn tail_rows(
         .iter()
         .filter(|block| block.number > finalized)
         .map(|block| {
-            let record = state.undo_record(block.number).ok_or_else(|| {
-                BatchError::Journal(format!("no undo record of block {}", block.number))
-            })?;
+            // none in the journal, or one that breaks an invariant: a defect, which stops the batch
+            let record = state
+                .undo_record(block.number)
+                .map_err(|error| BatchError::Journal(error.to_string()))?;
             Ok(TailBlock {
                 number: block.number,
                 hash: block.hash,
@@ -444,11 +449,11 @@ fn tail_rows(
         .collect()
 }
 
-/// A committed batch's registered tokens by block, for its messages, and the cursor committed.
-type Done = (BTreeMap<u64, Vec<MessageToken>>, NewCursor);
+/// A committed batch's tokens by block, for its messages, and the cursor committed.
+type Done = (BlockTokens, NewCursor);
 
 /// SYNC.md 6.1 steps 1 to 5: the chain reads, the per-block hashes (the core's, which the reads leave unchanged), the
-/// commit. Returns each block's registered tokens for its message, and the cursor committed.
+/// commit. Returns each block's tokens for its message, and the cursor committed.
 async fn commit_applied<T: RpcTransport>(
     context: &Context<'_, T>,
     state: &mut DeploymentState,
@@ -482,7 +487,7 @@ async fn commit_applied<T: RpcTransport>(
     };
     let tokens = unless_cancelled(
         &context.cancel,
-        chain_reads::token_metadata(context.rpc, state, applied, at),
+        chain_reads::token_metadata(context.rpc, state, applied, (at, context.pending.settled())),
     )
     .await?;
     phases.reads = reading.elapsed();

@@ -353,9 +353,7 @@ impl<T: RpcTransport> Pool<T> {
                 read: read.to_owned(),
             }
         } else {
-            AgreeError::Unavailable {
-                read: read.to_owned(),
-            }
+            self.unanswered(read, &asks.answers)
         }
     }
 }

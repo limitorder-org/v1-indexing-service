@@ -1,7 +1,8 @@
-//! A range read ahead in backfill (SYNC.md 2.1): its Q1 over the whole range first, whose creations the discovery
-//! watermark records; then, once Q1 of every earlier range is agreed, its Q2 to Q4 over the registered clones and
-//! strategies and every earlier range's creations and its own, split as the sizer says (2.2). Several such ranges are
-//! read at once; the sizer is shared, and locked only between two reads.
+//! A range read ahead in backfill (SYNC.md 2.1): its Q1 over the whole range first; then, once Q1 of every earlier
+//! range is agreed, its creations taken with the registered clones and strategies and every earlier range's creations
+//! (EVENTS.md 2.1, "Creations of a read"), which the discovery watermark records, and its Q2 to Q4 over all of those
+//! and its own, split as the sizer says (2.2). Several such ranges are read at once; the sizer is shared, and locked
+//! only between two reads.
 
 use std::sync::{Mutex, PoisonError};
 
@@ -25,8 +26,11 @@ impl<T: RpcTransport> Reader<'_, T> {
         to: u64,
     ) -> Result<FinalPart, RangeError> {
         let q1 = self.whole_q1(sizer, from, to).await?;
-        discovery.found(from, q1.creations.clone());
+        // its creations are taken with every earlier range's (EVENTS.md 2.1, "Creations of a read"), so they are
+        // known once those are
         let watched = discovery.watched(from).await;
+        let q1 = q1.found(self.config, &watched)?;
+        discovery.found(from, q1.creations.clone());
         let mut merged = Part {
             from,
             to,
@@ -47,8 +51,9 @@ impl<T: RpcTransport> Reader<'_, T> {
                 }
                 Err(RangeError::Agree(AgreeError::Split { hint })) => {
                     let pieces = locked(sizer).refused(start, end, hint);
+                    // one block alone is read by its receipts, never refused so (2.3): the sizer has no pieces of it
                     if pieces == [(start, end)] {
-                        return Err(RangeError::TooBig { block: start });
+                        return Err(AgreeError::TooBig { block: start }.into());
                     }
                     pending.extend(pieces.into_iter().rev());
                 }
@@ -72,8 +77,9 @@ impl<T: RpcTransport> Reader<'_, T> {
                 Ok(piece) => q1.extend(piece),
                 Err(RangeError::Agree(AgreeError::Split { hint })) => {
                     let pieces = locked(sizer).refused(start, end, hint);
+                    // one block alone is read by its receipts, never refused so (2.3): the sizer has no pieces of it
                     if pieces == [(start, end)] {
-                        return Err(RangeError::TooBig { block: start });
+                        return Err(AgreeError::TooBig { block: start }.into());
                     }
                     pending.extend(pieces.into_iter().rev());
                 }
@@ -83,3 +89,7 @@ impl<T: RpcTransport> Reader<'_, T> {
         Ok(q1)
     }
 }
+
+#[cfg(test)]
+#[path = "ahead_tests.rs"]
+mod tests;

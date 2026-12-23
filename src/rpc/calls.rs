@@ -241,4 +241,19 @@ impl<T: RpcTransport> Provider<T> {
         self.call(CALL, json!([{ "to": to, "data": data }, block]))
             .await
     }
+
+    /// [`Self::call_at`] with the call's `gas` named, so that every provider runs it with the same, and at most `most`
+    /// bytes of the response read: none for a longer one (SYNC.md 5.3).
+    pub async fn call_at_with_gas(
+        &self,
+        to: Address,
+        data: &Bytes,
+        block_hash: B256,
+        gas: u64,
+        most: usize,
+    ) -> Result<Option<Bytes>, RpcError> {
+        let block = json!({ "blockHash": block_hash, "requireCanonical": true });
+        let call = json!({ "to": to, "data": data, "gas": format!("{gas:#x}") });
+        self.call_up_to(CALL, json!([call, block]), most).await
+    }
 }

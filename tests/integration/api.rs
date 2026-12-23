@@ -134,6 +134,18 @@ pub(crate) fn tls() {
     drop(rustls::crypto::ring::default_provider().install_default());
 }
 
+/// An object's fields, in their names' order.
+fn names_of(object: &Value) -> Vec<&str> {
+    let mut names: Vec<&str> = object
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    names.sort_unstable();
+    names
+}
+
 pub(crate) async fn get(url: &str) -> (u16, Value) {
     let response = reqwest::get(url).await.unwrap();
     let status = response.status().as_u16();
@@ -205,8 +217,9 @@ async fn takes_page_over_http_and_the_service_reports_itself() {
 }
 
 /// Spec: API 1.6 (a cursor of another list is `400 bad_cursor`), 3.4 (`fills`: the first fills of a take; an embedded
-/// fill's cursor pages on through `/fills?take=`), 5.2, 4.2 (a resume from the window's base continues; a hash never
-/// published is `410 reload_snapshot`), 4.3 (without a resume, the stream begins with `hello`), 1.9 (`x-api-key`)
+/// fill's cursor pages on through `/fills?take=`), 5.2, 4.2 (a page's fields; a resume from the window's base
+/// continues; a hash never published is `410 reload_snapshot`), 4.3 (without a resume, the stream begins with `hello`),
+/// 1.9 (`x-api-key`)
 #[tokio::test]
 async fn cursors_events_the_stream_and_the_key_answer_as_specified() {
     let Some(db) = TestDb::new().await else {
@@ -249,14 +262,9 @@ async fn cursors_events_the_stream_and_the_key_answer_as_specified() {
         view.block, view.generation
     );
     let (status, page) = get(&format!("{events}&hash={:#x}", view.hash)).await;
-    assert_eq!(
-        (
-            status,
-            page["blocks"].as_array().map(Vec::len),
-            page["next"].clone()
-        ),
-        (200, Some(0), Value::Null)
-    );
+    let read = (status, page["blocks"].as_array().map(Vec::len));
+    assert_eq!((read, &page["next"]), ((200, Some(0)), &Value::Null));
+    assert_eq!(names_of(&page), ["blocks", "meta", "next"]);
     let (status, error) = get(&format!("{events}&hash=0x{}", "11".repeat(32))).await;
     assert_eq!(
         (status, error["error"]["code"].as_str()),
@@ -409,10 +417,10 @@ async fn the_snapshot_imports_to_the_served_state() {
     cancel.cancel();
 }
 
-/// Spec: API 6.1 (`book` the sum over the owner and its clones, null unless every row is current; `internal` = `book +
-/// claimable`; each account row's `current` = `readBlock ≥ touchedBlock`, its balance null when not current; `asOfBlock`
-/// the synced block; each account's `claimable` A.json's `api.claimable`, adding up to the token's), 6.5 (the owner's
-/// clones with their strategy); SCHEMA 3.7; ALGORITHMS 7, 7.1
+/// Spec: API 6.1 (`{ meta, balances }`; `book` the sum over the owner and its clones, null unless every row is current;
+/// `internal` = `book + claimable`; each account row's `current` = `readBlock ≥ touchedBlock`, its balance null when
+/// not current; each account's `claimable` A.json's `api.claimable`, adding up to the token's), 6.5 (the owner's clones
+/// with their strategy and their delegates' fields); SCHEMA 3.7; ALGORITHMS 7, 7.1
 #[tokio::test]
 async fn an_owners_balances_and_brokers_answer_from_the_view() {
     let Some(db) = TestDb::new().await else {
@@ -437,8 +445,19 @@ async fn an_owners_balances_and_brokers_answer_from_the_view() {
         d["strategy"].as_str().map(str::to_lowercase).as_deref()
     );
 
+    let of_a_delegate = [
+        "actions",
+        "allMarkets",
+        "expiry",
+        "generation",
+        "marketPermissions",
+        "retired",
+        "who",
+    ];
+    assert_eq!(names_of(&clone["delegates"][0]), of_a_delegate);
+
     let (_, answer) = get(&format!("{base}/v1/31337/accounts/{operator}/balances")).await;
-    assert_eq!(answer["asOfBlock"], answer["meta"]["syncedBlock"]);
+    assert_eq!(names_of(&answer), ["balances", "meta"]);
     let balances = answer["balances"].as_array().unwrap();
     assert!(!balances.is_empty());
     for balance in balances {

@@ -335,16 +335,18 @@ CREATE TABLE tokens (
   name          text     NULL,
   decimals      smallint NULL CHECK (decimals BETWEEN 0 AND 255),
   registered_block bigint NOT NULL,
-  metadata_block   bigint NOT NULL,             -- the head the metadata was read at (SYNC.md 5.3)
+  metadata_block   bigint NOT NULL,             -- the block the metadata was read at, 0 until it is (SYNC.md 5.3)
   PRIMARY KEY (dep, token_id),
   UNIQUE (dep, address)
 );
 ```
 
-`symbol`, `name` and `decimals` are read once with `eth_call` before the registering batch commits (SYNC.md 5.3) and
-never again, at the head (`metadata_block`). A call that reverts or returns something that does not decode (OI 1.3: a
-string, or a bytes32 read up to its first zero byte; decimals as a uint8) stores null. They are not part of the state
-hashes (STATE.md 9.1).
+`symbol`, `name` and `decimals` are read once with `eth_call`, at the block `metadata_block` names, and never again:
+before the registering batch commits, or later when a field was not agreed within the second it waits (SYNC.md 5.3).
+Until then `metadata_block` is 0 and a field not agreed is null. A call that fails in execution, is answered in more
+than 16 KiB or returns something that does not decode (SYNC.md 5.3: a string, or a bytes32 read up to its first zero
+byte, valid UTF-8 of at most 256 bytes with no zero byte; decimals as a uint8), or whose providers do not agree, stores
+null. They are not part of the state hashes (STATE.md 9.1).
 
 ### 3.4 markets, market_versions, warm_ranges
 
@@ -896,7 +898,9 @@ CREATE INDEX flips_feed ON flips (dep, block_number, log_index);   -- migration 
 ```
 
 `flips_feed` serves the global feed of fills and flips (API.md 5.2) and rollback deletes. It leaves `flips_block`
-unused, which stays, since no kind of migration drops an index.
+unused, which stays, since no kind of migration drops an index. `flips_strategy` serves a strategy's History rows
+(API.md 6.3), its pairs' round trips (6.7) and the `Flipped` that bound an order's position (EVENTS.md 5.6, "An order's
+pair").
 
 ### 4.5 wallet_hourly
 
@@ -1029,7 +1033,8 @@ Not partitioned, as `flips` and `broker_transfers` are not: a pair is hosted, am
 often than an order fills, and `drop-history-month` never drops these rows, so a live pair's `hosted` row stays as long
 as the pair (ALGORITHMS.md 11.5). A deployment imported from a snapshot has no row before its `history_from_block`.
 `flip_pair_events_pair` serves a pair's hosting and last update (API.md 6.7), `flip_pair_events_owner` the History rows
-(API.md 6.3).
+(API.md 6.3) and, with `flips_strategy` (4.4), an order's pair (EVENTS.md 5.6): the `PairSet`s of its maker's strategy,
+by the strategy's owner, and the `Flipped`s of the strategy, in the block that created the order.
 
 ## 5. Partitions
 

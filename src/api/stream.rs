@@ -20,11 +20,12 @@ use std::time::Duration;
 use tokio::sync::broadcast::error::RecvError;
 
 use super::error::ApiError;
+use super::list::{PAGE_MAX, fitting_sizes};
 use super::meta::{Needs, at_one_view, consistent};
 use super::params::Params;
 use super::server::json_response;
 use super::state::{ApiState, Refused, Served, paths};
-use crate::view::Resumed;
+use crate::view::{Resume, Resumed};
 
 /// API.md 4.2: the events' parameters.
 pub const EVENTS_PARAMS: &[&str] = &["after", "hash", "generation", "limit"];
@@ -78,6 +79,16 @@ fn from(params: &Params, required: bool) -> Result<Option<From>, ApiError> {
     }
 }
 
+/// API.md 4.2, 7: a page that would exceed 16 MiB of JSON keeps the blocks that fit, at least one, and gives `next`.
+fn cut(mut page: Resume) -> Resume {
+    let fits = fitting_sizes(page.blocks.iter().map(|block| block.json.len()), PAGE_MAX);
+    if fits < page.blocks.len() {
+        page.blocks.truncate(fits);
+        page.next = page.blocks.last().map(|block| block.number);
+    }
+    page
+}
+
 /// `GET /v1/{chain}/events` (API.md 4.2).
 pub async fn events(
     State(state): State<Arc<ApiState>>,
@@ -118,13 +129,14 @@ pub async fn events(
         }
     })
     .await?;
+    let resume = cut(resume);
     let meta = serde_json::to_string(&meta).map_err(|e| ApiError::internal(e.to_string()))?;
     let next = resume
         .next
         .map_or_else(|| "null".to_owned(), |n| n.to_string());
-    let blocks: Vec<&str> = resume.blocks.iter().map(|b| &**b).collect();
+    let blocks: Vec<&str> = resume.blocks.iter().map(|b| &*b.json).collect();
     let body = format!(
-        r#"{{"meta":{meta},"rollback":null,"blocks":[{}],"next":{next}}}"#,
+        r#"{{"meta":{meta},"blocks":[{}],"next":{next}}}"#,
         blocks.join(",")
     );
     let mut response = (StatusCode::OK, body).into_response();
@@ -219,10 +231,9 @@ async fn start(socket: &mut WebSocket, served: &Served, from: Option<From>) -> O
     };
     let mut last = from.after;
     for block in resume.blocks {
-        if let Ok(kind) = serde_json::from_str::<Kind>(&block) {
-            last = kind.number.unwrap_or(last);
-        }
-        socket.send(Message::Text((*block).into())).await.ok()?;
+        last = block.number;
+        let text = Message::Text((*block.json).into());
+        socket.send(text).await.ok()?;
     }
     Some(last)
 }

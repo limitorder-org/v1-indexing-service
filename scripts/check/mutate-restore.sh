@@ -140,6 +140,15 @@ def process_group_lives(pgid):
         return False
 
 
+def kill_group(pgid):
+    """Kills what is left of a process group. Its last process can end just before the signal: the group is then gone, or
+    holds only that process, not waited for yet, which macOS refuses to signal (EPERM)."""
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
 def described(line):
     """A `ps` line of a process, with its state, signal masks and wait channel where /proc gives them (Linux)."""
     pid = line.split()[0]
@@ -214,7 +223,7 @@ class Run:
                                      text=True).stdout
             self.hung = [described(line.strip()) for line in listing.splitlines()
                          if line.split()[2] == str(self.process.pid)]
-            os.killpg(self.process.pid, signal.SIGKILL)
+            kill_group(self.process.pid)
             self.process.wait()
             return "no end within a minute"
 
@@ -279,7 +288,7 @@ for (name, group, takes), trial in [(each, trial) for trial in (1, 2, 3) for eac
     status = run.end()
     expect(case, not process_lives(command), "the row's command still runs")
     if process_group_lives(run.process.pid):
-        os.killpg(run.process.pid, signal.SIGKILL)
+        kill_group(run.process.pid)
     expect(case, status == -sig, f"exit status {status}, not the signal's{run.why()}")
     expect(case, read(lib) == BEFORE, "the file was not put back")
     expect(case, not os.path.exists(state), "a record is left")

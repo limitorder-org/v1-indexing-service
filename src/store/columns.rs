@@ -70,6 +70,16 @@ pub(crate) fn parse_amount(text: &str, column: &'static str) -> Result<U256, Sto
         .map_err(|_| StoreError::Column(column, format!("{text} is no amount")))
 }
 
+/// A sum of amounts that SQL made in `numeric`, held at `2^256 − 1` past it (EVENTS.md 1.5): decimal digits that do not
+/// fit 256 bits read as `2^256 − 1`, as `held_add` over the same terms gives.
+pub(crate) fn parse_held_sum(text: &str, column: &'static str) -> Result<U256, StoreError> {
+    match parse_amount(text, column) {
+        Ok(sum) => Ok(sum),
+        Err(_) if !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) => Ok(U256::MAX),
+        Err(error) => Err(error),
+    }
+}
+
 /// A 256-bit number held as a word read back from `bytea`, big-endian.
 pub(crate) fn parse_word_of(bytes: &[u8], column: &'static str) -> Result<U256, StoreError> {
     Ok(U256::from_be_bytes(parse_word(bytes, column)?.0))
@@ -89,4 +99,23 @@ pub(crate) fn parse_code<T: Decode>(value: i16, column: &'static str) -> Result<
     let byte = u8::try_from(value)
         .map_err(|_| StoreError::Column(column, format!("{value} is no code")))?;
     decode(&[byte]).map_err(|error| StoreError::Column(column, error.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Spec: ALGORITHMS 6 (the lifetime sums held at 2^256 − 1 past it), EVENTS 1.5
+    #[test]
+    fn a_sum_past_256_bits_reads_as_held() {
+        let max = U256::MAX.to_string();
+        assert_eq!(parse_held_sum(&max, "c").unwrap(), U256::MAX);
+        // 2^256, and a sum of a hundred of the largest amounts
+        let past = "115792089237316195423570985008687907853269984665640564039457584007913129639936";
+        assert_eq!(parse_held_sum(past, "c").unwrap(), U256::MAX);
+        assert_eq!(parse_held_sum(&format!("{max}00"), "c").unwrap(), U256::MAX);
+        assert_eq!(parse_held_sum("42", "c").unwrap(), U256::from(42_u64));
+        assert!(parse_held_sum("-1", "c").is_err());
+        assert!(parse_amount(past, "c").is_err());
+    }
 }

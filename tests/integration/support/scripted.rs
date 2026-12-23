@@ -5,7 +5,9 @@
 //! does not know a transaction yet: the next `n` reads of it answer null. Multicall3's `aggregate3` answers every call
 //! with success and a zero word (the book balances a live batch reads, SYNC.md 5.1: any value serves a test of the
 //! pipeline's control flow; a pair it reconciles may record a mismatch). Hung: every request is taken and never
-//! answered, as an HTTP provider's that times out (SYNC.md 2.5).
+//! answered, as an HTTP provider's that times out (SYNC.md 2.5). A block refused: its logs, in any range that covers
+//! it, and its receipts are refused as too big (SYNC.md 2.3). A token's calls (SYNC.md 5.3), which revert, taken and
+//! never answered, or answered.
 
 use olobook_indexer::rpc::{RpcTransport, TransportError};
 use serde_json::{Value, json};
@@ -15,6 +17,17 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use super::fake_chain::{FakeChain, StreamBlock};
+
+/// How a token's `symbol()`, `name()` and `decimals()` are answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Tokens {
+    /// They revert.
+    Revert,
+    /// Never.
+    Hang,
+    /// Every token's `TKN`, `Token` and 18.
+    Answer,
+}
 
 /// A handle: its clones answer alike, so the test keeps one while the pool owns another.
 #[derive(Clone)]
@@ -40,8 +53,13 @@ struct Inner {
     hanging: AtomicBool,
     /// The requests taken while hung.
     hung: AtomicU64,
+    /// The block whose logs and receipts are refused as too big.
+    too_big: Mutex<Option<u64>>,
     /// The next read of this block's header by its number answers this header.
     once: Mutex<Option<(u64, Value)>>,
+    tokens: Mutex<Tokens>,
+    /// The block each call of a token taken named.
+    token_blocks: Mutex<Vec<Value>>,
 }
 
 impl Scripted {
@@ -59,7 +77,10 @@ impl Scripted {
             numbered_refused: AtomicBool::new(false),
             hanging: AtomicBool::new(false),
             hung: AtomicU64::new(0),
+            too_big: Mutex::new(None),
             once: Mutex::new(None),
+            tokens: Mutex::new(Tokens::Revert),
+            token_blocks: Mutex::new(Vec::new()),
         }));
         scripted.serve(stream);
         scripted
@@ -98,6 +119,36 @@ impl Scripted {
         self.0.hanging.store(hang, Ordering::SeqCst);
     }
 
+    /// The logs of block `number`, and its receipts, refused as too big from now on (SYNC.md 2.3).
+    pub(crate) fn refuse_block(&self, number: u64) {
+        *self.0.too_big.lock().unwrap() = Some(number);
+    }
+
+    /// Whether `request` is for the logs or a receipt of the block refused.
+    fn refuses(&self, request: &Value) -> bool {
+        let Some(number) = *self.0.too_big.lock().unwrap() else {
+            return false;
+        };
+        let chain = Arc::clone(&self.0.chain.lock().unwrap());
+        let tag = Value::String(format!("{number:#x}"));
+        let param = &request["params"][0];
+        let quantity = |value: &Value| {
+            u64::from_str_radix(value.as_str().unwrap().trim_start_matches("0x"), 16).unwrap()
+        };
+        match request["method"].as_str() {
+            Some("eth_getLogs") if param["blockHash"].is_string() => {
+                param["blockHash"] == chain.header(&tag)["hash"]
+            }
+            Some("eth_getLogs") => {
+                (quantity(&param["fromBlock"])..=quantity(&param["toBlock"])).contains(&number)
+            }
+            Some("eth_getTransactionReceipt") => {
+                chain.receipt(param.as_str().unwrap())["blockNumber"] == tag
+            }
+            _ => false,
+        }
+    }
+
     /// The next read of block `number`'s header by its number answers `header` (another branch's), the reads after it
     /// the chain's again: a short reorg undone at once.
     pub(crate) fn answer_header_once(&self, number: u64, header: Value) {
@@ -107,6 +158,23 @@ impl Scripted {
     /// Whether the header `answer_header_once` set is still to be read.
     pub(crate) fn header_once_pending(&self) -> bool {
         self.0.once.lock().unwrap().is_some()
+    }
+
+    /// A token's calls answered as `tokens` says from now on.
+    pub(crate) fn set_tokens(&self, tokens: Tokens) {
+        *self.0.tokens.lock().unwrap() = tokens;
+    }
+
+    /// How many calls of a token it took, down or not.
+    pub(crate) fn token_reads(&self) -> usize {
+        self.0.token_blocks.lock().unwrap().len()
+    }
+
+    /// The hash of the block each of those calls named, in order.
+    pub(crate) fn token_blocks(&self) -> Vec<Value> {
+        (self.0.token_blocks.lock().unwrap().iter())
+            .map(|block| block["blockHash"].clone())
+            .collect()
     }
 
     /// How many requests it took while hung.
@@ -153,10 +221,50 @@ impl Scripted {
             .collect()
     }
 
+    /// The answer to a token's call, none for a revert: `symbol()` and `name()` as a bytes32, `decimals()` 18.
+    async fn token_field(&self, call: &Value) -> Option<String> {
+        let tokens = *self.0.tokens.lock().unwrap();
+        match tokens {
+            Tokens::Revert => return None,
+            Tokens::Hang => std::future::pending().await,
+            Tokens::Answer => {}
+        }
+        let text = match call["data"].as_str().or(call["input"].as_str()).unwrap() {
+            "0x313ce567" => return Some(format!("{:#066x}", 18)),
+            "0x95d89b41" => "TKN",
+            "0x06fdde03" => "Token",
+            other => panic!("a call {other}"),
+        };
+        Some(format!("0x{:0<64}", alloy_primitives::hex::encode(text)))
+    }
+
+    /// Whether the read of transaction `hash`, which it keeps, answers null.
+    fn misses(&self, hash: &Value) -> bool {
+        let hash = hash.as_str().unwrap_or_default().to_lowercase();
+        let read = (hash.clone(), Instant::now());
+        self.0.sender_reads.lock().unwrap().push(read);
+        let mut missing = self.0.missing.lock().unwrap();
+        match missing.as_mut().filter(|(h, n)| *h == hash && *n > 0) {
+            Some((_, n)) => {
+                *n -= 1;
+                true
+            }
+            None => false,
+        }
+    }
+
     async fn answer(&self, request: &Value) -> Value {
         let id = &request["id"];
+        if request["method"] == "eth_call" && !is_multicall(&request["params"][0]) {
+            let block = request["params"][1].clone();
+            self.0.token_blocks.lock().unwrap().push(block);
+        }
         if self.0.down.load(Ordering::SeqCst) {
             return not_served(id);
+        }
+        if self.refuses(request) {
+            return json!({ "jsonrpc": "2.0", "id": id,
+                           "error": { "code": -32_005, "message": "response too large" } });
         }
         match request["method"].as_str() {
             Some("eth_blockNumber") => {
@@ -172,6 +280,11 @@ impl Scripted {
             Some("eth_call") if is_multicall(&request["params"][0]) => {
                 let result = zero_results(&request["params"][0]);
                 return json!({ "jsonrpc": "2.0", "id": id, "result": result });
+            }
+            Some("eth_call") => {
+                if let Some(result) = self.token_field(&request["params"][0]).await {
+                    return json!({ "jsonrpc": "2.0", "id": id, "result": result });
+                }
             }
             Some("eth_getBlockByNumber") => {
                 let tag = request["params"][0].as_str().unwrap_or_default().to_owned();
@@ -203,22 +316,8 @@ impl Scripted {
                     tokio::time::sleep(delay).await;
                 }
             }
-            Some("eth_getTransactionByHash") => {
-                let hash = request["params"][0]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_lowercase();
-                self.0
-                    .sender_reads
-                    .lock()
-                    .unwrap()
-                    .push((hash.clone(), Instant::now()));
-                let mut missing = self.0.missing.lock().unwrap();
-                if let Some((_, n)) = missing.as_mut().filter(|(h, n)| *h == hash && *n > 0) {
-                    *n -= 1;
-                    return json!({ "jsonrpc": "2.0", "id": id, "result": null });
-                }
-                drop(missing);
+            Some("eth_getTransactionByHash") if self.misses(&request["params"][0]) => {
+                return json!({ "jsonrpc": "2.0", "id": id, "result": null });
             }
             _ => {}
         }

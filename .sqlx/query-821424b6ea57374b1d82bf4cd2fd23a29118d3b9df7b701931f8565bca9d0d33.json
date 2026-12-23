@@ -1,0 +1,54 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT k.i AS \"i!\", s.strategy AS \"strategy?\", b.pair_id AS \"pair_id?\",\n                  coalesce(o.created_block <= d.imported_block, false) AS \"imported!\"\n             FROM unnest($2::bigint[], $3::bigint[], $4::integer[], $5::bigint[], $6::integer[])\n                  AS k(i, market_id, version, pos, incarnation)\n             JOIN pool_orders o ON o.dep = $1 AND o.market_id = k.market_id AND o.version = k.version\n                  AND o.pos = k.pos AND o.incarnation = k.incarnation\n             JOIN deployments d ON d.dep = $1\n             LEFT JOIN flip_strategies s ON s.dep = $1 AND s.broker = o.maker\n             LEFT JOIN LATERAL (\n                   SELECT l.pair_id FROM (\n                          SELECT e.pair_id, e.log_index FROM flip_pair_events e\n                           WHERE e.dep = $1 AND e.owner = s.owner AND e.block_number = o.created_block\n                             AND e.log_index > o.created_log_index AND e.strategy = s.strategy\n                             AND e.tx_hash = o.created_tx AND e.kind <> 3\n                             AND e.market_id = o.market_id AND e.version = o.version\n                             AND CASE WHEN o.is_bid THEN e.bid_pos = o.pos AND e.bid_tick = o.placed_tick\n                                      ELSE e.ask_pos = o.pos AND e.ask_tick = o.placed_tick END\n                             AND NOT EXISTS (\n                                 SELECT 1 FROM pool_orders n\n                                  WHERE n.dep = $1 AND n.market_id = o.market_id AND n.version = o.version\n                                    AND n.pos = o.pos AND n.incarnation = o.incarnation + 1\n                                    AND n.created_block = o.created_block AND n.created_log_index < e.log_index)\n                          UNION ALL\n                          SELECT f.pair_id, f.log_index FROM flips f\n                           WHERE f.dep = $1 AND f.strategy = s.strategy AND f.block_number = o.created_block\n                             AND f.tx_hash = o.created_tx\n                             AND f.market_id = o.market_id AND f.version = o.version\n                             AND f.leg_pos = o.pos AND f.leg_incarnation = o.incarnation\n                   ) l\n                    ORDER BY l.log_index LIMIT 1) b ON true",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "i!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "strategy?",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "flip_strategies",
+            "name": "strategy"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "pair_id?",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "imported!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int8Array",
+        "Int8Array",
+        "Int4Array",
+        "Int8Array",
+        "Int4Array"
+      ]
+    },
+    "nullable": [
+      null,
+      true,
+      true,
+      null
+    ]
+  },
+  "hash": "821424b6ea57374b1d82bf4cd2fd23a29118d3b9df7b701931f8565bca9d0d33"
+}

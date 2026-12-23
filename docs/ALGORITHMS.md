@@ -100,6 +100,9 @@ From the market's take window (STATE.md 4.1), the takes with `time` in the last 
 | 24h fees | `Σ fee` of the takes, the maker's and the protocol's parts together, quote wei [product] |
 | 24h change | `(last price − ref) / ref`. `ref` = `P(last_tick)` of the latest take at or before `now − 86,400`; when there is none, `P(last_tick)` of the first take in the window. None when the window has no take [product] |
 
+A volume or a fee sum past 256 bits is held at `2^256 − 1` (EVENTS.md 1.5) [here]. The USD volume takes each market's
+`Σ quote` as it is held.
+
 The take window holds 24 hours only; the reference take before the window is the last entry dropped from it, which
 the window keeps as `before` (one entry) [here].
 
@@ -173,6 +176,8 @@ The maker's part of the taker fee, paid when the maker settles [OI 5.4].
 | Lifetime, paid | `Σ maker_part_total` over the owner's order records in the scope's markets, ended ones included: every incarnation the state tables hold [product]. Unknown (null) for a deployment imported from a snapshot (`deployments.imported_block` set, SCHEMA.md 2.1): it holds no record that ended before the import, so its sum would be partial [here]. A dropped month of history does not make it unknown: `drop-history-month` drops history partitions, never the order records (SYNC.md 7.4) |
 | Lifetime, unclaimed | `Σ` of the unclaimed rebates above over the owner's live records in the scope's markets [product] |
 
+The 24h rebate, a cell's two sums and the lifetime sums are held at `2^256 − 1` past it (EVENTS.md 1.5) [here].
+
 ### 6.1 Splitting a batch call's maker part
 
 A batch call pays one maker part for all its sub-orders (OI 5.4): `part = floor(F × makerBps / 10^4)`, `F = Σ fee_i`.
@@ -198,7 +203,8 @@ for i in indices ordered by fee_i descending, then index ascending, while r > 0:
 
 ## 7. Claimable, internal balance [service]
 
-Per owner and token, the owner's clones included, with these parts [product]:
+Per owner and token, the owner's clones included, with these parts [product], each a sum held at `2^256 − 1` past it
+(EVENTS.md 1.5) [here]:
 
 ### 7.1 Claimable
 
@@ -239,7 +245,8 @@ strategy and `p` its policy, all of these hold:
    - `r` a bid (it bought base): `n` is the stored amount of `o + r.unclaimed` (toUnits);
    - `r` an ask (it sold base): `n` is the stored amount of the largest `x` with `quoteUp(x, O's tick) ≤
      quoteDown(r.unclaimed, r's tick) + quoteDown(o, O's tick)`: the fills' proceeds without the maker part, which
-     stays in the account;
+     stays in the account. An `x` past 256 bits counts as `2^112 − 1`, the most an order's amount can be, and any
+     smaller one as it is, above `2^112 − 1` too, where FlipStrategy's `_cap` would cut it;
 5. `s`'s seat on `c` is not retired, `expiry > now` (the clone treats a seat as expired from `block.timestamp ≥ expiry`
    on), the market is allowed (`all_markets`, or `market_permissions[marketId] = true`), and its actions hold every
    action the pair's flip calls (FlipStrategy `_flipPair`), both legs counted: claim (8); amend (2) to modify a leg
@@ -318,20 +325,35 @@ each part floored to quote wei; total = spread + slippage + fee_part (of the flo
 
 ### 9.1 The formula
 
-For an owner and a scope `M` (a pair's markets, or one market) [product]:
+For an owner and a scope `M` (a pair's markets, or one market):
 
 ```
-APR = rebate24h × 365 / mean       mean = (Σ_h V_h + V_now) / 25
+APR  = rebate24h × 365 / L
+L    = max(mean, Σ_i r_i × O_i / Σ_i r_i)
+mean = (Σ_h V_h + V_now) / 25
 ```
 
-- `rebate24h`: 6, over `M`.
-- `V_h`: the hourly values of the last 24 whole hours `H` with `now − 86,400 < H ≤ now` (9.2), summed over `M`; an hour
-  without a row is 0 (also an hour before the book existed), so the divisor is always 25 [here].
-- `V_now`: 9.2's value from the current state, its book orders and the JIT orders of its flip-pending legs, 7.3's
-  "now" being the read's, the state's cursor time (1.2).
-- No APR when `mean = 0`. Saved vs taking is not part of it [product].
-- `rebate24h` (and with it the APR) needs its window covered (1.5); the hourly values come with the state and need no
-  coverage.
+- `rebate24h`: 6, over `M` [product].
+- `mean` [product]:
+  - `V_h`: the hourly values of the last 24 whole hours `H` with `now − 86,400 < H ≤ now` (9.2), summed over `M`; an
+    hour without a row is 0 (also an hour before the book existed), so the divisor is always 25 [here].
+  - `V_now`: 9.2's value from the current state, its book orders and the JIT orders of its flip-pending legs, 7.3's
+    "now" being the read's, the state's cursor time (1.2); summed over `M`, and held as 9.2 holds it.
+- `L`: the mean, and never less than the value of the orders that earned the rebates [here]. `mean` takes one sample a
+  whole hour and one at the read, so an order that rested only between them is in none of them; the second term counts
+  it.
+  - `i` runs over the fills `rebate24h` sums (6: the owner's as maker, its clones' included, in `M`, with `block_time`
+    in the last 24 hours), and `r_i` is fill i's rebate (6, per fill).
+  - `O_i`: right before the Take that made fill i, the value of the owner's orders in `M` that this take filled,
+    `Σ quoteDown(open, tick)` over them, each once. `open` is what the order had open before its first fill of the take
+    (`open_after + units × 10^q` of that fill's row, SCHEMA.md 4.2), and `tick` its tick then. A take may name one order
+    twice [OI 3.1]: the order counts once. A take fills orders of one market only, so `O_i` is the same whether `M` is
+    that market or its pair.
+  - Without a rebate (`Σ_i r_i = 0`), or when the window is not covered (1.5), `L = mean`.
+  - `O_i` is held at `2^256 − 1`, as 9.2 holds a value; `Σ_i r_i × O_i` and `Σ_i r_i` are exact (1.1) (EVENTS.md 1.5).
+  - A pair's `L` is reckoned from the pair's own fills and values: it is not the sum of its markets' `L`.
+- No APR when `L = 0` or when `rebate24h` is not covered (1.5); the hourly values come with the state and need no
+  coverage. Saved vs taking is not part of it [product].
 - Reported as a decimal string floored to 8 places (`0.00083421` is 0.083421 %) [here].
 
 ### 9.2 Hourly values
@@ -341,7 +363,8 @@ book orders of m (every version, pool and batch, `open > 0`), `Σ quoteDown(open
 flip-pending legs in m (7.3), `Σ quoteDown(n − o, t)`, `t` the tick of the leg's other leg, where a router's take finds
 them [product]. Other filled, unclaimed amounts do not count: they are off the book [product]. Written per `(owner, m)`
 for each whole hour `H` by the block prologue (EVENTS.md 8) from the state at the end of the last block before `H`,
-7.3's "now" being `H` [here]; rows of 0 are not written [here].
+7.3's "now" being `H` [here]; rows of 0 are not written [here]. A value past 256 bits is held at `2^256 − 1` (EVENTS.md
+1.5) [here].
 
 ## 10. History rows [service]
 
@@ -350,9 +373,9 @@ key** `(block, logIndex, subIndex, seq, rank)`; the API lists the rows by it, de
 
 | Row | From | Key | Values |
 | --- | --- | --- | --- |
-| Fill | a `fills` row of the owner's order | the fill's `(block, log_index, sub_index, 0, 0)` | side (the order's), price `P(tick)`, base `units × 10^q`, quote `quoteDown(base, tick)`, rebate (6, per fill) |
-| Claim | an `order_events` row of kind `claim`, or a `cancel`/`modify` row with `filled_paid > 0` | the row's `(block, log_index, sub_index, seq, 0)` | base received (a bid's `proceeds`), quote received (an ask's `proceeds`), rebate `maker_part` |
-| Cancel | an `order_events` row of kind `cancel` | the row's `(block, log_index, sub_index, seq, 1)` | refund: an ask's base, a bid's quote |
+| Fill | a `fills` row of the owner's order | the fill's `(block, log_index, sub_index, 0, 0)` | side (the order's), price `P(tick)`, base `units × 10^q`, quote `quoteDown(base, tick)`, rebate (6, per fill), the order's pair (EVENTS.md 5.6) |
+| Claim | an `order_events` row of kind `claim`, or a `cancel`/`modify` row with `filled_paid > 0` | the row's `(block, log_index, sub_index, seq, 0)` | base received (a bid's `proceeds`), quote received (an ask's `proceeds`), rebate `maker_part`, the order's pair (EVENTS.md 5.6) |
+| Cancel | an `order_events` row of kind `cancel` | the row's `(block, log_index, sub_index, seq, 1)` | refund: an ask's base, a bid's quote, the order's pair (EVENTS.md 5.6) |
 | Market order | a `takes` row with `owner` = the owner and `taker ≠ router` (a take of a multicall TAKE op included: an uncross is two of them, EVENTS.md 3.3) | its take's `(block, log_index, fill_count, 0, 0)` | side, base, quote, fee |
 | Swap | the `takes` rows of one transaction with `taker = router` and `owner` = the owner | the last of those takes' `(block, log_index, fill_count, 0, 0)` | 10.1 |
 | Flip | a `flips` row of one of the owner's strategies (`flip_strategies.owner`), one leg of one of its pairs grown (EVENTS.md 5.6) | the `Flipped`'s `(block, log_index, 0, 0, 0)` | the pair, the leg's order, side and tick, price `P(tick)`, `grown_by`, `leg_amount`, `round_trip`, `from_version` |
@@ -430,8 +453,9 @@ value = balance(quote) + floor(balance(base) × M)
       + Σ open bids: quoteDown(open, tick)
 ```
 
-over the clone's records in m. Without a mid, the value is unknown (null). Book balances of the clone come from
-`book_accounts`; a row that is not current (SCHEMA.md 3.7) makes the value unknown.
+over the clone's records in m. Without a mid, the value is unknown (null), and so is one that does not fit 256 bits
+[here]. Book balances of the clone come from `book_accounts`; a row that is not current (SCHEMA.md 3.7) makes the value
+unknown.
 
 ### 11.2 Deposits and withdrawals
 
@@ -443,12 +467,13 @@ transaction. With `m` the clone's home market:
 - The **value** of `amount` of a token is:
   - `amount` when the token is m's quote;
   - `floor(amount × V)` when it is m's base;
-  - null for any other token.
+  - null for any other token, and when it does not fit 256 bits [here].
 
 **A transfer of a clone that has a home market** by the end of its transaction is valued in that transaction's
 epilogue. Its row's `value_quote` is its value, and its totals row (`hosting_totals`, by token) adds that value to
-`deposited_value` or `withdrawn_value`. A totals value that is null stays null. A totals row the transfer creates (the
-clone's first of that token) starts both values at the value of 0: 0 for m's base or quote, null for another token.
+`deposited_value` or `withdrawn_value`. A totals value that is null stays null, and a sum that does not fit 256 bits is
+null. A totals row the transfer creates (the clone's first of that token) starts both values at the value of 0: 0 for
+m's base or quote, null for another token.
 
 **A transfer of a clone without a home market yet** is not valued when it happens: its row's `value_quote` is null,
 and its totals row adds only the amount, with its values null. These transfers are valued together in the epilogue of
@@ -459,7 +484,7 @@ the transaction that sets the home market, which first, before its own rows, set
 
 Both use that transaction's `V`. The transaction's own rows then follow the rule above, at the same `V`. So a deposit
 made before the first order is valued when the Hosting starts trading. Only a token that is neither m's base nor its
-quote leaves a value null.
+quote, or a value that does not fit 256 bits, leaves a value null.
 
 A row with `attributed = false` is never valued and counts in no total. Its `value_quote` is null.
 
@@ -472,7 +497,8 @@ PnL = value + Σ withdrawn_value − Σ deposited_value        (sums over the cl
 [product]. PnL is unknown (null) when any of these holds:
 
 - the value (11.1) is unknown;
-- a totals row with a non-zero amount has a null value (a token other than m's base or quote);
+- a totals row with a non-zero amount has a null value (a token other than m's base or quote, or a value that does not
+  fit 256 bits: 11.2);
 - `brokers.unknown_transfers > 0`, i.e. a Transfer may or may not have been the clone's (EVENTS.md 7.4). This is
   permanent: no later Transfer settles it.
 - the clone has an `account_mismatches` row (SCHEMA.md 4.8), or a `mismatch_carry` row from an import (STATE.md 8.6):

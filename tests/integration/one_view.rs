@@ -1,7 +1,7 @@
 //! A read whose rows or window move while it runs (API.md 1.3): an events page and a snapshot each come from the view
 //! their meta names, whatever is committed or published in between.
 
-use alloy_primitives::{Address, B256};
+use alloy_primitives::{Address, B256, U256};
 use olobook_core::state::DeploymentState;
 use olobook_indexer::view::{BlockMessage, PublishedView, Publisher, RollbackMessage};
 use serde_json::Value;
@@ -13,10 +13,20 @@ use crate::support::pg::TestDb;
 
 /// Publishes an empty block `(number, hash)` after the served state's cursor, its message with the hashes the core
 /// gives the state after it (as a writer's publish carries them, SYNC.md 6.3), under `view`, else the block's own.
-fn publish(publisher: &Publisher, (number, hash): (u64, B256), view: Option<PublishedView>) {
+fn publish(publisher: &Publisher, block: (u64, B256), view: Option<PublishedView>) {
+    publish_with(publisher, block, view, BTreeMap::new());
+}
+
+/// As `publish`, the block's message with `senders`.
+fn publish_with(
+    publisher: &Publisher,
+    (number, hash): (u64, B256),
+    view: Option<PublishedView>,
+    senders: BTreeMap<B256, Address>,
+) {
     let mut state = publisher.with_served(|served| served.state().clone());
     let cursor = *state.book().cursor();
-    let (time, senders) = (cursor.time + 1, BTreeMap::new());
+    let time = cursor.time + 1;
     let input = olobook_core::state::BlockInput {
         number,
         hash,
@@ -120,6 +130,63 @@ async fn an_events_page_is_of_the_view_its_meta_names() {
         (status, page(&body)),
         (200, (hex(b2), hex(b1), Some(c + 1))),
         "branch B, the view's"
+    );
+    cancel.cancel();
+}
+
+/// Spec: API 4.2, 7 (a page of blocks that would exceed 16 MiB of JSON is cut, `next` given, with at least one block)
+#[tokio::test]
+async fn an_events_page_is_cut_at_16_mib() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    tls();
+    let (base, api, cancel) = server(&db, None).await;
+    let publisher = Arc::clone(&api.registry.get("31337").unwrap().publisher);
+    let start = (*publisher.view()).clone();
+    let (c, hc) = (start.block, start.hash);
+    let hash = |n: u64| B256::repeat_byte(0xa0 + u8::try_from(n).unwrap());
+    // a sender is 113 bytes of JSON and its separator: `"0x` and 64 digits, `":"0x` and 40 digits, `"`
+    let of = |mib: u64| {
+        let senders =
+            (0..mib * 1024 * 1024 / 114).map(|n| (B256::from(U256::from(n)), Address::ZERO));
+        senders.collect::<BTreeMap<_, _>>()
+    };
+    for (n, mib) in [(1, 7), (2, 7), (3, 7), (4, 17), (5, 0)] {
+        publish_with(&publisher, (c + n, hash(n)), None, of(mib));
+    }
+    commit(&db, (c + 5, hash(5))).await;
+    let mut pages = Vec::new();
+    let (mut after, mut at) = (c, hc);
+    loop {
+        let url = format!(
+            "{base}/v1/31337/events?after={after}&hash={at:#x}&generation={}",
+            start.generation
+        );
+        let answer = reqwest::get(&url).await.unwrap();
+        assert_eq!(answer.status().as_u16(), 200);
+        let bytes = answer.bytes().await.unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        let blocks = body["blocks"].as_array().unwrap().iter();
+        let numbers: Vec<u64> = blocks.map(|b| b["number"].as_u64().unwrap() - c).collect();
+        assert!(
+            bytes.len() <= 16 * 1024 * 1024 || numbers.len() == 1,
+            "{} bytes for blocks {numbers:?}",
+            bytes.len()
+        );
+        let next = body["next"].as_u64();
+        pages.push((numbers, next.map(|next| next - c)));
+        let Some(next) = next else { break };
+        (after, at) = (next, hash(next - c));
+    }
+    assert_eq!(
+        pages,
+        [
+            (vec![1, 2], Some(2)),
+            (vec![3], Some(3)),
+            (vec![4], Some(4)),
+            (vec![5], None)
+        ]
     );
     cancel.cancel();
 }

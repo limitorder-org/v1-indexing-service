@@ -10,7 +10,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 use tokio::time::Instant;
 
-use super::classify::{ATTEMPTS, Attempt, ErrorClass, classify, is_not_found};
+use super::classify::{ATTEMPTS, Attempt, ErrorClass, classify, is_not_found, is_too_big};
 use super::transport::{RpcTransport, TransportError};
 use crate::backoff;
 
@@ -124,11 +124,20 @@ impl<T: RpcTransport> Provider<T> {
         self.index
     }
 
-    /// Posts a request's `body`: however it ends, the task that waited for it is moving (API.md 2.2).
+    /// Posts a request's `body`.
     async fn post(&self, body: Vec<u8>) -> Result<Vec<u8>, TransportError> {
-        let answer = self.transport.post(body).await;
-        super::watched::request_ended();
-        answer
+        waited(self.transport.post(body)).await
+    }
+
+    /// The body of one request.
+    fn request(&self, method: &str, params: &Value) -> Result<Vec<u8>, RpcError> {
+        serde_json::to_vec(&Request {
+            jsonrpc: "2.0",
+            id: self.next_id.fetch_add(1, Ordering::Relaxed),
+            method,
+            params,
+        })
+        .map_err(|error| RpcError::Decode(error.to_string()))
     }
 
     /// Calls `method` and decodes its result.
@@ -149,14 +158,7 @@ impl<T: RpcTransport> Provider<T> {
         index: usize,
         missing: &(dyn Fn(usize, &Value) -> bool + Sync),
     ) -> Result<R, RpcError> {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let body = serde_json::to_vec(&Request {
-            jsonrpc: "2.0",
-            id,
-            method,
-            params: &params,
-        })
-        .map_err(|error| RpcError::Decode(error.to_string()))?;
+        let body = self.request(method, &params)?;
         let answered = async {
             let answer = self.post(body).await?;
             let envelope: Value = serde_json::from_slice(&answer)
@@ -169,6 +171,29 @@ impl<T: RpcTransport> Provider<T> {
             serde_json::from_value(value).map_err(|error| RpcError::Decode(error.to_string()))
         });
         let outcome = counted(method, answered.as_ref().err(), lacking);
+        crate::metrics::rpc_request(&self.label, (self.index, method, outcome));
+        answered
+    }
+
+    /// [`Self::call`], reading at most `most` bytes of the response: none for a longer one, which is an answer all the
+    /// same (SYNC.md 5.3).
+    pub async fn call_up_to<R: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: Value,
+        most: usize,
+    ) -> Result<Option<R>, RpcError> {
+        let body = self.request(method, &params)?;
+        let answer = waited(self.transport.post_up_to(body, most)).await;
+        let answered = answer.map_err(RpcError::from).and_then(|answer| {
+            let Some(bytes) = answer else {
+                return Ok(None);
+            };
+            let envelope: Value = serde_json::from_slice(&bytes)
+                .map_err(|error| RpcError::Decode(error.to_string()))?;
+            result::<R>(envelope).map(Some)
+        });
+        let outcome = counted(method, answered.as_ref().err(), false);
         crate::metrics::rpc_request(&self.label, (self.index, method, outcome));
         answered
     }
@@ -340,32 +365,22 @@ impl<T: RpcTransport> Provider<T> {
         .await
     }
 
-    /// One batch with SYNC.md 2.5's rules (Batches, Not found): each call's error is classified on its own. A `fatal`
-    /// one makes the answer failed; a `split` one of `eth_getLogs` returns it (the caller cannot split one block); a
-    /// `retry` one sends the whole batch again after the backoff, the attempts counted per batch, at most 8. A call
+    /// One batch of [`Self::batch_noting`] with SYNC.md 2.5's rules (Batches, Not found): each call's error is
+    /// classified on its own. A `fatal` one makes the answer failed; a `split` one of `eth_getLogs` returns it (the
+    /// caller reads the block by its receipts, 2.3); a `retry` one sends the whole batch again after the backoff, the
+    /// attempts counted per batch, at most 8, its calls as single requests once one was refused as too big. A call
     /// answered with a not-found error, or with a value `missing` says is a block the provider lacks, sends the batch
     /// again after 50 ms instead, at most 10 times, before the answer is failed. The answers, in the order asked.
-    pub async fn batch_with_retries(
-        &self,
-        calls: &[(&str, Value)],
-        missing: &(dyn Fn(usize, &Value) -> bool + Sync),
-    ) -> Result<Vec<Value>, Attempt> {
-        self.batch_noting(calls, missing, 0, &|| ()).await
-    }
-
-    /// [`Self::batch_with_retries`] for a batch whose block was already answered as not found `absent` times, calling
-    /// `lacks` at each answer saying the provider lacks the block (SYNC.md 2.5, "Not found"), before it is asked again:
-    /// a read of the live mode then also asks a provider that has named the block (10.4, "Hedged asks").
-    pub async fn batch_noting(
+    async fn one_batch(
         &self,
         calls: &[(&str, Value)],
         missing: &(dyn Fn(usize, &Value) -> bool + Sync),
         absent: u32,
         lacks: &(dyn Fn() + Sync),
     ) -> Result<Vec<Value>, Attempt> {
-        let (mut attempt, mut absent) = (0_u32, absent);
+        let (mut attempt, mut absent, mut apart) = (0_u32, absent, false);
         loop {
-            let failed = match self.batch_counted(calls, missing).await {
+            let failed = match self.sent(calls, missing, apart).await {
                 Ok(answers) => match settled(calls, answers, missing) {
                     Settled::Answers(values) => return Ok(values),
                     Settled::Failed(error) => {
@@ -389,7 +404,10 @@ impl<T: RpcTransport> Provider<T> {
                         tokio::time::sleep(NOT_FOUND_WAIT).await;
                         continue;
                     }
-                    Settled::Retry(error) => error,
+                    Settled::Retry(error, big) => {
+                        apart |= big;
+                        error
+                    }
                 },
                 Err(error) if classify("batch", &error) == ErrorClass::Fatal => {
                     // attempts stay below ATTEMPTS
@@ -410,6 +428,22 @@ impl<T: RpcTransport> Provider<T> {
             // attempt is at least 1 here
             tokio::time::sleep(backoff::delay(attempt.saturating_sub(1))).await;
         }
+    }
+
+    /// A batch's answers: sent as [`Self::batch_counted`] sends it, or, `apart`, its calls as single requests, a call
+    /// of it having been refused as too big (SYNC.md 2.5, Batches).
+    async fn sent(
+        &self,
+        calls: &[(&str, Value)],
+        missing: &(dyn Fn(usize, &Value) -> bool + Sync),
+        apart: bool,
+    ) -> Result<Vec<Result<Value, RpcError>>, RpcError> {
+        if !apart {
+            return self.batch_counted(calls, missing).await;
+        }
+        let refused = crate::metrics::labels::batch_fallback::REFUSED;
+        crate::metrics::rpc_batch_fallback(&self.label, self.index, refused);
+        Ok(self.singles(calls, missing).await)
     }
 
     /// Whether a refusal's wait is running or a batch is being tried again (SYNC.md 2.5): its calls go as single
@@ -473,8 +507,8 @@ enum Settled {
     Split(Option<u64>, RpcError),
     /// A call names a block the provider does not have yet.
     Absent(RpcError),
-    /// A call should be tried again after the backoff.
-    Retry(RpcError),
+    /// A call should be tried again after the backoff; whether one was refused as too big, which sends them apart.
+    Retry(RpcError, bool),
 }
 
 /// The batch's outcome: a fatal call first, then a split, then a block not found, then a retry.
@@ -483,7 +517,7 @@ fn settled(
     answers: Vec<Result<Value, RpcError>>,
     missing: &(dyn Fn(usize, &Value) -> bool + Sync),
 ) -> Settled {
-    let (mut split, mut absent, mut retry) = (None, None, None);
+    let (mut split, mut absent, mut retry, mut big) = (None, None, None, false);
     let mut values = Vec::with_capacity(answers.len());
     for (index, ((method, _), answer)) in calls.iter().zip(answers).enumerate() {
         match answer {
@@ -502,6 +536,7 @@ fn settled(
                     absent.get_or_insert(error);
                 }
                 ErrorClass::Split { .. } | ErrorClass::Retry => {
+                    big |= is_too_big(method, &error);
                     retry.get_or_insert(error);
                 }
             },
@@ -512,7 +547,7 @@ fn settled(
     } else if let Some(error) = absent {
         Settled::Absent(error)
     } else if let Some(error) = retry {
-        Settled::Retry(error)
+        Settled::Retry(error, big)
     } else {
         Settled::Answers(values)
     }
@@ -530,6 +565,13 @@ fn counted(method: &str, error: Option<&RpcError>, lacking: bool) -> &'static st
         Some(error @ RpcError::Rpc { .. }) if is_not_found(method, error) => result::NOT_FOUND,
         Some(_) => result::ERROR,
     }
+}
+
+/// The answer to `request`: however it ends, the task that waited for it is moving (API.md 2.2).
+async fn waited<R>(request: impl Future<Output = R>) -> R {
+    let answer = request.await;
+    super::watched::request_ended();
+    answer
 }
 
 /// The `result` of a JSON-RPC response, or its `error`.

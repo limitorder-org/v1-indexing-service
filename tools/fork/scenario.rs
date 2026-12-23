@@ -399,7 +399,8 @@ impl Scenario {
     }
 
     /// The impersonated book owner lists a market over the first candidate token the book has not registered, paying
-    /// the listing fee (OLO_INDEXING 1.3): the token is registered, and its metadata read from it.
+    /// the listing fee (OLO_INDEXING 1.3): the token is registered, and its metadata read from it. Its taker fee is the
+    /// first market's, or the least the book lists the pair at now where that is more.
     async fn new_market(&self, fork: &Fork) -> Step {
         let owner = address_of(fork.word(self.book, "owner()", Vec::new()).await);
         let fee = fork
@@ -426,8 +427,16 @@ impl Scenario {
             token.unwrap_or_else(|| panic!("no candidate token the book has not registered"));
         fork.impersonate(owner).await;
         let m = &self.market;
+        // the pair's own fee floor when it has one, else the book's: the first word of `IOloBook.pairDefaultsOf`
+        let floor = fork
+            .word(
+                self.book,
+                "pairDefaultsOf(address,address)",
+                vec![Abi::address(token), Abi::address(m.quote)],
+            )
+            .await;
         let params: Value = json!({
-            "feePpm": m.fee_ppm,
+            "feePpm": floor.to::<u32>().max(m.fee_ppm),
             "sigFigs": grid::sig_figs(m.spacing).unwrap_or(4),
             "minQuote": m.min_quote.to_string(),
             "positionsToWarm": 0,

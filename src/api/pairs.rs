@@ -21,6 +21,7 @@ use super::accounts::owner_param;
 use super::error::ApiError;
 use super::list::hex_address;
 use super::meta::{Attempts, Meta, Needs, at_one_view, at_view, consistent};
+use super::order_pairs::{Pairs, Record};
 use super::orders::order_json;
 use super::params::Params;
 use super::server::json_response;
@@ -66,6 +67,17 @@ fn live_pairs(state: &DeploymentState, owner: Address, market: Option<MarketId>)
     out
 }
 
+/// The legs' records, each named by its position and incarnation.
+fn legs(pairs: &[Live]) -> impl Iterator<Item = Record> {
+    pairs.iter().flat_map(|live| {
+        let pos = [live.pair.bid_pos, live.pair.ask_pos];
+        live.legs.iter().zip(pos).filter_map(|(leg, pos)| {
+            let key = (live.pair.market_id, live.pair.version, pos);
+            leg.as_ref().map(|r| Record::at(key, r))
+        })
+    })
+}
+
 /// The legs whose stored amount a modify row holds (ALGORITHMS.md 11.5: `modifications` above 0), by key.
 fn modified(pairs: &[Live]) -> Result<Vec<RecordKey>, ApiError> {
     let mut keys = Vec::new();
@@ -91,10 +103,10 @@ fn modified(pairs: &[Live]) -> Result<Vec<RecordKey>, ApiError> {
 fn leg_json(
     state: &DeploymentState,
     (live, pos, leg): (&Live, olobook_core::protocol::ids::Pos, &PoolOrder),
-    stored: &BTreeMap<RecordKey, U256>,
+    (stored, orders): (&BTreeMap<RecordKey, U256>, &Pairs),
 ) -> Result<Value, ApiError> {
     let key = (live.pair.market_id, live.pair.version, pos);
-    let mut order = order_json(state, &Closed::Pool(key, leg.clone()), None)?;
+    let mut order = order_json(state, &Closed::Pool(key, leg.clone()), None, orders)?;
     let stored = if leg.modifications == 0 {
         Some(leg.placed_amount)
     } else {
@@ -122,7 +134,7 @@ fn leg_json(
 fn pair_json(
     state: &DeploymentState,
     live: &Live,
-    stored: &BTreeMap<RecordKey, U256>,
+    read: (&BTreeMap<RecordKey, U256>, &Pairs),
     trips: Option<u64>,
     hosting: &(Option<Hosted>, Option<u64>),
 ) -> Result<Value, ApiError> {
@@ -130,7 +142,7 @@ fn pair_json(
     let mut legs = Vec::new();
     for (leg, pos) in live.legs.iter().zip([p.bid_pos, p.ask_pos]) {
         legs.push(match leg {
-            Some(r) => leg_json(state, (live, pos, r), stored)?,
+            Some(r) => leg_json(state, (live, pos, r), read)?,
             None => Value::Null,
         });
     }
@@ -223,6 +235,12 @@ async fn pairs_at(
     let hostings = read_pairs::hostings(&mut tx, served.target.dep, &of)
         .await
         .map_err(store)?;
+    let orders = Pairs::read(
+        &mut tx,
+        (&served.publisher, &meta, served.target.dep),
+        legs(&live),
+    )
+    .await?;
     drop(tx);
     let pairs = at_view(&served.publisher, &meta, |s| {
         live.iter()
@@ -230,7 +248,7 @@ async fn pairs_at(
             .map(|(l, hosting)| {
                 let of = (l.pair.strategy, l.pair.pair_id);
                 let count = covered.then(|| trips.get(&of).copied().unwrap_or_default());
-                pair_json(s, l, &stored, count, hosting)
+                pair_json(s, l, (&stored, &orders), count, hosting)
             })
             .collect::<Result<Vec<_>, _>>()
     })??;

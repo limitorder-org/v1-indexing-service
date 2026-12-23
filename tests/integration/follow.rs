@@ -1,10 +1,13 @@
 //! The follower (SYNC.md 7.5) of a writer's API serving scenario A's deployment, on a database of its own: the status
-//! it loads a deployment with is the one the writer last wrote, and a following once stopped is no longer up.
+//! it loads a deployment with is the one the writer last wrote, a following once stopped is no longer up, and a stream
+//! that keeps failing at one block loads the snapshot again.
 
+use axum::extract::ws::WebSocketUpgrade;
+use axum::response::IntoResponse;
 use olobook_indexer::api::state::{Registry, Role};
 use olobook_indexer::follow::{self, FollowError, Follower, Following};
 use olobook_indexer::store::cursor::CursorStatus;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -139,6 +142,62 @@ async fn a_paused_deployment_is_followed_paused() {
         (view.block, view.status),
         (writers.view().block, CursorStatus::Paused)
     );
+    followed.end().await;
+    served.cancel();
+}
+
+/// The writer's API at `base`, but for its streams: each is opened, then dropped with no close. Its URL, and what was
+/// asked of it, a `snapshot` or a `stream`, in order.
+async fn dropping(base: String) -> (String, Arc<Mutex<Vec<&'static str>>>) {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let shared = Arc::clone(&asked);
+    let app = axum::Router::new()
+        .route(
+            "/v1/{chain}/stream",
+            axum::routing::get({
+                let asked = Arc::clone(&shared);
+                move |upgrade: WebSocketUpgrade| async move {
+                    asked.lock().unwrap().push("stream");
+                    upgrade.on_upgrade(|socket| async move { drop(socket) })
+                }
+            }),
+        )
+        .fallback(move |uri: axum::http::Uri| async move {
+            if uri.path().ends_with("/snapshot") {
+                shared.lock().unwrap().push("snapshot");
+            }
+            let answer = reqwest::get(format!("{base}{uri}")).await.unwrap();
+            let name = "x-olobook-generation";
+            let generation = answer.headers().get(name).cloned();
+            let headers = generation.map(|value| [(name, value)]);
+            (headers, answer.bytes().await.unwrap()).into_response()
+        });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (url, asked)
+}
+
+/// Spec: SYNC 7.5 step 4 (a stream that drops resumes from its last applied block; a second one that fails so with the
+/// same last applied block reloads from the writer's snapshot)
+#[tokio::test]
+async fn a_stream_that_fails_twice_at_one_block_loads_the_snapshot_again() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    tls();
+    let (base, _api, served) = server(&db, None).await;
+    let (url, asked) = dropping(base).await;
+    let followed = Followed::start(&db, &url).await;
+    for _ in 0..1_500 {
+        if asked.lock().unwrap().len() >= 6 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let first: Vec<&str> = asked.lock().unwrap().iter().copied().take(6).collect();
+    let round = ["snapshot", "stream", "stream"];
+    assert_eq!(first, [round, round].concat());
     followed.end().await;
     served.cancel();
 }

@@ -7,16 +7,21 @@
 //! the tail reorged (SYNC.md 4.2).
 
 use alloy_primitives::{Address, B256};
+use futures_util::future::BoxFuture;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
 use super::plan;
-use super::range::{Part, RangeError, Reader, fetched, group, needed_senders, rest};
+use super::range::{Part, RangeError, Reader, creations, fetched, group, needed_senders, rest};
 use super::reads;
-use crate::rpc::agree::{AgreeError, Joint};
+use super::whole;
+use crate::rpc::agree::{AgreeError, Answer, Joint};
 use crate::rpc::calls::{header_call, logs_call};
+use crate::rpc::classify::Attempt;
 use crate::rpc::normalize;
-use crate::rpc::{BlockTag, Header, LogBlocks, LogFilter, RpcError, RpcLog, RpcTransport};
+use crate::rpc::{
+    BlockTag, Header, LogBlocks, LogFilter, Provider, RpcError, RpcLog, RpcTransport,
+};
 use olobook_core::protocol::events::RawLog;
 
 /// A tail part's blocks: every block of it (SYNC.md 6.1), each with its parent hash.
@@ -33,7 +38,64 @@ pub struct Parent {
     pub is_cursor: bool,
 }
 
+/// Which part of a range a read failed in (SYNC.md 2.3): its final part, whose blocks are final (a disagreement there is
+/// one on a finalized block, 3.6), or its tail part.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PartError {
+    /// The final part's.
+    Final(RangeError),
+    /// The tail part's.
+    Tail(RangeError),
+}
+
 impl<T: RpcTransport> Reader<'_, T> {
+    /// A range's blocks to apply (SYNC.md 2.3, 6.1): its final part `[cursor + 1, final_to]` (none when `final_to` is
+    /// not above the cursor), then its tail part up to `to`, resting on the final part's last block, or on `cursor` when
+    /// there is no final part. `watched` are the clones and strategies registered; the tail part watches the final
+    /// part's creations too (EVENTS.md 2.1).
+    pub async fn range(
+        &self,
+        sizer: &mut super::sizer::RangeSizer,
+        watched: &[Address],
+        cursor: Parent,
+        (final_to, to): (u64, u64),
+    ) -> Result<Vec<super::range::FetchedBlock>, PartError> {
+        let mut watched = watched.to_vec();
+        let mut parent = cursor;
+        let mut blocks = Vec::new();
+        if final_to > cursor.number {
+            // A block number stays far below u64::MAX.
+            let part = self
+                .final_part(sizer, &watched, cursor.number.saturating_add(1), final_to)
+                .await
+                .map_err(PartError::Final)?;
+            let last = part
+                .blocks
+                .last()
+                .filter(|block| block.number == final_to)
+                .ok_or_else(|| {
+                    PartError::Final(RangeError::Inconsistent(format!(
+                        "the final part has no block {final_to}"
+                    )))
+                })?;
+            parent = Parent {
+                number: last.number,
+                hash: last.hash,
+                is_cursor: false,
+            };
+            watched.extend(part.creations.iter().copied());
+            blocks.extend(part.blocks);
+        }
+        if to > parent.number {
+            let part = self
+                .tail_part(&watched, parent, to)
+                .await
+                .map_err(PartError::Tail)?;
+            blocks.extend(part.blocks);
+        }
+        Ok(blocks)
+    }
+
     /// Reads the tail part `[parent + 1, to]` (SYNC.md 2.3). `watched` are the clones and strategies known at the
     /// discovery watermark, the final part's creations included.
     pub async fn tail_part(
@@ -44,7 +106,7 @@ impl<T: RpcTransport> Reader<'_, T> {
     ) -> Result<TailPart, RangeError> {
         let from = parent.number.saturating_add(1);
         let headers = self.chain(parent, from, to).await?;
-        let (q1, creations) = self.q1_step(&headers).await?;
+        let (q1, creations) = self.q1_step(watched, &headers).await?;
         let mut watched = watched.to_vec();
         watched.extend(creations.iter().copied());
         let requests = rest(self.config, &watched);
@@ -76,25 +138,29 @@ impl<T: RpcTransport> Reader<'_, T> {
     }
 
     /// Q1 of every block by its hash (SYNC.md 2.3, tail step 2): each block's logs, and the clones and strategies they
-    /// create, in block order. Without the Broker source no Q1 is sent.
+    /// create, in block order, the part's Q1 one read taken with `watched` (EVENTS.md 2.1, "Creations of a read").
+    /// Without the Broker source no Q1 is sent.
     async fn q1_step(
         &self,
+        watched: &[Address],
         headers: &[Header],
     ) -> Result<(Vec<Vec<RpcLog>>, Vec<Address>), RangeError> {
         let Some(q1) = plan::q1(self.config) else {
             return Ok((headers.iter().map(|_| Vec::new()).collect(), Vec::new()));
         };
         let found = self.logs_step("Q1", headers, &[q1]).await?;
-        let mut creations = Vec::new();
-        for logs in &found {
-            creations.extend(self.creations(logs.iter())?);
-        }
+        let creations = creations(
+            self.config,
+            |broker| watched.contains(broker),
+            found.iter().flatten(),
+        )?;
         Ok((found, creations))
     }
 
     /// The logs of `requests` of every block of `headers` by its hash (SYNC.md 2.3, tail step 2; EIP-234), one read per
     /// block, asked together (3.3); each block's logs of every request, in request order. A read that cannot agree (a
-    /// provider that no longer has the block counts as failed) starts the round again from the headers.
+    /// provider that no longer has the block counts as failed) starts the round again from the headers. A provider that
+    /// refuses a block's logs as too big answers for it by its receipts (2.3, "A block refused as too big").
     async fn logs_step(
         &self,
         what: &str,
@@ -119,7 +185,14 @@ impl<T: RpcTransport> Reader<'_, T> {
             .collect();
         let counts: Vec<usize> = parts.iter().map(Vec::len).collect();
         let decode = |_: usize, values: Vec<Value>| logs_of(&counts, values);
-        let agreed = self.pool.agree_each(&reads, &decode).await.map_err(moved)?;
+        let whole = WholeBlocks { headers, requests };
+        let agreed = (self.pool.agree_each(
+            &reads,
+            &decode,
+            Some(&|provider, read| whole.logs(provider, read)),
+        ))
+        .await
+        .map_err(moved)?;
         Ok(agreed
             .into_iter()
             .map(|read| read.value.into_iter().flatten().collect())
@@ -176,7 +249,7 @@ impl<T: RpcTransport> Reader<'_, T> {
                 calls: vec![header_call(BlockTag::Number(number))],
             })
             .collect();
-        let agreed = self.pool.agree_each(&reads, &header_of).await?;
+        let agreed = self.pool.agree_each(&reads, &header_of, None).await?;
         let mut headers: Vec<Header> = Vec::with_capacity(agreed.len());
         let mut expected_parent = parent.hash;
         for (number, read) in (from..=to).zip(agreed) {
@@ -204,6 +277,38 @@ impl<T: RpcTransport> Reader<'_, T> {
             headers.push(header);
         }
         Ok(headers)
+    }
+}
+
+/// The blocks of a step and the requests it reads of each, for a provider that refuses a block's logs as too big.
+struct WholeBlocks<'s> {
+    headers: &'s [Header],
+    requests: &'s [LogFilter],
+}
+
+impl WholeBlocks<'_> {
+    /// The logs of the step's requests of its block `read`, from that block's receipts (SYNC.md 2.3, "A block refused
+    /// as too big"): the bytes of the read by logs (3.5).
+    fn logs<'p, T: RpcTransport>(
+        &self,
+        provider: &'p Provider<T>,
+        read: usize,
+    ) -> BoxFuture<'p, Answer<Vec<Vec<RpcLog>>>> {
+        let header = self.headers.get(read).copied();
+        let requests = self.requests.to_vec();
+        Box::pin(async move {
+            // each read of the step is of one of its headers
+            let header = header.ok_or_else(|| Attempt::Failed {
+                attempts: 0,
+                error: RpcError::Decode(format!("the step has no block {read}")),
+            })?;
+            let block = (header.number.to(), Some(header.hash));
+            let logs = whole::read(provider, block, &|| ())
+                .await?
+                .answers(&requests);
+            let bytes = normalize::logs(&logs);
+            Ok((logs, bytes))
+        })
     }
 }
 
@@ -265,6 +370,8 @@ fn logs_of(counts: &[usize], values: Vec<Value>) -> Result<(Vec<Vec<RpcLog>>, Ve
 /// again from the headers (SYNC.md 2.3, tail step 2).
 fn moved(error: AgreeError) -> RangeError {
     match error {
+        // read again, it would be refused again (SYNC.md 3.6)
+        AgreeError::TooBig { .. } => RangeError::Agree(error),
         AgreeError::Split { .. }
         | AgreeError::Disagreement { .. }
         | AgreeError::Unavailable { .. } => RangeError::Moved(error.to_string()),

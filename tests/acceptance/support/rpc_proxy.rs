@@ -6,9 +6,10 @@
 //! writer behind it then reads no new block), or the requests that name a block by number (L9, ACCEPTANCE.md 6: held,
 //! or the first answered `null` and the later ones held, until let pass). Told to, it answers the per-block fetch's
 //! requests (SYNC.md 10.4: a header by its number, logs by a block's hash, a receipt) late (H10, ACCEPTANCE.md 7), or
-//! every request.
+//! every request, or holds the calls of a token's metadata (SYNC.md 5.3); or, as the upstream of a fork, answers the
+//! storage slots of a token's name and symbol late.
 
-use alloy_primitives::keccak256;
+use alloy_primitives::{U256, keccak256};
 use axum::Router;
 use axum::extract::State;
 use axum::routing::post;
@@ -39,6 +40,10 @@ struct Shared {
     fetch_delay: AtomicU64,
     /// How late every request is answered, in ms.
     delay: AtomicU64,
+    /// Whether the calls of a token's metadata wait.
+    hold_tokens: watch::Sender<bool>,
+    /// How late a contract's first two storage slots are answered, in ms.
+    text_delay: AtomicU64,
 }
 
 /// The proxy; it stops when dropped.
@@ -66,6 +71,8 @@ impl RpcProxy {
             named: AtomicU32::new(0),
             fetch_delay: AtomicU64::new(0),
             delay: AtomicU64::new(0),
+            hold_tokens: watch::Sender::new(false),
+            text_delay: AtomicU64::new(0),
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -96,6 +103,18 @@ impl RpcProxy {
     /// From now on every request waits (`true`); `false` lets them pass.
     pub(crate) fn hold_all(&self, hold: bool) {
         self.shared.hold_all.send_replace(hold);
+    }
+
+    /// From now on a token's `symbol()`, `name()` and `decimals()` (SYNC.md 5.3) wait (`true`); `false` lets them pass.
+    pub(crate) fn hold_tokens(&self, hold: bool) {
+        self.shared.hold_tokens.send_replace(hold);
+    }
+
+    /// From now on a contract's first two storage slots, where an acceptance token keeps its name and its symbol, are
+    /// answered `delay` late; zero answers them at once.
+    pub(crate) fn delay_texts(&self, delay: std::time::Duration) {
+        let delay = u64::try_from(delay.as_millis()).unwrap();
+        self.shared.text_delay.store(delay, Ordering::SeqCst);
     }
 
     /// From now on every request is answered `delay` late; zero answers them at once.
@@ -149,6 +168,24 @@ fn is_verification(shared: &Shared, request: &Value) -> bool {
             .as_str()
             .or(request["params"][0]["input"].as_str())
             .is_some_and(|data| data.to_lowercase().contains(&shared.config_of))
+}
+
+/// Whether `request` is a token's `symbol()`, `name()` or `decimals()` (SYNC.md 5.3).
+fn is_metadata(request: &Value) -> bool {
+    let data = &request["params"][0]["data"];
+    request["method"] == "eth_call"
+        && ["0x95d89b41", "0x06fdde03", "0x313ce567"]
+            .map(Value::from)
+            .contains(data)
+}
+
+/// Whether `request` reads one of a contract's first two storage slots.
+fn is_text_slot(request: &Value) -> bool {
+    request["method"] == "eth_getStorageAt"
+        && request["params"][1]
+            .as_str()
+            .and_then(|slot| slot.parse::<U256>().ok())
+            .is_some_and(|slot| slot < U256::from(2))
 }
 
 /// Whether `request` names block `number` by number.
@@ -224,8 +261,16 @@ async fn forward(State(shared): State<Arc<Shared>>, body: String) -> String {
     if delay > 0 && requests.iter().any(is_fetch) {
         tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
     }
+    let delay = shared.text_delay.load(Ordering::SeqCst);
+    if delay > 0 && requests.iter().any(is_text_slot) {
+        tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+    }
     if let Some(answer) = held_block(&shared, &request, &requests).await {
         return answer;
+    }
+    if requests.iter().any(is_metadata) {
+        let mut held = shared.hold_tokens.subscribe();
+        held.wait_for(|hold| !*hold).await.unwrap();
     }
     let verifying = (requests.iter())
         .filter(|one| is_verification(&shared, one))

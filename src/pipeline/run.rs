@@ -3,10 +3,11 @@
 //! idle round waits for a new head, `fetch.poll_ms` or the next `newHeads` of `rpc_ws`, whichever comes first; a failed
 //! round is retried with the backoff of 2.5, counted per batch. In `live` status, a round whose batch ends at its head,
 //! or that finds the cursor at the head, hands over to the live mode (`live.rs`), which hands back when it falls
-//! behind, its queue fills or a read pauses the deployment (10.1). Disagreeing providers pause the deployment as 3.6 says: at once on a
-//! finalized block, after `max_disagreement_secs` on the tail; too few answers pause it with `rpc_unavailable` and
-//! retry every 60 s. It ends on a pause that needs an operator, on losing its epoch (the process then exits with code
-//! 3), or once `cancel` fires: between two rounds, or in a round whose reads it abandons (7.6).
+//! behind, its queue fills or a read pauses the deployment (10.1). Disagreeing providers pause the deployment as 3.6
+//! says: at once on a finalized block, after `max_disagreement_secs` on the tail; a block too big for them pauses it at
+//! once; too few answers pause it with `rpc_unavailable` and retry every 60 s. It ends on a pause that needs an
+//! operator, on losing its epoch (the process then exits with code 3), or once `cancel` fires: between two rounds, or
+//! in a round whose reads it abandons (7.6).
 
 use olobook_core::state::DeploymentState;
 use std::time::Duration;
@@ -17,7 +18,7 @@ use super::batch::BatchError;
 use super::control::{self, Asked, Control, Hooks};
 use super::instructions::BlockInput;
 use super::live::{Live, LiveEnd, REPORT};
-use super::pause::PauseReason;
+use super::pause::{self, PauseReason};
 use super::round::{Pipeline, Step};
 use crate::backoff;
 use crate::clock::Clock;
@@ -52,12 +53,16 @@ pub struct Waits {
     pub max_disagreement_secs: u64,
 }
 
-/// What a failed round means for the task (SYNC.md 3.6).
+/// What a failed round means for the task (SYNC.md 3.6, 6.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Failure {
     Unavailable,
     FinalizedDisagreement,
     Disagreement,
+    /// A block too big for its providers, which would refuse it again (SYNC.md 3.6).
+    TooBig(u64),
+    /// The commit refused the batch's data, which it would refuse again (SYNC.md 6.2).
+    Refused,
     Other,
 }
 
@@ -66,6 +71,7 @@ fn agree_failure(error: &AgreeError, finalized: bool) -> Failure {
         AgreeError::Unavailable { .. } => Failure::Unavailable,
         AgreeError::Disagreement { .. } if finalized => Failure::FinalizedDisagreement,
         AgreeError::Disagreement { .. } => Failure::Disagreement,
+        AgreeError::TooBig { block } => Failure::TooBig(*block),
         AgreeError::Split { .. } => Failure::Other,
     }
 }
@@ -76,6 +82,7 @@ fn failure(error: &BatchError) -> Failure {
         BatchError::Range(RangeError::Agree(agree)) | BatchError::Read(agree) => {
             agree_failure(agree, false)
         }
+        BatchError::Store(store) if pause::refuses_data(store) => Failure::Refused,
         BatchError::FinalRead(_)
         | BatchError::Range(_)
         | BatchError::Apply(_)
@@ -245,6 +252,22 @@ pub(super) async fn after_failure<T: RpcTransport>(
             }
             Ok(retries.backoff())
         }
+        Failure::TooBig(block) => {
+            let row = PauseReason::BlockTooBig.at(block);
+            Err(pipeline
+                .pause(row.clone())
+                .await
+                .map(|_| Ended::Paused(row)))
+        }
+        Failure::Refused => {
+            // SYNC.md 6.2, 6.4: the same batch would be refused each time; an operator looks at this code
+            tracing::error!(dep = pipeline.context.deployment.dep, %error, "commit refused the batch's data");
+            let row = PauseReason::CommitRefused.row();
+            Err(pipeline
+                .pause(row.clone())
+                .await
+                .map(|_| Ended::Paused(row)))
+        }
         Failure::Other => Ok(retries.backoff()),
     }
 }
@@ -278,6 +301,9 @@ pub async fn run_from<T: RpcTransport>(
     let label = crate::metrics::chain(pipeline.context.deployment.config.chain_id);
     crate::metrics::live_mode(&label, false);
     crate::metrics::paused(&label, pipeline.unavailable);
+    let cursor = *state.book().cursor();
+    pipeline.context.pending.pause(pipeline.unavailable);
+    (pipeline.context).follow_pending(&state, (cursor.block, Some(cursor.hash)));
     if let (Some(live), Some(seeded)) = (live, seeded)
         && pipeline.status == CursorStatus::Live
         && !pipeline.unavailable

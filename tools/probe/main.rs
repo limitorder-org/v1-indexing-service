@@ -4,9 +4,11 @@
 //! answers a block it does not have with `null` or an error read as not found, which sends a hedged ask to another
 //! provider at once (SYNC.md 2.5, 10.4); whether it answers a JSON-RPC batch (SYNC.md 2.5); whether it answers the
 //! `safe` and `finalized` tags, and how far behind its head each is (SYNC.md 3.4); whether it serves the state of a
-//! block the chain's depth below its head (STATE.md 9.2); whether its WebSocket sends `newHeads`, and whether they are
-//! the blocks the chain keeps (SYNC.md 10.3). Whether two providers resell one backend (CONFIG.md 3.4) is a person's
-//! judgement: the probe prints the providers' fingerprints side by side.
+//! block the chain's depth below its head (STATE.md 9.2); whether it takes an `eth_call` naming a token metadata call's
+//! gas, and with how much such a call starts, whether its errors for calls that revert or halt read as failures in
+//! execution, and how long a call that burns all of that gas takes (SYNC.md 5.3); whether its WebSocket sends
+//! `newHeads`, and whether they are the blocks the chain keeps (SYNC.md 10.3). Whether two providers resell one backend
+//! (CONFIG.md 3.4) is a person's judgement: the probe prints the providers' fingerprints side by side.
 //!
 //! Its inputs come from the environment, never from the command line (inputs.rs), its deployment from the deployments
 //! file (tools/deployments.rs). A URL, which may hold a key, is never printed, and every text a provider sent is masked

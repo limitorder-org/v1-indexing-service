@@ -1,13 +1,13 @@
 //! The served state (SYNC.md 6.3, "Two states"; 7.5 step 3): the state the API and the stream read. It advances only
 //! by published messages, applied as a follower applies them: each `block` message's logs and senders through the
-//! core, its tokens' metadata set in it, its hashes checked against the message's; `finalized` drops the journal at or
-//! below it, `rollback` undoes the blocks above it. So it never holds a block the database does not, and a writer's
-//! served state and a follower's are the same function of the same messages.
+//! core, its tokens' metadata set as a change of it, its hashes checked against the message's; `finalized` drops the
+//! journal at or below it, `rollback` undoes the blocks above it. So it never holds a block the database does not, and
+//! a writer's served state and a follower's are the same function of the same messages.
 
 use alloy_primitives::B256;
 use olobook_core::protocol::events::RawLog;
 use olobook_core::protocol::ids::TokenId;
-use olobook_core::state::{ApplyError, BlockInput, DeploymentState, TokenMetadata};
+use olobook_core::state::{ApplyError, BlockInput, DeploymentState};
 
 use super::message::BlockMessage;
 
@@ -60,8 +60,9 @@ impl Served {
         &self.state
     }
 
-    /// Applies a `block` message (API.md 4.3): its logs and senders, then its tokens' metadata; its hashes MUST be
-    /// the state's after it. On an error the state is as it was.
+    /// Applies a `block` message (API.md 4.3): its logs and senders, then its tokens' metadata, each a change of this
+    /// block, which registered the token or came after (SYNC.md 5.3); its hashes MUST be the state's after it. On an
+    /// error the state is as it was.
     pub fn apply(&mut self, message: &BlockMessage) -> Result<(), ServedError> {
         let before = self.state.book().cursor().block;
         let logs: Vec<RawLog> = message
@@ -90,14 +91,8 @@ impl Served {
         );
         let theirs = (message.book_hash, message.full_hash);
         let tokens = message.tokens.iter().try_for_each(|token| {
-            let metadata = TokenMetadata {
-                symbol: token.symbol.clone(),
-                name: token.name.clone(),
-                decimals: token.decimals,
-                block: token.metadata_block,
-            };
             self.state
-                .set_token_metadata(TokenId(token.token_id), metadata)
+                .set_token_metadata(message.number, TokenId(token.token_id), token.metadata())
                 .map_err(|error| ServedError::Journal(error.to_string()))
         });
         let checked = tokens.and_then(|()| {

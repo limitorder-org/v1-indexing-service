@@ -1,10 +1,13 @@
 //! Tests of the follower (SYNC.md 7.5, 7.8): the resume after a close, a stop at once whatever the follower awaits,
 //! the frames already received applied before a stop, and a stopped follower that does not wait for the writer.
 
+use super::stream::{apply, closed_with, connected, frames};
 use super::*;
+use crate::view::wire::{self, Incoming};
+use tokio_tungstenite::tungstenite::Message;
 
 /// A publisher of a book with no log at block 9, its writer's head 9.
-fn publisher() -> Arc<Publisher> {
+pub(super) fn publisher() -> Arc<Publisher> {
     let config = olobook_core::state::DeploymentConfig {
         chain_id: 31_337,
         book: alloy_primitives::Address::repeat_byte(0xb0),
@@ -44,7 +47,8 @@ async fn a_stop_applies_the_frames_already_received_first() {
     );
     let (mut socket, mut server) = (client.unwrap().0, server.unwrap());
     for head in 10..=200_u64 {
-        let text = format!(r#"{{"type":"heartbeat","chainHead":{head},"syncedBlock":9}}"#);
+        let text =
+            format!(r#"{{"type":"heartbeat","chainHead":{head},"syncedBlock":9,"status":"live"}}"#);
         server.send(Message::Text(text.into())).await.unwrap();
     }
     let (publisher, stop) = (publisher(), CancellationToken::new());
@@ -54,7 +58,7 @@ async fn a_stop_applies_the_frames_already_received_first() {
     tokio::spawn(async move {
         let work = async {
             let ended = frames(&mut socket, (&applied, &mut None), &stop, &|| {}).await;
-            assert_eq!(ended, Session::Cancelled);
+            assert_eq!(ended, Ok(Session::Cancelled));
         };
         until_stopped(&stop, work).await;
     })
@@ -65,8 +69,8 @@ async fn a_stop_applies_the_frames_already_received_first() {
 }
 
 /// Spec: SYNC 7.5 step 3 (each heartbeat's `chainHead` and `status` are the writer's: the follower's view takes them,
-/// so that its readers and its own heartbeats see the writer's pause and its lift, at the same block too; a heartbeat
-/// without a `status`, or with one it does not know, keeps the view's, API 1.8), 6.4 step 3, API 4.3
+/// so that its readers and its own heartbeats see the writer's pause and its lift, at the same block too; one with a
+/// `status` it does not know keeps the view's, API 1.8), 6.4 step 3, API 4.3 (a heartbeat has its `status`)
 #[test]
 fn a_heartbeat_carries_the_writers_status() {
     let publisher = publisher();
@@ -78,8 +82,7 @@ fn a_heartbeat_carries_the_writers_status() {
     let seen = || (publisher.view().chain_head, publisher.view().status);
     beat(r#"{"type":"heartbeat","chainHead":10,"syncedBlock":9,"status":"paused"}"#);
     assert_eq!(seen(), (10, CursorStatus::Paused), "the writer's pause");
-    beat(r#"{"type":"heartbeat","chainHead":11,"syncedBlock":9}"#);
-    assert_eq!(seen(), (11, CursorStatus::Paused), "no status: kept");
+    assert!(wire::parse(r#"{"type":"heartbeat","chainHead":11,"syncedBlock":9}"#).is_err());
     beat(r#"{"type":"heartbeat","chainHead":11,"syncedBlock":9,"status":"halted"}"#);
     assert_eq!(
         seen(),
@@ -92,7 +95,7 @@ fn a_heartbeat_carries_the_writers_status() {
 
 /// An empty block `number` after the publisher's served state, its message with the hashes the core gives the state
 /// after it, as the writer's publish carries them.
-fn empty_block(publisher: &Publisher, number: u64) -> Incoming {
+pub(super) fn empty_block(publisher: &Publisher, number: u64) -> Incoming {
     let hash = B256::repeat_byte(u8::try_from(number).unwrap());
     let mut state = publisher.with_served(|served| served.state().clone());
     let parent = state.book().cursor().hash;
@@ -187,7 +190,7 @@ async fn a_stopped_follower_does_not_wait_for_the_writers_info() {
 }
 
 /// A follower of no deployment, on a database it never reaches, whose writer's row names `endpoint`; what it shares.
-fn follower_of(endpoint: &str) -> (Follower, Arc<Following>) {
+pub(super) fn follower_of(endpoint: &str) -> (Follower, Arc<Following>) {
     drop(rustls::crypto::ring::default_provider().install_default());
     let none = "postgres://localhost:1/none";
     let text = format!("[database]\nurl = \"{none}\"\n");
@@ -325,7 +328,10 @@ async fn a_stream_to_a_writer_that_never_answers_gives_up_after_5_s() {
     .await;
     assert_eq!(
         (ended, started.elapsed()),
-        (Session::Resume { at_once: false }, Duration::from_secs(5))
+        (
+            Ok(Session::Resume { at_once: false }),
+            Duration::from_secs(5)
+        )
     );
 }
 

@@ -11,7 +11,10 @@ pub mod first_start;
 pub mod instructions;
 pub mod live;
 pub mod metadata;
+#[cfg(test)]
+mod paced;
 pub mod pause;
+pub mod pending;
 pub mod publish;
 pub mod reconcile;
 pub mod reorg;

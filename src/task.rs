@@ -22,6 +22,7 @@ use crate::follow::Following;
 use crate::handover::{ChainTakeover, PreparedChain, first_published, started};
 use crate::pipeline::batch::{Context, Deployment};
 use crate::pipeline::control::{self, CONTROL_QUEUE, Control, Handle, Hooks, Refusal};
+use crate::pipeline::pending::Pending;
 use crate::pipeline::round::Pipeline;
 use crate::pipeline::run::{self, Ended, Waits};
 use crate::rpc::HttpTransport;
@@ -513,7 +514,7 @@ impl Running<'_> {
         &'p self,
         (deployment, publisher): (&'p Deployment, &'p Arc<Publisher>),
         (status, unavailable): (CursorStatus, bool),
-        held: &'p crate::store::Held,
+        (held, pending): (&'p crate::store::Held, &'p Pending),
     ) -> Pipeline<'p, HttpTransport> {
         let chain = self.chain;
         Pipeline {
@@ -525,6 +526,7 @@ impl Running<'_> {
                 cancel: self.cancel.clone(),
                 held,
                 months: &self.share.months,
+                pending,
             },
             sizer: RangeSizer::new(
                 u64::from(chain.fetch.range_initial),
@@ -569,7 +571,14 @@ impl Running<'_> {
         };
         // SYNC.md 6.2: the task holds one connection for its commits as long as it runs
         let held = crate::store::Held::new(self.pool);
-        let mut pipeline = self.pipeline_of((deployment, publisher), (status, unavailable), &held);
+        // SYNC.md 5.3: the tokens whose metadata is not read yet are read beside this run of the pipeline
+        let pending = Pending::default();
+        pending.spawn(Arc::clone(self.rpc), parts.clone());
+        let mut pipeline = self.pipeline_of(
+            (deployment, publisher),
+            (status, unavailable),
+            (&held, &pending),
+        );
         let path = started((chain, self.handover), &state, seeded.as_deref());
         let clock: &dyn Clock = &SystemClock;
         let on_round = || self.share.report();

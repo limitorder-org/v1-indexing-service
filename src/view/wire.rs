@@ -39,7 +39,7 @@ pub enum Incoming {
         chain_head: u64,
         /// Its synced block.
         synced_block: u64,
-        /// Its status; none when the message has none, or one this service does not know (API.md 1.8).
+        /// Its status; none for one this service does not know (API.md 1.8).
         status: Option<CursorStatus>,
     },
 }
@@ -63,7 +63,7 @@ struct WireToken {
     symbol: Option<String>,
     name: Option<String>,
     decimals: Option<u8>,
-    metadata_block: u64,
+    metadata_block: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -92,8 +92,7 @@ enum Wire {
     Heartbeat {
         chain_head: u64,
         synced_block: u64,
-        #[serde(default)]
-        status: Option<String>,
+        status: String,
     },
 }
 
@@ -175,7 +174,7 @@ pub fn parse(text: &str) -> Result<Option<Incoming>, serde_json::Error> {
         } => Incoming::Heartbeat {
             chain_head,
             synced_block,
-            status: status.as_deref().and_then(status_named),
+            status: status_named(&status),
         },
     }))
 }
@@ -183,6 +182,8 @@ pub fn parse(text: &str) -> Result<Option<Incoming>, serde_json::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use olobook_core::protocol::ids::TokenId;
+    use olobook_core::state::TokenMetadata;
 
     /// Spec: API 4.3 (the messages and their fields; a `block` message as the writer published it), 1.8 (an unknown
     /// type is skipped)
@@ -210,7 +211,7 @@ mod tests {
                 symbol: Some("WETH".to_owned()),
                 name: None,
                 decimals: Some(18),
-                metadata_block: 7,
+                metadata_block: Some(7),
             }],
             book_hash: B256::repeat_byte(8),
             full_hash: B256::repeat_byte(9),
@@ -229,5 +230,29 @@ mod tests {
             })
         );
         assert_eq!(parse(r#"{"type":"news"}"#).unwrap(), None);
+    }
+
+    /// Spec: API 4.3 (`tokens`: `metadataBlock` null until the metadata is read, else the block it was read at), SCHEMA
+    /// 3.3 (0 in the state until then)
+    #[test]
+    fn a_token_not_read_yet_has_no_metadata_block() {
+        let token = |block| {
+            let metadata = TokenMetadata {
+                symbol: None,
+                name: Some("Token".to_owned()),
+                decimals: None,
+                block,
+            };
+            let token = MessageToken::new(TokenId(3), Address::repeat_byte(4), &metadata);
+            assert_eq!(token.metadata(), metadata);
+            serde_json::to_value(&token).unwrap()
+        };
+        let mut expected = serde_json::json!({
+            "tokenId": 3, "address": Address::repeat_byte(4), "symbol": null, "name": "Token", "decimals": null,
+            "metadataBlock": null
+        });
+        assert_eq!(token(0), expected);
+        expected["metadataBlock"] = 7.into();
+        assert_eq!(token(7), expected);
     }
 }

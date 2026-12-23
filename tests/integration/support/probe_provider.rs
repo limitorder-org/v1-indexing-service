@@ -50,6 +50,35 @@ pub(crate) enum Kept {
     NoCalls,
 }
 
+/// What its `eth_call` does with the gas a call names.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Gas {
+    /// Runs the call with it.
+    Takes,
+    /// Refuses a call naming more than this, as a node with a lower cap that refuses rather than lowers.
+    Refuses(u64),
+    /// Runs a call naming more than this with this, as geth does above its `rpc.gascap`.
+    Caps(u64),
+}
+
+/// How it answers a call that fails in execution.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Failures {
+    /// As geth: `execution reverted` (code 3 with data, -32000 without), `invalid opcode: INVALID`.
+    Geth,
+    /// With an error that says nothing of the call: `call failed`.
+    Opaque,
+}
+
+/// What it does with a call that burns all its gas, which takes it [`BURNING`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Burn {
+    /// Runs it to its end: `out of gas`.
+    Runs,
+    /// Stops it, with the error of geth's own limit of a call's time.
+    Stops,
+}
+
 /// How the provider behaves.
 #[derive(Clone, Debug)]
 pub(crate) struct Behaviour {
@@ -73,6 +102,12 @@ pub(crate) struct Behaviour {
     pub(crate) tags: bool,
     /// The blocks whose state its `eth_call` reads.
     pub(crate) state: Kept,
+    /// What its `eth_call` does with the gas a call names.
+    pub(crate) gas: Gas,
+    /// How it answers a call that fails in execution.
+    pub(crate) failures: Failures,
+    /// What it does with a call that burns all its gas.
+    pub(crate) burn: Burn,
 }
 
 impl Behaviour {
@@ -89,6 +124,9 @@ impl Behaviour {
             preconfirmed: false,
             tags: true,
             state: Kept::Archive,
+            gas: Gas::Takes,
+            failures: Failures::Geth,
+            burn: Burn::Runs,
         }
     }
 }
@@ -113,6 +151,10 @@ pub(crate) struct ProbeProvider {
 /// The first block number; the chain moves one block every `BLOCK`.
 const FIRST: u64 = 1_000;
 const BLOCK: Duration = Duration::from_millis(50);
+/// How long a call that burns all its gas takes.
+pub(crate) const BURNING: Duration = Duration::from_millis(400);
+/// The probe's code that does so.
+const BURNER: &str = "0x5b6020600020600052600056";
 /// The blocks its `safe` and `finalized` tags answer, below its first block, so below its head at any time.
 pub(crate) const SAFE: u64 = 990;
 pub(crate) const FINALIZED: u64 = 980;
@@ -211,8 +253,32 @@ impl Shared {
     }
 
     /// An `eth_call` at the block `params[1]` names by its hash (EIP-1898): the owner's word, where it has the block's
-    /// state.
+    /// state; for a call whose state override (`params[2]`) places code at its `to`, the gas the call starts with, the
+    /// gas it runs with less 21,000 and the 2 of `GAS`, as the probe's code answers it on a node.
     fn call(&self, params: &Value) -> Result<Value, (i64, String)> {
+        let named = params[0]["gas"]
+            .as_str()
+            .map(|gas| u64::from_str_radix(&gas[2..], 16).unwrap());
+        // a call naming no gas runs with the provider's own: 50,000,000, or its cap
+        let gas = match (self.behaviour.gas, named) {
+            (Gas::Refuses(cap), Some(named)) if named > cap => {
+                return Err((-32_000, format!("gas limit too high: {named} above {cap}")));
+            }
+            (Gas::Caps(cap), Some(named)) => named.min(cap),
+            (Gas::Takes | Gas::Refuses(_), Some(named)) => named,
+            (Gas::Takes, None) => 50_000_000,
+            (Gas::Refuses(cap) | Gas::Caps(cap), None) => cap,
+        };
+        let to = params[0]["to"].as_str().unwrap_or_default().to_lowercase();
+        if let Some(code) = params[2]
+            .get(&to)
+            .and_then(|account| account["code"].as_str())
+        {
+            if matches!(self.behaviour.state, Kept::NoCalls) {
+                return Err((-32_601, self.behaviour.no_method.clone()));
+            }
+            return self.run(code, gas);
+        }
         let kept = match self.behaviour.state {
             Kept::Archive => u64::MAX,
             Kept::Latest(blocks) => blocks,
@@ -233,6 +299,28 @@ impl Shared {
             ));
         }
         Ok(json!(format!("{OWNER:#066x}")))
+    }
+
+    /// A call of `code`, placed by a state override, with `gas`: the gas it starts with for `GAS` and return, and for a
+    /// revert or an invalid opcode the error its kind of node answers.
+    fn run(&self, code: &str, gas: u64) -> Result<Value, (i64, String)> {
+        let opaque = matches!(self.behaviour.failures, Failures::Opaque);
+        match code {
+            "0x5a60005260206000f3" => Ok(json!(format!("{:#066x}", gas - 21_002))),
+            BURNER => Err((
+                -32_000,
+                match self.behaviour.burn {
+                    Burn::Runs => "out of gas: gas required exceeds allowance (30000000)",
+                    Burn::Stops => "execution aborted (timeout = 5s)",
+                }
+                .to_owned(),
+            )),
+            _ if opaque => Err((-32_000, "call failed".to_owned())),
+            "0x60006000fd" => Err((-32_000, "execution reverted".to_owned())),
+            "0x600160005260206000fd" => Err((3, "execution reverted".to_owned())),
+            "0xfe" => Err((-32_000, "invalid opcode: INVALID".to_owned())),
+            other => panic!("unexpected code {other}"),
+        }
     }
 
     /// The header of block `number` (written `text`), or what a block above its head is answered with.
@@ -282,6 +370,9 @@ async fn serve(State(shared): State<Arc<Shared>>, request: Request) -> Response 
     }
     let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
     let request: Value = serde_json::from_slice(&body).unwrap();
+    if request["params"][2].to_string().contains(BURNER) {
+        tokio::time::sleep(BURNING).await;
+    }
     let response = match request {
         Value::Array(_) if shared.behaviour.refuse_batches.is_some() => {
             let status = StatusCode::from_u16(shared.behaviour.refuse_batches.unwrap()).unwrap();
