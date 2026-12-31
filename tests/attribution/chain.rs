@@ -1,11 +1,12 @@
 //! The harness's chain (VERIFICATION.md 2, "Setup"): the frozen fixture of `tests/attribution/fixtures/` loaded into a
 //! fresh anvil, and the deployment it records: the contracts, the actors, the markets read back from the book, the
-//! clones and their owners, strategies and delegates.
+//! clones and their owners and delegates, and the strategies of each.
 
 use alloy_primitives::{Address, U256};
 use olobook_core::protocol::Tick;
 use olobook_core::protocol::config_word::ConfigWord;
 use olobook_core::protocol::grid;
+use olobook_core::state::{FlipFactory, Sources};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -16,6 +17,38 @@ use crate::support::anvil::{Anvil, Fixture};
 /// The fixture's directory.
 pub(crate) fn fixture() -> Fixture {
     Fixture::load_from(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/attribution/fixtures"))
+}
+
+/// Where the router that logs an event for each trade is placed.
+const EVENT_ROUTER: Address =
+    alloy_primitives::address!("0x0000000000000000000000000000000000007e13");
+
+/// The contents of the acceptance fixtures' file `name`, which hold the contracts placed here too.
+fn acceptance(name: &str) -> Value {
+    let path = crate::support::anvil::fixtures().join(name);
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+/// A fresh anvil with the fixture's chain, and on it the router that logs events with the contract its trades name, each its
+/// runtime code at an address of its own: the frozen chain has neither, and no transaction makes them. The router's is what its
+/// creation code answers for the fixture's book and WETH.
+pub(crate) async fn start(fixture: &Fixture) -> Option<Anvil> {
+    let anvil = Anvil::start(fixture).await?;
+    let creation = acceptance("router-6f0c2c8.json")["routerCreationCode"].clone();
+    let mut creation = alloy_primitives::hex::decode(creation.as_str().unwrap()).unwrap();
+    for argument in ["book", "weth"] {
+        creation.extend(address(&fixture.deployment[argument]).into_word().0);
+    }
+    let creation = alloy_primitives::hex::encode_prefixed(creation);
+    let router: Value = (anvil.call("eth_call", json!([{ "data": creation }, "latest"]))).await;
+    let told = acceptance("told.json");
+    for (at, code) in [
+        (json!(EVENT_ROUTER), &router),
+        (told["address"].clone(), &told["runtimeCode"]),
+    ] {
+        let _: Value = anvil.call("anvil_setCode", json!([at, code])).await;
+    }
+    Some(anvil)
 }
 
 fn address(value: &Value) -> Address {
@@ -39,12 +72,11 @@ pub(crate) struct Market {
     pub(crate) base_decimals: u32,
 }
 
-/// A clone of the fixture: its owner, its FlipStrategy (when it has one) and the delegate seated on it (when one is).
+/// A clone of the fixture: its owner and the delegate seated on it (when one is).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Clone {
     pub(crate) clone: Address,
     pub(crate) owner: Address,
-    pub(crate) strategy: Option<Address>,
     pub(crate) delegate: Option<Address>,
 }
 
@@ -52,9 +84,18 @@ pub(crate) struct Clone {
 #[derive(Clone, Debug)]
 pub(crate) struct Deployment {
     pub(crate) book: Address,
-    pub(crate) router: Address,
+    /// The fixture's routers, which log no event for a trade.
+    pub(crate) routers: Vec<Address>,
+    /// The router that logs an event for each trade, the current one, and the contract its trades name as their rules and
+    /// their executor (tools/chain/Told.sol): placed on the fixture's chain ([`start`]).
+    pub(crate) event_router: Address,
+    pub(crate) told: Address,
     pub(crate) weth: Address,
     pub(crate) broker_factory: Address,
+    /// The FlipStrategyFactories that serve it, the current one last.
+    flip_factories: Vec<Address>,
+    /// Each FlipStrategy and the clone it trades for.
+    pub(crate) strategies: Vec<(Address, Clone)>,
     /// The strategy that is no FlipStrategy (tools/attribution/HostileStrategy.sol).
     pub(crate) hostile_strategy: Address,
     /// The hooked recipient of the receiver hook token (tools/attribution/HarnessTokens.sol).
@@ -83,23 +124,31 @@ impl Deployment {
             let base_decimals = if base == tokens["TKB"] { 6 } else { 18 };
             markets.push(market(anvil, book, id, (base, quote), base_decimals).await);
         }
-        let option = |v: &Value| Some(address(v)).filter(|a| !a.is_zero());
-        let clones = (d["clones"].as_array().unwrap().iter())
-            .map(|c| Clone {
+        let list =
+            |v: &Value| -> Vec<Address> { v.as_array().unwrap().iter().map(address).collect() };
+        let mut clones = Vec::new();
+        let mut strategies = Vec::new();
+        for c in d["clones"].as_array().unwrap() {
+            let clone = Clone {
                 clone: address(&c["clone"]),
                 owner: address(&c["owner"]),
-                strategy: option(&c["strategy"]),
-                delegate: option(&c["delegate"]),
-            })
-            .collect();
+                delegate: Some(address(&c["delegate"])).filter(|a| !a.is_zero()),
+            };
+            strategies.extend(list(&c["strategies"]).into_iter().map(|s| (s, clone)));
+            clones.push(clone);
+        }
         let actors = (d["actors"].as_object().unwrap().iter())
             .map(|(name, a)| (name.clone(), address(a)))
             .collect();
         Deployment {
             book,
-            router: address(&d["router"]),
+            routers: list(&d["routers"]),
+            event_router: EVENT_ROUTER,
+            told: address(&acceptance("told.json")["address"]),
             weth: address(&d["weth"]),
             broker_factory: address(&d["brokerFactory"]),
+            flip_factories: list(&d["flipFactories"]),
+            strategies,
             hostile_strategy: address(&d["hostileStrategy"]),
             recipient: address(&d["recipient"]),
             sequencer: address(&d["sequencer"]),
@@ -108,6 +157,37 @@ impl Deployment {
             clones,
             actors,
         }
+    }
+
+    /// The lists a service of this deployment is configured with (CONFIG.md 3.4).
+    pub(crate) fn sources(&self) -> Sources {
+        Sources {
+            routers: self.every_router(),
+            broker_factories: vec![self.broker_factory],
+            flip_factories: (self.flip_factories.iter())
+                .map(|address| FlipFactory {
+                    address: *address,
+                    broker_factory: self.broker_factory,
+                })
+                .collect(),
+        }
+    }
+
+    /// The routers listed, the current one last.
+    pub(crate) fn every_router(&self) -> Vec<Address> {
+        let mut routers = self.routers.clone();
+        routers.push(self.event_router);
+        routers
+    }
+
+    /// Whether `address` is one of the routers.
+    pub(crate) fn is_router(&self, address: Option<Address>) -> bool {
+        address.is_some_and(|a| a == self.event_router || self.routers.contains(&a))
+    }
+
+    /// Whether `address` is one of the clones' strategies.
+    pub(crate) fn is_strategy(&self, address: Address) -> bool {
+        self.strategies.iter().any(|(s, _)| *s == address)
     }
 
     pub(crate) fn actor(&self, name: &str) -> Address {
@@ -144,6 +224,27 @@ pub(crate) async fn read_call(anvil: &Anvil, to: Address, data: &[u8]) -> Vec<u8
         )
         .await;
     alloy_primitives::hex::decode(answer).unwrap()
+}
+
+/// What the router that logs events holds in the book at the latest block, each token of a market that it holds.
+pub(crate) async fn event_routers_account(
+    anvil: &Anvil,
+    d: &Deployment,
+) -> BTreeMap<Address, U256> {
+    let ids = d.markets.iter().flat_map(|market| {
+        let word = ConfigWord::decode(market.c);
+        [(word.base_id, market.base), (word.quote_id, market.quote)]
+    });
+    let mut held = BTreeMap::new();
+    for (id, token) in ids.collect::<BTreeMap<_, _>>() {
+        let of = vec![Abi::uint(u64::from(id.0)), Abi::address(d.event_router)];
+        let data = abi_call("balanceOf(uint256,address)", of);
+        let amount = U256::from_be_slice(&read_call(anvil, d.book, &data).await);
+        if !amount.is_zero() {
+            held.insert(token, amount);
+        }
+    }
+    held
 }
 
 /// Market `id`: its config word from the book (`configOf`), and a mid of about 2,123 quote tokens a base token, as the

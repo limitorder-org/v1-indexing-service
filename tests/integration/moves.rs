@@ -92,7 +92,7 @@ impl Chain {
 }
 
 /// Waits until a session of the test database waits on a lock: the request's query behind the test's `LOCK TABLE`.
-async fn waiting_on_a_lock(db: &TestDb) {
+pub(crate) async fn waiting_on_a_lock(db: &TestDb) {
     let waiting = async {
         loop {
             let waiting: i64 = sqlx::query_scalar(

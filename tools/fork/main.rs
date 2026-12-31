@@ -1,7 +1,7 @@
 //! The fork test (VERIFICATION.md 6), run by hand by `tools/fork/run.sh`, never by `scripts/check.sh`: it reaches a
 //! mainnet provider (CONTRIBUTING.md R28). An anvil node forks a mainnet at a recent block, so a deployment's contracts
 //! (tools/deployments.rs) and the real tokens of its markets are on it; a scenario of OLO transactions (scenario.rs) is
-//! mined on top. The follower follows the fork while it is mined, its live mode taking every block by the per-block
+//! mined on top, a second set of the contracts (second.rs) listed from the start and deployed by it. The follower follows the fork while it is mined, its live mode taking every block by the per-block
 //! fetch; a reference, synced to the fork's first block and stopped meanwhile, syncs the new blocks afterwards by
 //! catch-up rounds alone. The two must give the same full hash at every block both published and the same state and
 //! tables at the end (ACCEPTANCE.md 1), and the follower's state must match the fork at its last block (STATE.md 9.2).
@@ -31,6 +31,12 @@
 )]
 mod actions;
 mod chain;
+#[path = "../../tests/acceptance/support/contracts.rs"]
+#[expect(
+    dead_code,
+    reason = "the tests' module, shared: the fork test names its deployment's contracts itself"
+)]
+mod contracts;
 #[path = "../deployments.rs"]
 #[expect(
     dead_code,
@@ -56,6 +62,7 @@ mod pg;
 mod recorder;
 mod runs;
 mod scenario;
+mod second;
 
 use std::path::PathBuf;
 

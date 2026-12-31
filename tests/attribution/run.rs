@@ -5,7 +5,7 @@
 //! - The reference: synced over the first part, one block a batch with balances read and reconciled in each
 //!   (`reconcile_in_backfill`), then live while the chain's time passes the daily export's and the second part is
 //!   sent, each transaction once the process committed the block before it (sender.rs); its rows are checked against
-//!   the truth (P1 to P4), and its export is the snapshot of P6.
+//!   the truth (P1 to P4 and P7), and its export is the snapshot of P6.
 //! - The import (P6): a process that imports that snapshot and syncs on to the chain's end.
 //! - The splits (P5): the chain generated again from the plan on a second anvil, synced a few blocks a batch (the seed
 //!   draws how many), and the first chain synced again in one range.
@@ -21,6 +21,7 @@ use std::time::Duration;
 use crate::book_logs::View;
 use crate::chain::{self, Deployment};
 use crate::invariance::{self, Outcome};
+use crate::pairs;
 use crate::precision::{self, Share};
 use crate::properties::{self, Failure, FeeToken, Findings, SwapTruth};
 use crate::report::{self, Tables};
@@ -30,6 +31,7 @@ use crate::support::anvil::{Anvil, Fixture};
 use crate::support::metrics::series;
 use crate::support::pg::TestDb;
 use crate::support::service::{self, Options, Process};
+use crate::truth::RouterTake;
 
 /// The chain's id, its API path (API.md 1.2).
 const CHAIN: u64 = 31337;
@@ -89,6 +91,14 @@ async fn exported(
     unreachable!()
 }
 
+/// The options every process of a run shares: the fixture's lists of routers and factories in its configuration.
+fn options(d: &Deployment) -> Options {
+    Options {
+        sources: Some(d.sources()),
+        ..Options::default()
+    }
+}
+
 /// A process of the binary over `anvil` with `options` on `db`, its log `name.log` under `dir`.
 async fn start(
     fixture: &Fixture,
@@ -119,8 +129,9 @@ async fn reference<'a>(
         range: Some(1),
         metrics: true,
         export: Some((dir.to_owned(), format!("{:02}:00Z", EXPORT_AT_SECS / 3_600))),
-        ..Options::default()
+        ..options(&sender.d)
     };
+    pairs::record_bindings(&db.pool).await;
     let mut process = start(fixture, (anvil, db), dir, (&options, "reference")).await;
     service::wait_for_synced(&process.base, anvil.head().await).await;
     let (_, at) = sender.pass_export_time(final_lag(fixture) + 1).await;
@@ -168,7 +179,7 @@ pub(crate) struct Ran {
     pub(crate) mined: u64,
 }
 
-/// Runs `plan` and checks P1 to P6, the assumptions and the precision baseline of `test`; none when anvil or
+/// Runs `plan` and checks P1 to P7, the assumptions and the precision baseline of `test`; none when anvil or
 /// PostgreSQL is missing and not required (CONTRIBUTING.md R28).
 pub(crate) async fn run(test: &str, plan: Plan) {
     run_with(test, plan, |_| Vec::new()).await;
@@ -188,7 +199,7 @@ pub(crate) async fn run_with(test: &str, plan: Plan, more: impl Fn(&Ran) -> Vec<
 /// `plan`'s run and its checks but the precision baseline (above): what it found.
 pub(crate) async fn checked(test: &str, plan: &Plan) -> Option<Ran> {
     let fixture = chain::fixture();
-    let anvil = Anvil::start(&fixture).await?;
+    let anvil = chain::start(&fixture).await?;
     let db = TestDb::new().await?;
     let dir = service::scratch(&format!(
         "attribution-{}",
@@ -231,7 +242,7 @@ pub(crate) async fn checked(test: &str, plan: &Plan) -> Option<Ran> {
     })
 }
 
-/// The reference's rows: P1 to P4 against the truth, and the counts the report prints.
+/// The reference's rows: P1 to P4, P7 and P6's flips against the truth, and the counts the report prints.
 async fn rows_checked(
     db: &TestDb,
     (chain, served, fee): (&Chain, &Served, &FeeToken),
@@ -239,7 +250,7 @@ async fn rows_checked(
 ) -> (Findings, Tables) {
     let rows = rows::broker_transfers(&db.pool).await;
     let mismatches = rows::mismatches(&db.pool).await;
-    let takes = rows::router_takes(&db.pool, d.router).await;
+    let takes = rows::router_takes(&db.pool, &d.every_router()).await;
     let mut findings = Findings::default();
     let view = View {
         truth: &chain.truth,
@@ -251,11 +262,23 @@ async fn rows_checked(
     properties::p3_takes(&takes, (&chain.takes, &chain.truth), d, &mut findings);
     properties::p3_swaps(
         &served.swaps,
-        &swap_truth(chain, &findings),
+        &swap_truth(chain, &findings, d),
         d,
         &mut findings,
     );
     properties::p4(&mismatches, fee, d, &mut findings);
+    let blocks: Vec<u64> = chain.sent.iter().map(|s| s.block).collect();
+    let paired = pairs::p7(
+        &chain.pairs,
+        &pairs::served(&db.pool).await,
+        (&blocks, &chain.book_logs),
+        &mut findings,
+    );
+    invariance::p6_rows(
+        &chain.flips,
+        &rows::flips(&db.pool).await,
+        &mut findings.failures,
+    );
     let outcomes = series(
         &served.metrics,
         "olobook_reconcile_total",
@@ -265,6 +288,7 @@ async fn rows_checked(
         rows,
         takes,
         swaps: served.swaps.len(),
+        paired,
         outcomes,
     };
     (findings, tables)
@@ -287,7 +311,7 @@ async fn imported(
             format!("{files}/{CHAIN}/{:#x}/stacks/s1/latest.json", d.book),
             pem.to_owned(),
         )),
-        ..Options::default()
+        ..options(d)
     };
     let mut process = start(fixture, (anvil, &db), dir, (&options, "imported")).await;
     service::wait_for_synced(&process.base, anvil.head().await).await;
@@ -316,10 +340,11 @@ async fn splits(
     (chain, replayed): (&Chain, &Outcome),
     out: &mut Vec<Failure>,
 ) {
-    let Some(second) = Anvil::start(fixture).await else {
+    let Some(second) = chain::start(fixture).await else {
         return;
     };
     let d = Deployment::read(fixture, &second).await;
+    let base = options(&d);
     let mut again = Sender::new(&second, d, plan).await;
     again.send_until(plan.first_part(), None).await;
     again.pass_export_time(final_lag(fixture) + 1).await;
@@ -349,7 +374,7 @@ async fn splits(
         };
         let options = Options {
             range: Some(range),
-            ..Options::default()
+            ..base.clone()
         };
         let mut process = start(
             fixture,
@@ -370,19 +395,30 @@ async fn splits(
     }
 }
 
-/// Each transaction's swap truth, by its hash: its router takes and calls, and the payers its takes counted as S5's
-/// read.
-fn swap_truth<'a>(chain: &'a Chain, findings: &Findings) -> BTreeMap<String, SwapTruth<'a>> {
+/// Each transaction's swap truth, by its hash ([`SwapTruth`]).
+fn swap_truth<'a>(
+    chain: &'a Chain,
+    findings: &Findings,
+    d: &Deployment,
+) -> BTreeMap<String, SwapTruth<'a>> {
     (chain.sent.iter().enumerate())
         .map(|(i, s)| {
+            let (trades, calls) = (chain.routers.iter())
+                .filter(|(tx, _)| *tx == i)
+                .map(|(_, call)| call)
+                .partition(|call| call.trade.is_some());
+            let without = |t: &&RouterTake| t.tx == i && t.router != d.event_router;
             let truth = SwapTruth {
-                takes: chain.takes.iter().filter(|t| t.tx == i).collect(),
-                calls: chain
-                    .routers
-                    .iter()
-                    .filter(|(tx, _)| *tx == i)
-                    .map(|(_, c)| c)
-                    .collect(),
+                takes: chain.takes.iter().filter(without).collect(),
+                calls,
+                trades,
+                account: chain.accounts.get(&i).map(|after| {
+                    let before = chain.accounts.range(..i).next_back();
+                    [
+                        before.map_or_else(BTreeMap::new, |(_, held)| held.clone()),
+                        after.clone(),
+                    ]
+                }),
                 s5_payers: (findings.counted.iter())
                     .filter(|c| c.case == properties::S5 && c.block == s.block)
                     .filter_map(|c| c.payer)

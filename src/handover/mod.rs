@@ -69,21 +69,17 @@ impl PreparedChain {
     }
 
     /// The prepared deployment for its first run, served by `publisher` (SYNC.md 7.8, the successor's step 4): its
-    /// inputs dropped when the state the follower serves moved since the preparation last kept them in step (a rollback
-    /// the follower applied before its stop, or another publisher); the live mode then fetches every block from the
-    /// cursor + 1.
+    /// inputs, and the pushes of its head trigger, as [`prepare::in_step_with`] leaves them; with none, the live mode
+    /// fetches every block from the cursor + 1.
     pub(crate) fn in_step_with(mut self, publisher: &Arc<Publisher>, chain: u64) -> Self {
-        let current = self
-            .stamp
-            .as_ref()
-            .is_some_and(|stamp| stamp.current(publisher));
-        if !current && !self.inputs.is_empty() {
+        let inputs = self.inputs.len();
+        let kept = (&self.heads, &mut self.inputs);
+        if !prepare::in_step_with(publisher, self.stamp.as_ref(), kept) && inputs > 0 {
             tracing::info!(
                 chain,
-                inputs = self.inputs.len(),
+                inputs,
                 "handover: the prepared inputs dropped: the state moved since the preparation last kept them in step"
             );
-            self.inputs.clear();
         }
         self
     }
@@ -220,6 +216,7 @@ pub(crate) async fn count_planned(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::live::heads;
     use alloy_primitives::B256;
     use std::sync::atomic::Ordering;
 
@@ -252,7 +249,8 @@ mod tests {
     /// Spec: SYNC 7.8 (the successor's step 4: a deployment it was ready with whose state 7.3 keeps and that is `live`
     /// and not paused starts in the live mode with what it carried over; its inputs are the taken inputs unless the
     /// state it follows moved since the preparation last kept them in step, a rollback the follower applied before its
-    /// stop; the live mode then fetches every block from the cursor + 1; any other deployment starts by 7.3)
+    /// stop, which ends the pushes above the cursor too; the live mode then fetches every block from the cursor + 1;
+    /// any other deployment starts by 7.3)
     #[tokio::test]
     async fn a_rollback_the_follower_applies_after_the_take_drops_the_carried_inputs() {
         drop(rustls::crypto::ring::default_provider().install_default());
@@ -264,12 +262,14 @@ mod tests {
                 .is_none(),
             "not kept, live and unpaused: by 7.3"
         );
-        let kept = prepared(&publisher, x())
-            .for_start(&publisher, (true, 31_337))
-            .unwrap();
+        let kept = prepared(&publisher, x());
+        heads::tests::push(&kept.heads, 9..=11).await;
+        let kept = kept.for_start(&publisher, (true, 31_337)).unwrap();
         assert_eq!(kept.inputs.len(), 1, "in step");
+        assert_eq!(heads::tests::stand(&kept.heads), [9, 10, 11]);
         // taken, then the writer's block 10 and its rollback to 9 applied by the follower, late
         let carried = prepared(&publisher, x());
+        heads::tests::push(&carried.heads, 9..=11).await;
         let view = (*publisher.view()).clone();
         let rollback = crate::view::RollbackMessage {
             kind: "rollback",
@@ -282,6 +282,7 @@ mod tests {
             started.inputs.is_empty(),
             "10 rests on 9 but is the branch the writer left"
         );
+        assert_eq!(heads::tests::stand(&started.heads), [9], "10's push too");
     }
 
     /// Spec: SYNC 7.8 (the successor's step 4: it goes on following the deployment until the state it follows is at the

@@ -297,23 +297,3 @@ pub async fn standing(conn: &mut PgConnection, dep: i16) -> Result<Option<Standi
     })
     .transpose()
 }
-
-/// SYNC.md 7.3: lifts a `config_changed` pause once the config's sources equal the row's again, as `unpause` would,
-/// fenced by `epoch`; whether one was lifted.
-pub async fn lift_config_changed(
-    conn: &mut PgConnection,
-    dep: i16,
-    epoch: i64,
-) -> Result<bool, StoreError> {
-    let lifted = sqlx::query!(
-        "UPDATE chain_cursor
-            SET status = CASE WHEN live_since_block IS NULL THEN 0 ELSE 1 END, paused_reason = NULL,
-                paused_at_block = NULL, paused_at_log = NULL, updated_at = now()
-          WHERE dep = $1 AND epoch = $2 AND status = 2 AND paused_reason = 'config_changed'",
-        dep,
-        epoch,
-    )
-    .execute(&mut *conn)
-    .await?;
-    Ok(lifted.rows_affected() == 1)
-}

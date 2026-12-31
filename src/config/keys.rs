@@ -42,8 +42,11 @@ pub struct ServiceConfig {
     pub events_window_secs: u32,
     /// How long a takeover's load keeps `/v1/live` at 200 (SYNC.md 7.3).
     pub takeover_grace_secs: u32,
-    /// How long a writer stopped by `SIGTERM` goes on writing while a follower prepares to take over (SYNC.md 7.8); 0:
-    /// no planned handover.
+    /// How long a process goes on as before after its first `SIGTERM` or `SIGINT`, before it stops (SYNC.md 7.6); 0: it
+    /// stops at the signal.
+    pub stop_delay_ms: u32,
+    /// How long a writer that stops goes on writing while a follower prepares to take over (SYNC.md 7.8); 0: no planned
+    /// handover.
     pub handover_wait_ms: u32,
     /// Stream connections per process.
     pub max_stream_connections: u32,
@@ -62,6 +65,7 @@ impl Default for ServiceConfig {
             metrics: None,
             events_window_secs: 3_600,
             takeover_grace_secs: 1_800,
+            stop_delay_ms: 20_000,
             handover_wait_ms: 5_000,
             max_stream_connections: 1_000,
             rate_per_sec: 0,
@@ -198,13 +202,16 @@ pub struct ChainConfig {
     /// A PEM SubjectPublicKeyInfo of a P-256 key; required with a URL.
     pub snapshot_pubkey: Option<String>,
     /// The book and its deployment block.
-    pub book: SourceConfig,
-    /// The Router source.
-    pub router: Option<SourceConfig>,
-    /// The Broker source.
-    pub broker_factory: Option<SourceConfig>,
-    /// The Hosting source; requires the Broker source.
-    pub flip_strategy_factory: Option<SourceConfig>,
+    pub book: BookConfig,
+    /// The routers, the current one last (CONFIG.md 5).
+    #[serde(default)]
+    pub routers: Vec<ConfigAddress>,
+    /// The BrokerFactories, the current one last.
+    #[serde(default)]
+    pub broker_factories: Vec<ConfigAddress>,
+    /// The FlipStrategyFactories, the current one the last that serves the current BrokerFactory.
+    #[serde(default)]
+    pub flip_strategy_factories: Vec<FlipFactoryConfig>,
     /// `[chains.fetch]`.
     #[serde(default)]
     pub fetch: FetchConfig,
@@ -238,7 +245,7 @@ impl ChainConfig {
             finalized_poll_ms: live.finalized_poll_ms.unwrap_or(defaults.finalized_poll_ms),
             fetch_hedge_ms: live.fetch_hedge_ms,
             logs_bloom: live.logs_bloom,
-            push_empty_blocks: live.push_empty_blocks,
+            push_headers: live.push_headers,
         }
     }
 }
@@ -286,8 +293,10 @@ pub struct LiveConfig {
     pub fetch_hedge_ms: u32,
     /// SYNC.md 10.4 (The logs bloom): whether a block's logs are asked for only when its `logsBloom` may hold them.
     pub logs_bloom: bool,
-    /// SYNC.md 10.4 (Pushed blocks): whether a block that cannot hold them is taken from the providers' pushed headers.
-    pub push_empty_blocks: bool,
+    /// SYNC.md 10.4 (Pushed headers): whether a block's header is taken from the providers' pushes. `push_empty_blocks` was
+    /// its name up to v0.16.
+    #[serde(alias = "push_empty_blocks")]
+    pub push_headers: bool,
 }
 
 impl Default for LiveConfig {
@@ -299,7 +308,7 @@ impl Default for LiveConfig {
             finalized_poll_ms: None,
             fetch_hedge_ms: 1_000,
             logs_bloom: false,
-            push_empty_blocks: false,
+            push_headers: true,
         }
     }
 }
@@ -319,8 +328,8 @@ pub struct LiveSettings {
     pub fetch_hedge_ms: u32,
     /// `live.logs_bloom`.
     pub logs_bloom: bool,
-    /// `live.push_empty_blocks`.
-    pub push_empty_blocks: bool,
+    /// `live.push_headers`.
+    pub push_headers: bool,
 }
 
 /// CONFIG.md 3.5: the defaults a chain takes from its `chain_id`, by its block time: BSC (56) and BSC testnet (97)
@@ -411,14 +420,24 @@ fn default_snapshot_import() -> String {
     "none".to_owned()
 }
 
-/// A source's contract and the block to read it from.
+/// The book.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct SourceConfig {
+pub struct BookConfig {
     /// Checksummed or lowercase `0x` and 40 hex digits (CONFIG.md 1).
     pub address: ConfigAddress,
-    /// The first block read.
+    /// Its deployment block, the first block read.
     pub start_block: u64,
+}
+
+/// A FlipStrategyFactory.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FlipFactoryConfig {
+    /// Its address.
+    pub address: ConfigAddress,
+    /// The BrokerFactory whose clones it serves, one of `broker_factories`.
+    pub broker_factory: ConfigAddress,
 }
 
 /// `[chains.fetch]` (SYNC.md 2.1, 2.2).

@@ -18,5 +18,5 @@ service compares its published book hashes with them, block by block.
 
 The headers that public nodes of Robinhood Chain (Arbitrum Nitro), Base (the OP Stack) and Ethereum pushed to a
 `newHeads` subscription on 2026-12-11, one each, as they came but for their keys' order. Each states its block's hash,
-which the Keccak-256 of the RLP of its fields gives (SYNC.md 10.4, "Pushed blocks"): the chains' own values, which owe
+which the Keccak-256 of the RLP of its fields gives (SYNC.md 10.4, "Pushed headers"): the chains' own values, which owe
 nothing to this repository's code.

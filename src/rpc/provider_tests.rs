@@ -276,7 +276,7 @@ async fn only_the_batch_of_a_lacking_call_is_sent_again() {
     };
     let start = Instant::now();
     let answers = provider
-        .batch_noting(&calls, &missing, 0, &|| *lacked.lock().unwrap() += 1)
+        .batch_noting(&calls, &missing, &|| *lacked.lock().unwrap() += 1)
         .await
         .unwrap();
     assert_eq!(answers, (0..250).map(|n| json!(n)).collect::<Vec<_>>());

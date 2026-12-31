@@ -1,5 +1,6 @@
 //! Tests of the configuration against CONFIG.md 1 to 3.
 
+use alloy_primitives::Address;
 use std::collections::BTreeMap;
 
 use super::validate::{parse_export_at, url_has_password};
@@ -45,20 +46,15 @@ finality = "finalized"
 health_max_lag_blocks = 40
 verify_every_blocks = 10000
 snapshot_import = "none"
+routers = ["0x2222222222222222222222222222222222222222", "0x5555555555555555555555555555555555555555"]
+broker_factories = ["0x3333333333333333333333333333333333333333"]
+flip_strategy_factories = [
+  { address = "0x4444444444444444444444444444444444444444", broker_factory = "0x3333333333333333333333333333333333333333" },
+]
 
   [chains.book]
   address = "0x1111111111111111111111111111111111111111"
   start_block = 1000000
-
-  [chains.router]
-  address = "0x2222222222222222222222222222222222222222"
-  start_block = 1000100
-  [chains.broker_factory]
-  address = "0x3333333333333333333333333333333333333333"
-  start_block = 1000200
-  [chains.flip_strategy_factory]
-  address = "0x4444444444444444444444444444444444444444"
-  start_block = 1000300
 
   [chains.fetch]
   range_initial = 5000
@@ -99,6 +95,7 @@ fn the_example_parses() {
     let config = parse(EXAMPLE, &example_env()).unwrap();
     assert_eq!(config.service.instance, "prod");
     assert_eq!(config.service.takeover_grace_secs, 1_800);
+    assert_eq!(config.service.stop_delay_ms, 20_000);
     assert_eq!(config.service.handover_wait_ms, 5_000);
     assert_eq!(
         config.database.url,
@@ -116,8 +113,17 @@ fn the_example_parses() {
         format!("{:#x}", chain.book.address.0),
         "0x1111111111111111111111111111111111111111"
     );
-    let core = chain.core_config();
-    assert!(core.flip_factory.is_some() && core.broker_factory.is_some());
+    let [router, broker_factory, flip_factory, second_router] =
+        [0x22, 0x33, 0x44, 0x55].map(Address::repeat_byte);
+    let expected = Sources {
+        routers: vec![router, second_router],
+        broker_factories: vec![broker_factory],
+        flip_factories: vec![FlipFactory {
+            address: flip_factory,
+            broker_factory,
+        }],
+    };
+    assert_eq!(chain.sources(), expected);
 }
 
 /// Spec: CONFIG 1 (Source: exactly one of --config and OLOBOOK_CONFIG; neither reads no default file)
@@ -156,11 +162,12 @@ fn unknown_keys_and_wrong_types_name_their_path() {
     );
 }
 
-/// Spec: CONFIG 1 (a non-string key MAY be given as exactly one `${NAME}`, read as the key's type)
+/// Spec: CONFIG 1 (a non-string key MAY be given as exactly one `${NAME}`, read as the key's type), 3.4
 #[test]
 fn every_non_string_key_reads_from_the_environment() {
     let mut text = String::from(
-        "[service]\nevents_window_secs = \"${A}\"\ntakeover_grace_secs = \"${A}\"\nhandover_wait_ms = \"${A}\"\n\
+        "[service]\nevents_window_secs = \"${A}\"\ntakeover_grace_secs = \"${A}\"\nstop_delay_ms = \"${A}\"\n\
+         handover_wait_ms = \"${A}\"\n\
          max_stream_connections = \"${A}\"\nrate_per_sec = \"${A}\"\n\
          [database]\nurl = \"postgres://h/d\"\npool = \"${S}\"\npartitions_ahead = \"${S}\"\n\
          statement_timeout_ms = \"${A}\"\n\
@@ -182,17 +189,15 @@ fn every_non_string_key_reads_from_the_environment() {
         text.push_str(&format!("{key} = \"${{{var}}}\"\n"));
     }
     text.push_str("reconcile_in_backfill = \"${T}\"\n");
-    for source in ["book", "router", "broker_factory", "flip_strategy_factory"] {
-        text.push_str(&format!(
-            "[chains.{source}]\naddress = \"0x{}\"\nstart_block = \"${{S}}\"\n",
-            "11".repeat(20)
-        ));
-    }
+    text.push_str(&format!(
+        "[chains.book]\naddress = \"0x{}\"\nstart_block = \"${{S}}\"\n",
+        "11".repeat(20)
+    ));
     text.push_str(
         "[chains.fetch]\nrange_initial = \"${S}\"\nrange_max = \"${A}\"\nconcurrency = \"${S}\"\n\
          poll_ms = \"${A}\"\n[chains.live]\nmax_lag_blocks = \"${A}\"\nqueue_blocks = \"${S}\"\n\
          ws_silence_ms = \"${A}\"\nfinalized_poll_ms = \"${A}\"\nfetch_hedge_ms = \"${A}\"\n\
-         logs_bloom = \"${T}\"\npush_empty_blocks = \"${T}\"\n",
+         logs_bloom = \"${T}\"\npush_headers = \"${T}\"\n",
     );
     let vars = env(&[("A", "600"), ("S", "12"), ("T", "true"), ("ONE", "1")]);
     let config = parse(&text, &vars).unwrap();
@@ -205,9 +210,13 @@ fn every_non_string_key_reads_from_the_environment() {
     assert_eq!(config.chains[0].max_head_lag_blocks(), 12);
     assert_eq!(config.chains[0].live.finalized_poll_ms, Some(600));
     assert_eq!(config.chains[0].live.fetch_hedge_ms, 600);
-    assert!(config.chains[0].live.logs_bloom && config.chains[0].live.push_empty_blocks);
-    assert_eq!(super::env::TYPED_KEYS.len(), 35);
+    assert!(config.chains[0].live.logs_bloom && config.chains[0].live.push_headers);
+    assert_eq!(super::env::TYPED_KEYS.len(), 34);
+    assert_eq!(config.service.stop_delay_ms, 600);
     assert_eq!(config.service.handover_wait_ms, 600);
+    // the earlier name of a key, which the file cannot set beside the present one (3.4)
+    let earlier = parse(&text.replace("push_headers", "push_empty_blocks"), &vars).unwrap();
+    assert!(earlier.chains[0].live.push_headers);
 }
 
 /// Spec: CONFIG 1 (the database password: a URL with a password while PGPASSWORD is set refuses the start)
@@ -242,8 +251,8 @@ fn addresses_are_checksummed_or_lowercase() {
     );
 }
 
-/// Spec: CONFIG 3.1 to 3.4 (ranges, `service.handover_wait_ms` 0 to 60,000 included; flip_strategy_factory requires broker_factory; a source starts at or after the
-/// book; snapshot_pubkey required with a URL)
+/// Spec: CONFIG 3.1 to 3.4 (ranges, `service.stop_delay_ms` and `service.handover_wait_ms` 0 to 60,000 included;
+/// snapshot_pubkey required with a URL)
 #[test]
 fn ranges_and_rules() {
     let cases = [
@@ -253,6 +262,11 @@ fn ranges_and_rules() {
             "chains[0].rpc_threshold",
         ),
         ("pool = 32", "pool = 3", "database.pool"),
+        (
+            "instance = \"prod\"",
+            "instance = \"prod\"\nstop_delay_ms = 60001",
+            "service.stop_delay_ms",
+        ),
         (
             "instance = \"prod\"",
             "instance = \"prod\"\nhandover_wait_ms = 60001",
@@ -270,11 +284,6 @@ fn ranges_and_rules() {
         ),
         ("at = \"00:00Z\"", "at = \"24:00Z\"", "snapshots.export.at"),
         (
-            "start_block = 1000100",
-            "start_block = 1",
-            "chains[0].router.start_block",
-        ),
-        (
             "snapshot_import = \"none\"",
             "snapshot_import = \"https://x/latest.json\"",
             "chains[0].snapshot_pubkey",
@@ -284,15 +293,42 @@ fn ranges_and_rules() {
         let text = EXAMPLE.replacen(from, to, 1);
         assert_eq!(invalid_path(parse(&text, &example_env())), path, "{to}");
     }
-    let without_broker = EXAMPLE.replace(
-        "  [chains.broker_factory]\n  address = \"0x3333333333333333333333333333333333333333\"\n  start_block = 1000200\n",
-        "",
+    for bound in [0, 60_000] {
+        let written = format!("instance = \"prod\"\nstop_delay_ms = {bound}");
+        let text = EXAMPLE.replacen("instance = \"prod\"", &written, 1);
+        let config = parse(&text, &example_env()).unwrap();
+        assert_eq!(config.service.stop_delay_ms, bound);
+    }
+    assert_eq!(parse_export_at("23:59Z"), Some(86_340));
+}
+
+/// Spec: CONFIG 3.4 (`routers`, `broker_factories` and `flip_strategy_factories`: `[]` by default; an address named
+/// twice, `book.address` included, and a `broker_factory` that is not in `broker_factories` refuse the start)
+#[test]
+fn an_address_named_twice_and_an_unlisted_broker_factory_are_refused() {
+    let none = chain_with(56, "");
+    assert_eq!(none.sources(), Sources::default());
+    let [book, router, factory, flips, second_router] =
+        ["11", "22", "33", "44", "55"].map(|byte| format!("0x{}", byte.repeat(20)));
+    let cases = [
+        (&second_router, &router, "routers[1]"),
+        (&second_router, &book, "routers[1]"),
+        (&factory, &router, "broker_factories[0]"),
+        (&flips, &factory, "flip_strategy_factories[0]"),
+    ];
+    for (from, to, key) in cases {
+        let text = EXAMPLE.replacen(from, to, 1);
+        let path = invalid_path(parse(&text, &example_env()));
+        assert_eq!(path, format!("chains[0].{key}"), "{from} as {to}");
+    }
+    let unlisted = EXAMPLE.replace(
+        &format!("broker_factory = \"{factory}\""),
+        &format!("broker_factory = \"{second_router}\""),
     );
     assert_eq!(
-        invalid_path(parse(&without_broker, &example_env())),
-        "chains[0].flip_strategy_factory"
+        invalid_path(parse(&unlisted, &example_env())),
+        "chains[0].flip_strategy_factories[0].broker_factory"
     );
-    assert_eq!(parse_export_at("23:59Z"), Some(86_340));
 }
 
 /// Spec: CONFIG 3.4 (`rpc_ws`: empty, or one entry per `rpc_http` entry, `""` for a provider without one), 1 (a wrong
@@ -334,8 +370,8 @@ fn chain_with(chain_id: u64, extra: &str) -> ChainConfig {
     parse(&text, &BTreeMap::new()).unwrap().chains.remove(0)
 }
 
-/// Spec: CONFIG 3.4 (`live.fetch_hedge_ms` 1,000, `live.logs_bloom` and `live.push_empty_blocks` off on every chain), 3.5 (by chain: BSC 56 and 97 take 300 ms, 20, 200,
-/// 64, 3,000 and 3,000 ms; Robinhood Chain 4663 250 ms, 100, 300, 512, 2,000 and 1,000 ms; Base 8453 300 ms, 50, 200,
+/// Spec: CONFIG 3.4 (`live.fetch_hedge_ms` 1,000, `live.logs_bloom` off and `live.push_headers` on on every chain), 3.5
+/// (by chain: BSC 56 and 97 take 300 ms, 20, 200, 64, 3,000 and 3,000 ms; Robinhood Chain 4663 250 ms, 100, 300, 512, 2,000 and 1,000 ms; Base 8453 300 ms, 50, 200,
 /// 256, 2,000 and 1,000 ms; every other chain 1,500 ms, 20, 20, 64, 30,000 and 60,000 ms; a key set in the config
 /// overrides its default)
 #[test]
@@ -360,7 +396,7 @@ fn live_keys_default_by_chain() {
                 live.ws_silence_ms,
                 live.finalized_poll_ms,
                 live.fetch_hedge_ms,
-                (live.logs_bloom, live.push_empty_blocks)
+                (live.logs_bloom, live.push_headers)
             ),
             (
                 poll,
@@ -370,7 +406,7 @@ fn live_keys_default_by_chain() {
                 silence,
                 finalized,
                 1_000,
-                (false, false)
+                (false, true)
             ),
             "chain {chain_id}"
         );
@@ -380,7 +416,7 @@ fn live_keys_default_by_chain() {
             chain_id,
             "max_head_lag_blocks = 5\n[chains.fetch]\npoll_ms = 900\n[chains.live]\nmax_lag_blocks = 7\n\
              queue_blocks = 9\nws_silence_ms = 800\nfinalized_poll_ms = 700\nfetch_hedge_ms = 0\n\
-             logs_bloom = true\npush_empty_blocks = true\n",
+             logs_bloom = true\npush_headers = false\n",
         );
         assert_eq!(
             (set.poll_ms(), set.max_head_lag_blocks()),
@@ -396,11 +432,19 @@ fn live_keys_default_by_chain() {
                 finalized_poll_ms: 700,
                 fetch_hedge_ms: 0,
                 logs_bloom: true,
-                push_empty_blocks: true
+                push_headers: false
             },
             "chain {chain_id}"
         );
     }
+}
+
+/// Spec: CONFIG 3.4 (`live.push_empty_blocks`, the name of `live.push_headers` up to v0.16, is read as it)
+#[test]
+fn a_configuration_with_the_earlier_name_of_push_headers_is_read() {
+    let set = |line: &str| chain_with(4663, &format!("[chains.live]\n{line}\n")).live_settings();
+    assert!(set("push_empty_blocks = true").push_headers);
+    assert!(!set("push_empty_blocks = false").push_headers);
 }
 
 /// Spec: CONFIG 3.5 (`max_head_lag_blocks` by chain: 20 on BSC and Ethereum, 100 on Robinhood Chain, 50 on Base; a
@@ -425,7 +469,7 @@ fn the_agreements_lag_bound_is_the_chains() {
 
 /// Spec: CONFIG 3.4 (ranges: `fetch.poll_ms` 100 to 60,000, `live.max_lag_blocks` 1 to 100,000, `live.queue_blocks` 4
 /// to 10,000, `live.ws_silence_ms` and `live.finalized_poll_ms` 500 to 600,000, `live.fetch_hedge_ms` 0 to 60,000;
-/// `live.push_empty_blocks` needs `live.logs_bloom`; unknown `[chains.live]` keys refused)
+/// unknown `[chains.live]` keys refused)
 #[test]
 fn live_keys_are_checked() {
     let refused = [
@@ -457,10 +501,6 @@ fn live_keys_are_checked() {
         (
             "[chains.live]\nfetch_hedge_ms = 60001\n",
             "chains[0].live.fetch_hedge_ms",
-        ),
-        (
-            "[chains.live]\npush_empty_blocks = true\n",
-            "chains[0].live.push_empty_blocks",
         ),
         ("[chains.live]\nmode = 1\n", "chains[0].live"),
     ];

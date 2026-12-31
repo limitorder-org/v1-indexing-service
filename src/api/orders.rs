@@ -2,9 +2,9 @@
 //! owner's live records in the served state at the response's view (the owner index, STATE.md 3; list 5); closed ones
 //! are read from `pool_orders` and `batch_orders` by their `*_owner_closed` indexes (SCHEMA.md 3.5, 3.6; list 6).
 //! `rebateUnclaimed`, `flipPending` and `savedVsTaking` come from the olobook-core derived layer at the served state
-//! (ALGORITHMS.md 6, 7.3, 8.3); `orderId` is OI 1.4's `pos | tag << 206`; `pair` is the pair a pool record is of
-//! (EVENTS.md 5.6, "An order's pair"), read in the response's transaction (`order_pairs`); a closed order's
-//! `closed.open` is read from the `order_events` row that ended it (SCHEMA.md 4.3).
+//! (ALGORITHMS.md 6, 7.3, 8.3); `orderId` is OI 1.4's `pos | tag << 206`; `pair` is the pair a pool record was placed
+//! for, its own (EVENTS.md 5.6, "An order's pair"); a closed order's `closed.open` is read from the `order_events` row
+//! that ended it (SCHEMA.md 4.3).
 
 use alloy_primitives::{Address, U256};
 use axum::extract::{Path, Query, State};
@@ -28,8 +28,8 @@ use super::list::{
     Canonical, PageOf, cut, generation, hex_address, key_of, limits, next, ordinal, page_before,
     signed, small,
 };
-use super::meta::{Attempts, Meta, Needs, at_one_view, at_view, consistent};
-use super::order_pairs::{Pairs, Record};
+use super::meta::{Attempts, Needs, at_one_view, at_view, consistent};
+use super::order_pairs::pair_json;
 use super::params::Params;
 use super::server::json_response;
 use super::state::{ApiState, Served};
@@ -162,7 +162,6 @@ fn pool_json(
     state: &DeploymentState,
     (key, record): (PositionKey, &PoolOrder),
     open: Option<U256>,
-    pairs: &Pairs,
 ) -> Result<Value, ApiError> {
     let version = state
         .book()
@@ -193,7 +192,7 @@ fn pool_json(
             "rebateUnclaimed": rebate.to_string(),
             "status": pool_status(record.status),
             "flipPending": flip,
-            "pair": pairs.of(state, Record::at(key, record)),
+            "pair": record.pair.map(|(strategy, id)| pair_json(strategy, record.maker, id)),
             "savedVsTaking": svt.as_ref().map(svt_json),
         }),
     ))
@@ -237,16 +236,14 @@ fn batch_json(
     ))
 }
 
-/// An Order (API.md 3.1) of a closed order, or of a live one the state holds; `open` is a closed one's `closed.open`,
-/// `pairs` the response's.
+/// An Order (API.md 3.1) of a closed order, or of a live one the state holds; `open` is a closed one's `closed.open`.
 pub fn order_json(
     state: &DeploymentState,
     order: &Closed,
     open: Option<U256>,
-    pairs: &Pairs,
 ) -> Result<Value, ApiError> {
     match order {
-        Closed::Pool(key, record) => pool_json(state, (*key, record), open, pairs),
+        Closed::Pool(key, record) => pool_json(state, (*key, record), open),
         Closed::Batch(key, record) => batch_json(state, (*key, record), open),
     }
 }
@@ -390,20 +387,6 @@ async fn closed_page(
     Ok((rows, more))
 }
 
-/// The pairs of a page's pool records.
-async fn page_pairs(
-    tx: &mut sqlx::PgConnection,
-    served: &Served,
-    meta: &Meta,
-    rows: &[Closed],
-) -> Result<Pairs, ApiError> {
-    let records = rows.iter().filter_map(|order| match order {
-        Closed::Pool(key, record) => Some(Record::at(*key, record)),
-        Closed::Batch(..) => None,
-    });
-    Pairs::read(tx, (&served.publisher, meta, served.target.dep), records).await
-}
-
 /// `GET /v1/{chain}/accounts/{owner}/orders` (API.md 6.2).
 pub async fn orders(
     State(state): State<Arc<ApiState>>,
@@ -482,7 +465,6 @@ async fn orders_at(
     } else {
         vec![None; rows.len()]
     };
-    let pairs = page_pairs(&mut tx, served, &meta, &rows).await?;
     drop(tx);
     let cursor = |order: &Closed| {
         if filter.closed {
@@ -495,7 +477,7 @@ async fn orders_at(
     let mut orders = at_view(&served.publisher, &meta, |s| {
         rows.iter()
             .zip(opens.iter())
-            .map(|(order, open)| order_json(s, order, *open, &pairs))
+            .map(|(order, open)| order_json(s, order, *open))
             .collect::<Result<Vec<_>, _>>()
     })??;
     let more = cut(&mut rows, &mut orders, 0) || more;

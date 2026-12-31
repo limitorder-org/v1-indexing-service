@@ -181,10 +181,10 @@ async fn the_proxy_passes_answers_and_every_header_once() {
     assert!(ids[0].1.is_string(), "{ids:?}");
 }
 
-/// Spec: ACCEPTANCE 1 (Providers: on the script's order and for its own provider alone, a proxy drops a named block's
-/// header)
+/// Spec: ACCEPTANCE 1 (Providers: on the script's order and for its own provider alone, a proxy keeps a named block's
+/// header back until told to let it pass)
 #[tokio::test]
-async fn a_dropped_header_acts_on_its_own_proxy_alone() {
+async fn a_header_kept_back_acts_on_its_own_proxy_alone() {
     let fixture = Fixture::load();
     let Some(anvil) = chain(&fixture).await else {
         return;
@@ -198,7 +198,7 @@ async fn a_dropped_header_acts_on_its_own_proxy_alone() {
         Subscriber::subscribed(&plain.url).await,
     );
     let n = anvil.head().await + 1;
-    faulty.drop_header(n + 1);
+    faulty.hold_header(n + 1);
     assert_eq!(mine(&anvil).await, n);
     mine(&anvil).await;
     let last = mine(&anvil).await;
@@ -209,4 +209,8 @@ async fn a_dropped_header_acts_on_its_own_proxy_alone() {
         (a.headers(), b.headers()),
         (vec![n, last], vec![n, n + 1, last])
     );
+    faulty.let_header_pass();
+    let kept = |got: &[Got]| headers(got).contains(&(n + 1));
+    a.until("the header kept back", kept).await;
+    assert_eq!(a.headers(), vec![n, last, n + 1]);
 }

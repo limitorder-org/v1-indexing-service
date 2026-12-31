@@ -59,16 +59,11 @@ fn push_header(out: &mut Vec<u8>, header: &Header) {
     out.extend_from_slice(&header.timestamp.to::<u64>().to_be_bytes());
 }
 
-/// One block fetched on its own (SYNC.md 3.5, 10.4): its header; its log count `u32`, then its logs without `removed`
-/// ones, deduplicated by `(blockHash, logIndex)` and sorted by `logIndex`, each as a log of [`logs`]; its sender count
-/// `u32`, then its senders sorted by transaction hash, each `hash 32 | from 20`.
-pub fn block(
-    header: &Header,
-    logs: &[RpcLog],
-    senders: &std::collections::BTreeMap<B256, Address>,
-) -> Vec<u8> {
+/// One block's logs, read on their own by its hash (SYNC.md 3.5, 10.4): their count `u32`, then the logs without
+/// `removed` ones, deduplicated by `(blockHash, logIndex)` and sorted by `logIndex`, each as a log of [`logs`]; the sender
+/// count `u32`, then the senders sorted by transaction hash, each `hash 32 | from 20`.
+pub fn block_logs(logs: &[RpcLog], senders: &std::collections::BTreeMap<B256, Address>) -> Vec<u8> {
     let mut out = Vec::new();
-    push_header(&mut out, header);
     let unique: std::collections::BTreeMap<(u64, B256), &RpcLog> = logs
         .iter()
         .filter(|log| !log.removed)

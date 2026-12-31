@@ -95,9 +95,9 @@ enum Read {
 }
 
 /// SYNC.md 10.3: each head `heard` over the WebSocket, its number read over HTTP `CANONICAL_PAUSE` later, must be the
-/// block the chain kept: a pass when every one is; none when no head came, which `heads` reports. A head the chain did
-/// not keep is no wrong data, since no block's data comes from a WebSocket, but the head trigger's known head then runs
-/// ahead of the chain and the per-block fetch reads those blocks again (SYNC.md 10.4): a person judges it.
+/// block the chain kept: a pass when every one is; none when no head came, which `heads` reports. A block's header is taken
+/// from its pushes (SYNC.md 10.4), so heads the chain did not keep, from enough providers, would be taken and rolled back:
+/// a person judges it (CONFIG.md 3.4 `live.push_headers`).
 pub(crate) async fn canonical(
     provider: &Provider<HttpTransport>,
     heard: &[(u64, B256)],
@@ -161,8 +161,8 @@ pub(crate) async fn canonical(
         ));
     }
     evidence.push_str(
-        ": the head trigger hears blocks the chain may not keep, such as Flashblocks preconfirmations, so its known \
-         head runs ahead and the per-block fetch reads such blocks again (SYNC.md 10.3, 10.4)",
+        ": it pushes blocks the chain may not keep, such as Flashblocks preconfirmations, which enough such providers \
+         would have the service take: set live.push_headers = false (CONFIG.md 3.4)",
     );
     Some(finding(Verdict::Judge, evidence))
 }

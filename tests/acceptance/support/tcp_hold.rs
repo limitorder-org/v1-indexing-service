@@ -3,7 +3,9 @@
 //! or cuts every connection and refuses new ones, or cuts every connection and accepts new ones that it never answers:
 //! an address that stopped answering (scenario H9).
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
@@ -24,6 +26,7 @@ pub(crate) struct TcpHold {
     mode: Arc<watch::Sender<Mode>>,
     upstream: Arc<Mutex<String>>,
     stalled: Arc<Mutex<Vec<TcpStream>>>,
+    answered: Arc<AtomicUsize>,
     accept: tokio::task::JoinHandle<()>,
 }
 
@@ -36,10 +39,12 @@ impl TcpHold {
         let mode = Arc::new(watch::channel(Mode::Pass).0);
         let upstream = Arc::new(Mutex::new(String::new()));
         let stalled = Arc::new(Mutex::new(Vec::new()));
-        let (accepting, to, stalling) = (
+        let answered = Arc::new(AtomicUsize::new(0));
+        let (accepting, to, stalling, answering) = (
             Arc::clone(&mode),
             Arc::clone(&upstream),
             Arc::clone(&stalled),
+            Arc::clone(&answered),
         );
         let accept = tokio::spawn(async move {
             while let Ok((client, _)) = listener.accept().await {
@@ -54,7 +59,8 @@ impl TcpHold {
                     continue;
                 }
                 let upstream = to.lock().unwrap().clone();
-                tokio::spawn(connection(client, upstream, accepting.subscribe()));
+                let mode = accepting.subscribe();
+                tokio::spawn(connection(client, upstream, mode, Arc::clone(&answering)));
             }
         });
         TcpHold {
@@ -62,6 +68,7 @@ impl TcpHold {
             mode,
             upstream,
             stalled,
+            answered,
             accept,
         }
     }
@@ -95,6 +102,26 @@ impl TcpHold {
     pub(crate) fn stalled(&self) -> usize {
         self.stalled.lock().unwrap().len()
     }
+
+    /// How many connections the process has answered through the proxy: a stream's once its handshake's answer went
+    /// through.
+    pub(crate) fn answered(&self) -> usize {
+        self.answered.load(Ordering::SeqCst)
+    }
+
+    /// Waits until the process has answered a connection opened since [`TcpHold::answered`] gave `before`.
+    pub(crate) async fn until_answered_after(&self, before: usize) {
+        for _ in 0..1_200 {
+            if self.answered() > before {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!(
+            "{}: no connection answered after the first {before}",
+            self.url
+        );
+    }
 }
 
 impl Drop for TcpHold {
@@ -103,7 +130,12 @@ impl Drop for TcpHold {
     }
 }
 
-async fn connection(client: TcpStream, upstream: String, mut mode: watch::Receiver<Mode>) {
+async fn connection(
+    client: TcpStream,
+    upstream: String,
+    mut mode: watch::Receiver<Mode>,
+    answered: Arc<AtomicUsize>,
+) {
     let Ok(server) = TcpStream::connect(&upstream).await else {
         return;
     };
@@ -122,6 +154,7 @@ async fn connection(client: TcpStream, upstream: String, mut mode: watch::Receiv
     let mut cut = mode.clone();
     let down = async move {
         let mut buffer = vec![0_u8; 16 * 1024];
+        let mut first = true;
         loop {
             let n = from_server.read(&mut buffer).await?;
             if n == 0 {
@@ -133,6 +166,9 @@ async fn connection(client: TcpStream, upstream: String, mut mode: watch::Receiv
                 return Ok(());
             }
             to_client.write_all(&buffer[..n]).await?;
+            if std::mem::take(&mut first) {
+                answered.fetch_add(1, Ordering::SeqCst);
+            }
         }
     };
     tokio::select! {

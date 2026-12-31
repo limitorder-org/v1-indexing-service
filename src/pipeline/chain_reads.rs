@@ -1,8 +1,8 @@
 //! The chain reads before a batch commits (SYNC.md 6.1 steps 1 to 3): the balance reads of 5.1 and the
 //! reconciliation of 5.4, in `live` or with `reconcile_in_backfill`; the token metadata of 5.3, within its bound. Each
-//! read is agreed and pinned by a block's hash: the balances by the batch's last block, the metadata by the round's
-//! head; what it reads is written into the state as changes of the block the section names, which leaves every hash as
-//! it was (STATE.md 9.1).
+//! read is agreed and pinned by a block's hash: the balances by the batch's last block, with hedged asks in the live
+//! mode (10.4), the metadata by the round's head; what it reads is written into the state as changes of the block the
+//! section names, which leaves every hash as it was (STATE.md 9.1).
 
 use alloy_primitives::{Address, B256};
 use olobook_core::protocol::ids::TokenId;
@@ -17,6 +17,7 @@ use super::metadata::{self, Fields};
 use super::pending::Key;
 use super::reconcile::{self, Outcome, Window};
 use crate::apply::AppliedBlock;
+use crate::live::block_fetch::Hedge;
 use crate::rpc::RpcTransport;
 use crate::rpc::agree::Pool;
 use crate::store::rows::history::MismatchRow;
@@ -37,14 +38,15 @@ impl Before {
     }
 }
 
-/// SYNC.md 5.1 steps 2 to 4 and 5.4: reads the batch's pairs at its last block, writes the balances into the state
-/// and reconciles the checked pairs. Returns the mismatch rows the commit writes.
+/// SYNC.md 5.1 steps 2 to 4 and 5.4: reads the batch's pairs at its last block, with hedged asks when `hedge` is given
+/// (10.4), writes the balances into the state and reconciles the checked pairs. Returns the mismatch rows the commit
+/// writes.
 pub async fn balances_and_reconcile<T: RpcTransport>(
     rpc: &Pool<T>,
     book: Address,
     state: &mut DeploymentState,
     applied: &[AppliedBlock],
-    before: &Before,
+    (before, hedge): (&Before, Option<&Hedge>),
 ) -> Result<Vec<MismatchRow>, BatchError> {
     let (Some(first), Some(last)) = (applied.first(), applied.last()) else {
         return Ok(Vec::new());
@@ -60,7 +62,7 @@ pub async fn balances_and_reconcile<T: RpcTransport>(
         .filter(|(_, a)| a.read_block.is_none_or(|read| read < a.touched_block))
         .count();
     crate::metrics::balance_reads_pending(&label, u64::try_from(pending).unwrap_or(u64::MAX));
-    let reads = balances::read(rpc, book, &pairs, last.hash).await?;
+    let reads = balances::read(rpc, book, &pairs, (last.number, last.hash), hedge).await?;
     state
         .set_balances(&reads)
         .map_err(|error| BatchError::Journal(error.to_string()))?;
@@ -79,9 +81,8 @@ pub async fn balances_and_reconcile<T: RpcTransport>(
     let checked = reconcile::checked_accounts(state);
     let reconciled =
         reconcile::reconcile(&checked, &before.accounts, &touched, &flows, &reads, window);
-    let router = state.config().router;
     for (pair, outcome) in &reconciled.outcomes {
-        let account = if Some(pair.0) == router {
+        let account = if state.book().sources().is_router(pair.0) {
             crate::metrics::labels::account::ROUTER
         } else {
             crate::metrics::labels::account::CLONE

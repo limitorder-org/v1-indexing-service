@@ -16,6 +16,8 @@ const CALL: &str = "eth_call";
 const CHAIN_ID: &str = "eth_chainId";
 /// `eth_getBlockByNumber`.
 const GET_BLOCK_BY_NUMBER: &str = "eth_getBlockByNumber";
+/// `eth_getCode`.
+const GET_CODE: &str = "eth_getCode";
 /// `eth_getLogs`.
 const GET_LOGS: &str = "eth_getLogs";
 /// `eth_getTransactionByHash`.
@@ -25,11 +27,12 @@ const GET_TRANSACTION_RECEIPT: &str = "eth_getTransactionReceipt";
 
 /// Every method this module's calls make over HTTP, each a constant above that every call names: each provider's
 /// `olobook_rpc_requests_total{method}` is exported at 0 for these from the deployment's start (SYNC.md 9).
-pub(crate) const METHODS: [&str; 7] = [
+pub(crate) const METHODS: [&str; 8] = [
     BLOCK_NUMBER,
     CALL,
     CHAIN_ID,
     GET_BLOCK_BY_NUMBER,
+    GET_CODE,
     GET_LOGS,
     GET_TRANSACTION_BY_HASH,
     GET_TRANSACTION_RECEIPT,
@@ -52,6 +55,16 @@ pub struct LogFilter {
     pub addresses: Vec<Address>,
     /// Topic 0, 1, ...
     pub topics: Vec<Option<Vec<B256>>>,
+}
+
+impl LogFilter {
+    /// Whether a log of `topics` matches the filter's, as `eth_getLogs` matches them: by position, a log with fewer
+    /// topics than the filter has positions matching none.
+    pub fn matches(&self, topics: &[B256]) -> bool {
+        self.topics.len() <= topics.len()
+            && (self.topics.iter().zip(topics))
+                .all(|(wanted, topic)| wanted.as_ref().is_none_or(|any| any.contains(topic)))
+    }
 }
 
 /// A log as the RPC returns it.
@@ -108,7 +121,7 @@ pub struct TxSender {
     pub block_hash: Option<B256>,
 }
 
-/// A transaction's receipt as SYNC.md 10.4 step 2 reads it: its sender, its block, and every log of the transaction.
+/// A transaction's receipt as SYNC.md 10.4 step 3 reads it: its sender, its block, and every log of the transaction.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Receipt {
@@ -187,6 +200,21 @@ pub fn receipt_call(transaction: B256) -> (&'static str, Value) {
     (GET_TRANSACTION_RECEIPT, json!([transaction]))
 }
 
+/// The block that `hash` names, which must be canonical (EIP-1898, SYNC.md 3.3).
+fn at_hash(hash: B256) -> Value {
+    json!({ "blockHash": hash, "requireCanonical": true })
+}
+
+/// `eth_getCode` of `address` at the block `hash` names, as a call of a batch.
+pub fn code_call(address: Address, hash: B256) -> (&'static str, Value) {
+    (GET_CODE, json!([address, at_hash(hash)]))
+}
+
+/// `eth_call` of `data` to `to` at the block `hash` names, as a call of a batch.
+pub fn contract_call(to: Address, data: &Bytes, hash: B256) -> (&'static str, Value) {
+    (CALL, json!([{ "to": to, "data": data }, at_hash(hash)]))
+}
+
 impl<T: RpcTransport> Provider<T> {
     /// `eth_getLogs`.
     pub async fn logs(
@@ -237,9 +265,8 @@ impl<T: RpcTransport> Provider<T> {
         data: &Bytes,
         block_hash: B256,
     ) -> Result<Bytes, RpcError> {
-        let block = json!({ "blockHash": block_hash, "requireCanonical": true });
-        self.call(CALL, json!([{ "to": to, "data": data }, block]))
-            .await
+        let (method, params) = contract_call(to, data, block_hash);
+        self.call(method, params).await
     }
 
     /// [`Self::call_at`] with the call's `gas` named, so that every provider runs it with the same, and at most `most`
@@ -252,8 +279,8 @@ impl<T: RpcTransport> Provider<T> {
         gas: u64,
         most: usize,
     ) -> Result<Option<Bytes>, RpcError> {
-        let block = json!({ "blockHash": block_hash, "requireCanonical": true });
         let call = json!({ "to": to, "data": data, "gas": format!("{gas:#x}") });
-        self.call_up_to(CALL, json!([call, block]), most).await
+        self.call_up_to(CALL, json!([call, at_hash(block_hash)]), most)
+            .await
     }
 }

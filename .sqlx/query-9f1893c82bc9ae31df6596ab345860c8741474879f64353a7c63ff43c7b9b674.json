@@ -1,0 +1,84 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT c.status, c.paused_reason, c.block_number, c.live_since_block, d.book_start_block,\n                  extract(epoch FROM now() - c.updated_at)::bigint AS \"idle_secs!\"\n             FROM chain_cursor c JOIN deployments d ON d.dep = c.dep\n            WHERE d.chain_id = $1 AND d.book = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "status",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "chain_cursor",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "paused_reason",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chain_cursor",
+            "name": "paused_reason"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "block_number",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "chain_cursor",
+            "name": "block_number"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "live_since_block",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "chain_cursor",
+            "name": "live_since_block"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "book_start_block",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "deployments",
+            "name": "book_start_block"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "idle_secs!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Bytea"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      false,
+      true,
+      false,
+      null
+    ]
+  },
+  "hash": "9f1893c82bc9ae31df6596ab345860c8741474879f64353a7c63ff43c7b9b674"
+}

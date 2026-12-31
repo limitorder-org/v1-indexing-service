@@ -9,13 +9,14 @@ mod validate;
 
 pub(crate) use validate::{parse_export_at, url_has_password};
 
+use olobook_core::state::{DeploymentConfig, FlipFactory, Sources};
 use std::path::PathBuf;
 
 pub use env::{EnvError, Environment, ProcessEnvironment};
 pub use keys::{
-    ChainConfig, ChainDefaults, Config, ConfigAddress, DatabaseConfig, ExportConfig, FetchConfig,
-    Finality, FinalityTag, LiveConfig, LiveSettings, RpcWs, ServiceConfig, SnapshotsConfig,
-    SourceConfig,
+    BookConfig, ChainConfig, ChainDefaults, Config, ConfigAddress, DatabaseConfig, ExportConfig,
+    FetchConfig, Finality, FinalityTag, FlipFactoryConfig, LiveConfig, LiveSettings, RpcWs,
+    ServiceConfig, SnapshotsConfig,
 };
 
 /// The environment variable that may hold the whole document (CONFIG.md 1).
@@ -111,15 +112,26 @@ pub fn parse(text: &str, env: &dyn Environment) -> Result<Config, ConfigError> {
 }
 
 impl ChainConfig {
-    /// The deployment's sources as olobook-core names them (EVENTS.md 1.1).
-    pub fn core_config(&self) -> olobook_core::state::DeploymentConfig {
-        let address = |source: &Option<SourceConfig>| source.as_ref().map(|s| s.address.0);
-        olobook_core::state::DeploymentConfig {
+    /// The deployment as olobook-core names it: its chain and its book (EVENTS.md 1.1).
+    pub fn core_config(&self) -> DeploymentConfig {
+        DeploymentConfig {
             chain_id: self.chain_id,
             book: self.book.address.0,
-            router: address(&self.router),
-            broker_factory: address(&self.broker_factory),
-            flip_factory: address(&self.flip_strategy_factory),
+        }
+    }
+
+    /// The routers and factories configured, as olobook-core lists them (EVENTS.md 1.1).
+    pub fn sources(&self) -> Sources {
+        let addresses = |list: &[ConfigAddress]| list.iter().map(|address| address.0).collect();
+        Sources {
+            routers: addresses(&self.routers),
+            broker_factories: addresses(&self.broker_factories),
+            flip_factories: (self.flip_strategy_factories.iter())
+                .map(|factory| FlipFactory {
+                    address: factory.address.0,
+                    broker_factory: factory.broker_factory.0,
+                })
+                .collect(),
         }
     }
 }

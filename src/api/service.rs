@@ -7,6 +7,8 @@ use alloy_primitives::Address;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::Response;
+use olobook_core::state::Sources;
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -14,15 +16,33 @@ use super::meta::status_name;
 use super::server::json_response;
 use super::state::{ApiState, Live, paths};
 use crate::commands::names;
-use crate::config::{ChainConfig, SourceConfig};
+use crate::config::ChainConfig;
 use crate::store::cursor::CursorStatus;
-use crate::view::PublishedView;
+use crate::view::{MessageSources, PublishedView};
 
 /// How recently a backfilling or resyncing chain's cursor must have moved to count as making progress (API.md 2.2).
 const PROGRESS_WITHIN_SECS: i64 = 60;
 
-fn address(source: Option<&SourceConfig>) -> Value {
-    source.map_or(Value::Null, |s| json!(format!("{:#x}", s.address.0)))
+/// `sources` (API.md 2.1): the current router, BrokerFactory and FlipStrategyFactory (CONFIG.md 5), and the lists.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InfoSources {
+    router: Option<Address>,
+    broker_factory: Option<Address>,
+    flip_factory: Option<Address>,
+    #[serde(flatten)]
+    lists: MessageSources,
+}
+
+impl From<&Sources> for InfoSources {
+    fn from(sources: &Sources) -> Self {
+        Self {
+            router: sources.current_router(),
+            broker_factory: sources.current_broker_factory(),
+            flip_factory: sources.current_flip_factory(),
+            lists: sources.into(),
+        }
+    }
 }
 
 /// A chain's cursor row as the service endpoints read it.
@@ -33,12 +53,14 @@ struct Standing {
     /// `live_since_block` is set: live once in its current life (SYNC.md 5.1).
     live: bool,
     idle_secs: i64,
+    /// The book's deployment block the deployment was started from (SCHEMA.md 2.1).
+    book_start: u64,
 }
 
 async fn standing(state: &ApiState, chain: &ChainConfig) -> Option<Standing> {
     let book: Address = chain.book.address.0;
     let row = sqlx::query!(
-        r#"SELECT c.status, c.paused_reason, c.block_number, c.live_since_block,
+        r#"SELECT c.status, c.paused_reason, c.block_number, c.live_since_block, d.book_start_block,
                   extract(epoch FROM now() - c.updated_at)::bigint AS "idle_secs!"
              FROM chain_cursor c JOIN deployments d ON d.dep = c.dep
             WHERE d.chain_id = $1 AND d.book = $2"#,
@@ -54,6 +76,7 @@ async fn standing(state: &ApiState, chain: &ChainConfig) -> Option<Standing> {
         block: u64::try_from(row.block_number).ok()?,
         live: row.live_since_block.is_some(),
         idle_secs: row.idle_secs,
+        book_start: u64::try_from(row.book_start_block).ok()?,
     })
 }
 
@@ -139,6 +162,14 @@ async fn chain_info(state: &ApiState, chain: &ChainConfig, path: &str) -> Value 
         .map(|p| json!({ "index": p.index, "healthy": p.healthy, "quarantinedUntil": p.quarantined_until }))
         .collect();
     let progress = progress(standing.as_ref(), command.as_ref(), view.as_deref());
+    // the state's blocks and its lists (SYNC.md 7.9), read together; null while the process holds none
+    let held = served.as_ref().map(|s| {
+        s.publisher.with_served(|served| {
+            let book = served.state().book();
+            (*book.cursor(), InfoSources::from(book.sources()))
+        })
+    });
+    let (cursor, sources) = held.unzip();
     let command = command.map(|command| {
         json!({ "id": command.id, "command": command.command, "status": "running", "startedAt": command.started_at })
     });
@@ -146,15 +177,11 @@ async fn chain_info(state: &ApiState, chain: &ChainConfig, path: &str) -> Value 
         "chainId": chain.chain_id,
         "book": format!("{:#x}", chain.book.address.0),
         "path": path,
-        "sources": {
-            "router": address(chain.router.as_ref()),
-            "brokerFactory": address(chain.broker_factory.as_ref()),
-            "flipFactory": address(chain.flip_strategy_factory.as_ref()),
-        },
-        "startBlock": chain.book.start_block,
+        "sources": sources,
+        "startBlock": standing.as_ref().map_or(chain.book.start_block, |s| s.book_start),
         "status": standing.as_ref().map(|s| status_name(s.status)),
-        "syncedBlock": view.as_ref().map(|v| v.block),
-        "finalizedBlock": view.as_ref().map(|v| v.finalized_block),
+        "syncedBlock": cursor.map(|c| c.block),
+        "finalizedBlock": cursor.map(|c| c.finalized_block),
         "chainHead": view.as_ref().map(|v| v.chain_head),
         "pausedReason": standing.as_ref().and_then(|s| s.paused_reason.clone()),
         "progress": progress,
@@ -235,5 +262,45 @@ pub async fn live(State(state): State<Arc<ApiState>>) -> Response {
             StatusCode::SERVICE_UNAVAILABLE,
             &json!({ "ok": false, "reason": reason }),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use olobook_core::state::FlipFactory;
+
+    /// Spec: API 2.1 (`sources`: the lists in their order, and the current ones, each null when there is none); CONFIG 5
+    /// (the current ones: the last router, the last BrokerFactory, the last FlipStrategyFactory that serves it)
+    #[test]
+    fn info_shows_the_lists_and_the_current_ones() {
+        let at = Address::repeat_byte;
+        let serving = |address, broker_factory| FlipFactory {
+            address: at(address),
+            broker_factory: at(broker_factory),
+        };
+        let sources = Sources {
+            routers: vec![at(0x22), at(0x55)],
+            broker_factories: vec![at(0x33), at(0x66)],
+            flip_factories: vec![serving(0x77, 0x66), serving(0x44, 0x33)],
+        };
+        let shown = serde_json::to_value(InfoSources::from(&sources)).unwrap();
+        let hex = |byte: &str| format!("0x{}", byte.repeat(20));
+        let expected = json!({
+            "router": hex("55"), "brokerFactory": hex("66"), "flipFactory": hex("77"),
+            "routers": [hex("22"), hex("55")],
+            "brokerFactories": [hex("33"), hex("66")],
+            "flipFactories": [
+                { "address": hex("77"), "brokerFactory": hex("66") },
+                { "address": hex("44"), "brokerFactory": hex("33") },
+            ],
+        });
+        assert_eq!(shown, expected);
+        let none = serde_json::to_value(InfoSources::from(&Sources::default())).unwrap();
+        let empty = json!({
+            "router": null, "brokerFactory": null, "flipFactory": null,
+            "routers": [], "brokerFactories": [], "flipFactories": [],
+        });
+        assert_eq!(none, empty);
     }
 }

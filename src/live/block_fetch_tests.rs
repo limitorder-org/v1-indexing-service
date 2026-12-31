@@ -3,10 +3,13 @@
 
 use super::*;
 use crate::config::{Finality, FinalityTag};
+use crate::fetch::plan::Contracts;
 use crate::rpc::TransportError;
 use crate::rpc::agree::Settings;
 use crate::test_support::ManualClock;
 use alloy_primitives::address;
+use olobook_core::protocol::topics;
+use olobook_core::state::{FlipFactory, Sources};
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -62,8 +65,8 @@ struct Chain {
     garbled: Mutex<u32>,
     /// Log asks answered with logs that do not decode, before the logs are given.
     garbled_logs: Mutex<u32>,
-    /// Another block's hash the provider knows: its logs are the same logs, under that hash.
-    fork: Option<B256>,
+    /// The hash its logs name in place of the block's (another block's to make them lie).
+    logs_block: B256,
     /// What it refuses as too big, if anything.
     too_big: Option<TooBig>,
     /// Every request body received.
@@ -84,7 +87,7 @@ impl Chain {
             absent: Mutex::new(0),
             garbled: Mutex::new(0),
             garbled_logs: Mutex::new(0),
-            fork: None,
+            logs_block: B256::repeat_byte(0x64),
             too_big: None,
             posts: Mutex::new(Vec::new()),
         }
@@ -134,12 +137,7 @@ impl Chain {
                 drop(garbled);
                 let filter = &params[0];
                 let hash: B256 = serde_json::from_value(filter["blockHash"].clone()).unwrap();
-                let block = if Some(hash) == self.fork {
-                    hash
-                } else {
-                    assert_eq!(hash, self.hash);
-                    self.hash
-                };
+                assert_eq!(hash, self.hash);
                 let addresses: Vec<Address> =
                     serde_json::from_value(filter["address"].clone()).unwrap();
                 Value::Array(
@@ -148,7 +146,7 @@ impl Chain {
                         .filter(|log| addresses.contains(&log.address))
                         .map(|log| {
                             let mut json = self.json(log);
-                            json["blockHash"] = json!(block);
+                            json["blockHash"] = json!(self.logs_block);
                             json
                         })
                         .collect(),
@@ -200,13 +198,14 @@ impl RpcTransport for Scripted {
     }
 }
 
-fn config() -> DeploymentConfig {
-    DeploymentConfig {
-        chain_id: 56,
+fn contracts() -> Contracts {
+    Contracts {
         book: BOOK,
-        router: Some(ROUTER),
-        broker_factory: Some(FACTORY),
-        flip_factory: None,
+        sources: Sources {
+            routers: vec![ROUTER],
+            broker_factories: vec![FACTORY],
+            flip_factories: Vec::new(),
+        },
     }
 }
 
@@ -226,29 +225,50 @@ fn pool(chain: &Arc<Chain>) -> Pool<Scripted> {
     )
 }
 
-fn request(chain: &Chain, hash: Option<B256>) -> BlockRequest {
+fn request(chain: &Chain) -> BlockRequest {
     BlockRequest {
         number: chain.number,
         parent: Some(chain.parent),
-        hash,
-        bloom: None,
-        watched: BTreeSet::new(),
+        watched: Created::default(),
     }
 }
 
-async fn answer(chain: &Arc<Chain>, hash: Option<B256>) -> Result<Answer, Attempt> {
-    let config = config();
-    let pool = pool(chain);
-    let fetcher = Fetcher {
-        pool: &pool,
-        config: &config,
-        book_start: 1,
+/// The fetch of the deployment from `pool`.
+fn fetcher<'a>(
+    pool: &'a Pool<Scripted>,
+    contracts: &'a Contracts,
+    book_start: u64,
+) -> Fetcher<'a, Scripted> {
+    Fetcher {
+        pool,
+        contracts,
+        book_start,
         logs_bloom: None,
-    };
+        push_headers: true,
+    }
+}
+
+/// No provider named the block: its header is read over HTTP, and nothing is hedged (SYNC.md 10.4).
+fn unnamed() -> Hedge {
+    Hedge::new(watch::channel(HeadsView::default()).1, 0)
+}
+
+/// The provider's answer for the block's logs.
+async fn answer(chain: &Arc<Chain>) -> Result<Answer, Attempt> {
+    let (pool, contracts) = (pool(chain), contracts());
     let provider = Provider::new(0, Scripted(Arc::clone(chain)));
-    fetcher
-        .reading()
-        .answer(&provider, &request(chain, hash))
+    let block = (chain.number, chain.hash);
+    let reading = fetcher(&pool, &contracts, 1).reading(None);
+    reading
+        .answer(&provider, block, (&Created::default(), None))
+        .await
+}
+
+/// The block's header over HTTP.
+async fn header(chain: &Arc<Chain>) -> Result<NewHead, AgreeError> {
+    let (pool, contracts) = (pool(chain), contracts());
+    fetcher(&pool, &contracts, 1)
+        .header(chain.number, &unnamed())
         .await
 }
 
@@ -299,52 +319,52 @@ fn indices(logs: &[RpcLog]) -> Vec<u64> {
     logs.iter().map(|log| log.log_index.to::<u64>()).collect()
 }
 
-/// Spec: SYNC 10.4 (a block with no log costs one round trip per provider asked: its header and its logs by the hash
-/// a provider named, in one batch; no step 2)
+/// Spec: SYNC 10.4 (a block with no log costs one round trip per provider asked, its logs by the header's hash; no step
+/// 3)
 #[tokio::test]
 async fn an_empty_block_costs_one_round_trip() {
     let chain = Arc::new(Chain::new(Vec::new()));
-    let answer = answer(&chain, Some(chain.hash)).await.unwrap();
+    let answer = answer(&chain).await.unwrap();
     assert!(answer.logs.is_empty());
     assert_eq!(chain.posts.lock().unwrap().len(), 1);
 }
 
-/// Spec: SYNC 10.4 (a block with logs costs two round trips: header and logs, then the receipts in one batch)
+/// Spec: SYNC 10.4 (a block with logs costs two round trips: its logs, then the receipts in one batch)
 #[tokio::test]
 async fn a_block_with_logs_costs_two_round_trips() {
     let chain = Arc::new(Chain::new(transfers()));
-    answer(&chain, Some(chain.hash)).await.unwrap();
+    answer(&chain).await.unwrap();
     let posts = chain.posts.lock().unwrap();
     assert_eq!(posts.len(), 2);
     assert_eq!(posts[1].as_array().unwrap().len(), 1, "one receipt");
 }
 
-/// Spec: SYNC 10.4 step 2, 2.5 (Batches: the receipts of a block's transactions go in batches of at most 100: those of
-/// 250 transactions in three, sent at once after the header and logs)
+/// Spec: SYNC 10.4 step 3, 2.5 (Batches: the receipts of a block's transactions go in batches of at most 100: those of
+/// 250 transactions in three, sent at once after the logs)
 #[tokio::test]
 async fn a_large_blocks_receipts_go_in_batches_of_100() {
     let logs = (0..250_u8)
         .map(|tx| log(BOOK, vec![topics::DEPOSIT], u64::from(tx), tx))
         .collect();
     let chain = Arc::new(Chain::new(logs));
-    let answer = answer(&chain, Some(chain.hash)).await.unwrap();
+    let answer = answer(&chain).await.unwrap();
     assert_eq!(indices(&answer.logs), (0..250).collect::<Vec<u64>>());
     let posts = chain.posts.lock().unwrap();
     let sizes: Vec<usize> = (posts.iter().map(|post| post.as_array().unwrap().len())).collect();
-    assert_eq!(sizes, vec![2, 100, 100, 50]);
+    assert_eq!(sizes, vec![1, 100, 100, 50]);
 }
 
-/// Spec: SYNC 10.4 step 2 (from each receipt, the logs Q3 or Q4 match by position: topic 0 Transfer and topic 2 the
+/// Spec: SYNC 10.4 step 3 (from each receipt, the logs Q3 or Q4 match by position: topic 0 Transfer and topic 2 the
 /// book, or topic 0 Transfer and topic 1 the book, any topics after, so a four-topic ERC-721 Transfer too; a
-/// transaction with no step-1 log is not read)
+/// transaction with no log from step 2 is not read)
 #[tokio::test]
 async fn receipts_give_the_transfers_q3_and_q4_match() {
     let chain = Arc::new(Chain::new(transfers()));
-    let answer = answer(&chain, Some(chain.hash)).await.unwrap();
+    let answer = answer(&chain).await.unwrap();
     assert_eq!(indices(&answer.logs), vec![0, 1, 2, 3]);
 }
 
-/// Spec: SYNC 10.4 step 1 (a factory's log is kept only when Q1 matches it, topic 0 BrokerCreated or StrategyCreated)
+/// Spec: SYNC 10.4 step 2 (a factory's log is kept only when Q1 matches it, topic 0 BrokerCreated or StrategyCreated)
 #[tokio::test]
 async fn a_factorys_other_logs_are_left_out() {
     let other = B256::repeat_byte(0x5e);
@@ -352,12 +372,12 @@ async fn a_factorys_other_logs_are_left_out() {
         log(FACTORY, vec![other], 0, 1),
         log(BOOK, vec![topics::DEPOSIT], 1, 1),
     ]));
-    let answer = answer(&chain, Some(chain.hash)).await.unwrap();
+    let answer = answer(&chain).await.unwrap();
     assert_eq!(indices(&answer.logs), vec![1]);
 }
 
-/// Spec: SYNC 10.4 step 1, EVENTS 2.1 (a block whose kept logs create a clone: the same provider is asked, by the same
-/// hash and in the next batch, for the new address's logs, those before its creation log included; step 2: a
+/// Spec: SYNC 10.4 step 2, EVENTS 2.1 (a block whose kept logs create a clone: the same provider is asked, by the same
+/// hash and in the next batch, for the new address's logs, those before its creation log included; step 3: a
 /// transaction only those logs name has its receipt read in one more batch, three round trips in all)
 #[tokio::test]
 async fn a_creation_reads_the_new_clones_logs_by_the_same_hash() {
@@ -371,38 +391,120 @@ async fn a_creation_reads_the_new_clones_logs_by_the_same_hash() {
         ),
         log(CLONE, vec![topics::PAUSED_SET], 2, 2),
     ]));
-    let answer = answer(&chain, Some(chain.hash)).await.unwrap();
+    let answer = answer(&chain).await.unwrap();
     assert_eq!(indices(&answer.logs), vec![0, 1, 2]);
-    assert_eq!(answer.creations, vec![CLONE]);
-    assert!(answer.watched.contains(&CLONE));
+    let created = Created {
+        clones: [CLONE].into(),
+        ..Created::default()
+    };
+    assert_eq!(
+        (answer.creations, answer.watched),
+        (created.clone(), created)
+    );
     assert_eq!(chain.posts.lock().unwrap().len(), 3);
 }
 
-/// Spec: SYNC 10.4 step 2 (each receipt's blockHash MUST be the header's hash, else the answer is failed)
+/// Spec: SYNC 10.4 step 2 (the logs are asked for at the book, every router, every BrokerFactory, every
+/// FlipStrategyFactory and every clone and strategy registered below the block, then at what the block's own creation
+/// logs name), EVENTS 2.1 (a clone or a strategy of any listed factory)
+#[tokio::test]
+async fn a_block_is_read_at_every_contract_listed() {
+    let [r1, r2, b1, b2, f1, f2] = [1, 2, 3, 4, 5, 6].map(Address::repeat_byte);
+    let [registered, clone1, clone2, strategy1, strategy2] =
+        [11, 12, 13, 14, 15].map(Address::repeat_byte);
+    let serving = |address, broker_factory| FlipFactory {
+        address,
+        broker_factory,
+    };
+    let contracts = Contracts {
+        book: BOOK,
+        sources: Sources {
+            routers: vec![r1, r2],
+            broker_factories: vec![b1, b2],
+            flip_factories: vec![serving(f1, b1), serving(f2, b2)],
+        },
+    };
+    let event = |topics: &[B256]| topics.to_vec();
+    let made = |clone| event(&[topics::BROKER_CREATED, word(WALLET), word(clone)]);
+    let flips = |clone, strategy| {
+        event(&[
+            topics::STRATEGY_CREATED,
+            word(WALLET),
+            word(clone),
+            word(strategy),
+        ])
+    };
+    let emitted = [
+        (BOOK, event(&[topics::TAKE])),
+        (r1, event(&[topics::SWEPT])),
+        (r2, event(&[topics::SWEPT])),
+        (registered, event(&[topics::PAUSED_SET])),
+        (b1, made(clone1)),
+        (b2, made(clone2)),
+        (f1, flips(clone1, strategy1)),
+        (f2, flips(clone2, strategy2)),
+        (clone1, event(&[topics::PAUSED_SET])),
+        (clone2, event(&[topics::PAUSED_SET])),
+        (strategy1, event(&[topics::POLICY_SET])),
+        (strategy2, event(&[topics::POLICY_SET])),
+        (OTHER, event(&[topics::SWEPT])),
+    ];
+    let logs =
+        (emitted.into_iter().zip(0..)).map(|((at, topics), index)| log(at, topics, index, 1));
+    let chain = Arc::new(Chain::new(logs.collect()));
+    let pool = pool(&chain);
+    let block = (chain.number, chain.hash);
+    let watched = Created {
+        clones: [registered].into(),
+        ..Created::default()
+    };
+    let answer = (fetcher(&pool, &contracts, 1).logs(block, (&watched, None), &unnamed()))
+        .await
+        .unwrap();
+    assert_eq!(indices(&answer.logs), (0..12).collect::<Vec<_>>());
+    let created = Created {
+        clones: [clone1, clone2].into(),
+        strategies: [strategy1, strategy2].into(),
+    };
+    assert_eq!(answer.creations, created);
+    let with_them = Created {
+        clones: [registered, clone1, clone2].into(),
+        ..created.clone()
+    };
+    assert_eq!(answer.watched, with_them);
+    let asked: Vec<BTreeSet<Address>> = (chain.posts.lock().unwrap().iter())
+        .flat_map(|post| post.as_array().unwrap().clone())
+        .filter(|call| call["method"] == "eth_getLogs")
+        .map(|call| serde_json::from_value(call["params"][0]["address"].clone()).unwrap())
+        .collect();
+    let listed = BTreeSet::from([BOOK, r1, r2, b1, b2, f1, f2, registered]);
+    assert_eq!(asked, [listed, created.addresses().collect()]);
+}
+
+/// Spec: SYNC 10.4 step 3 (each receipt's blockHash MUST be the header's hash, else the answer is failed)
 #[tokio::test]
 async fn a_receipt_of_another_block_fails_the_answer() {
     let mut chain = Chain::new(transfers());
     chain.receipt_block = B256::repeat_byte(0x99);
     let chain = Arc::new(chain);
-    assert!(matches!(
-        answer(&chain, Some(chain.hash)).await,
-        Err(Attempt::Failed { .. })
-    ));
+    assert!(matches!(answer(&chain).await, Err(Attempt::Failed { .. })));
 }
 
-/// Spec: SYNC 10.4 step 1 (when no hash is known, the logs are read by the header's hash in another request)
+/// Spec: SYNC 10.4 step 2 (a block's logs by its hash: one that names another block fails the answer), 3.3
 #[tokio::test]
-async fn without_a_hash_the_logs_follow_the_header() {
-    let chain = Arc::new(Chain::new(Vec::new()));
-    answer(&chain, None).await.unwrap();
-    let posts = chain.posts.lock().unwrap();
-    assert_eq!(posts.len(), 2);
-    assert_eq!(posts[1][0]["method"], "eth_getLogs");
+async fn logs_of_another_block_fail_the_answer() {
+    let mut chain = Chain::new(vec![log(BOOK, vec![topics::DEPOSIT], 0, 1)]);
+    chain.logs_block = B256::repeat_byte(0x55);
+    let answered = answer(&Arc::new(chain)).await;
+    assert!(
+        matches!(answered, Err(Attempt::Failed { .. })),
+        "{answered:?}"
+    );
 }
 
-/// Spec: SYNC 2.5 (Not found: a block another provider named, answered null, is asked again of the same provider
-/// after 50 ms, up to 10 times, before the answer counts as failed)
-#[tokio::test]
+/// Spec: SYNC 2.5 (Not found: a header answered null is asked again of the same provider after 50 ms, up to 10 times,
+/// before the answer counts as failed)
+#[tokio::test(start_paused = true)]
 async fn a_block_not_found_is_asked_again_ten_times() {
     let header_asks = |chain: &Chain| {
         chain
@@ -415,14 +517,11 @@ async fn a_block_not_found_is_asked_again_ten_times() {
     };
     let chain = Arc::new(Chain::new(Vec::new()));
     *chain.absent.lock().unwrap() = 10;
-    assert!(answer(&chain, Some(chain.hash)).await.is_ok());
+    assert!(header(&chain).await.is_ok());
     assert_eq!(header_asks(&chain), 11);
     let gone = Arc::new(Chain::new(Vec::new()));
     *gone.absent.lock().unwrap() = 11;
-    assert!(matches!(
-        answer(&gone, Some(gone.hash)).await,
-        Err(Attempt::Failed { .. })
-    ));
+    assert!(header(&gone).await.is_err());
     assert_eq!(header_asks(&gone), 11);
 }
 
@@ -441,7 +540,7 @@ fn a_block_not_found_counts_as_not_found() {
     *chain.absent.lock().unwrap() = 10;
     metrics::with_local_recorder(&recorder, || {
         runtime.block_on(async {
-            assert!(answer(&chain, Some(chain.hash)).await.is_ok());
+            assert!(header(&chain).await.is_ok());
         });
     });
     let rendered = handle.render();
@@ -454,7 +553,7 @@ fn a_block_not_found_counts_as_not_found() {
             .find_map(|line| line.strip_prefix(&series))
             .map_or(0, |value| value.trim().parse::<u64>().unwrap())
     };
-    // the first ask, with the logs by the named hash, and 9 asked again answer null; the 11th answers
+    // the first ask and 9 asked again answer null; the 11th answers
     assert_eq!(
         (count("ok"), count("error"), count("not_found")),
         (1, 0, 10)
@@ -466,39 +565,33 @@ fn a_block_not_found_counts_as_not_found() {
 async fn a_header_that_does_not_decode_is_failed_not_missing() {
     let chain = Arc::new(Chain::new(Vec::new()));
     *chain.garbled.lock().unwrap() = 1;
-    assert!(matches!(
-        answer(&chain, Some(chain.hash)).await,
-        Err(Attempt::Failed { .. })
-    ));
+    assert!(header(&chain).await.is_err());
     let header_asks = (chain.posts.lock().unwrap().iter())
         .filter(|post| post.to_string().contains("eth_getBlockByNumber"))
         .count();
     assert_eq!(header_asks, 1);
 }
 
-/// Spec: SYNC 2.5 (an answer that does not decode is failed), 10.4 step 1 (the logs read with the header by the hash a
-/// provider named, or by the header's hash after it)
+/// Spec: SYNC 2.5 (an answer that does not decode is failed), 10.4 step 2
 #[tokio::test]
 async fn logs_that_do_not_decode_fail_the_answer() {
-    for hash in [Some(B256::repeat_byte(0x64)), None] {
-        let chain = Arc::new(Chain::new(vec![log(BOOK, vec![], 0, 1)]));
-        *chain.garbled_logs.lock().unwrap() = 1;
-        let answered = answer(&chain, hash).await;
-        assert!(
-            matches!(
-                answered,
-                Err(Attempt::Failed {
-                    error: RpcError::Decode(_),
-                    ..
-                })
-            ),
-            "{hash:?}: {answered:?}"
-        );
-    }
+    let chain = Arc::new(Chain::new(vec![log(BOOK, vec![], 0, 1)]));
+    *chain.garbled_logs.lock().unwrap() = 1;
+    let answered = answer(&chain).await;
+    assert!(
+        matches!(
+            answered,
+            Err(Attempt::Failed {
+                error: RpcError::Decode(_),
+                ..
+            })
+        ),
+        "{answered:?}"
+    );
 }
 
 /// Spec: SYNC 2.5 (an answer that does not decode is failed: a log whose index does not fit 32 bits, which the core
-/// takes, though its JSON reads), 10.4 steps 1 and 2 (whether it is a log of step 1 or a `Transfer` of a receipt)
+/// takes, though its JSON reads), 10.4 steps 2 and 3 (whether it is a log of step 2 or a `Transfer` of a receipt)
 #[tokio::test]
 async fn a_log_index_past_32_bits_fails_the_answer() {
     let past = 1 << 32;
@@ -513,7 +606,7 @@ async fn a_log_index_past_32_bits_fails_the_answer() {
         vec![log(BOOK, vec![topics::DEPOSIT], 0, 1), transfer],
     ] {
         let chain = Arc::new(Chain::new(logs));
-        let answered = answer(&chain, Some(chain.hash)).await;
+        let answered = answer(&chain).await;
         assert!(
             matches!(
                 answered,
@@ -527,70 +620,46 @@ async fn a_log_index_past_32_bits_fails_the_answer() {
     }
 }
 
-/// Spec: SYNC 10.4 step 1 (the header is read by number whatever hash a provider named, as only a header by number
-/// shows the hash on the provider's chain; when the header's hash is not that hash, the logs are read by the header's
-/// hash in another request)
-#[tokio::test]
-async fn a_named_hash_off_the_providers_chain_is_not_used() {
-    let mut chain = Chain::new(vec![log(BOOK, vec![topics::DEPOSIT], 0, 1)]);
-    let fork = B256::repeat_byte(0x55);
-    chain.fork = Some(fork);
-    let chain = Arc::new(chain);
-    let answer = answer(&chain, Some(fork)).await.unwrap();
-    assert_eq!(answer.header.hash, chain.hash);
-    assert!(answer.logs.iter().all(|log| log.block_hash == chain.hash));
-}
-
-/// Spec: SYNC 10.4 (Chaining: the agreed header's parent hash MUST be the expected one, else the block is not taken)
+/// Spec: SYNC 10.4 step 1 (the header's parent hash MUST be the expected one, else the block is not taken; its logs are
+/// not asked for)
 #[tokio::test]
 async fn a_block_on_another_parent_is_not_chained() {
     let chain = Arc::new(Chain::new(Vec::new()));
-    let config = config();
-    let pool = pool(&chain);
-    let fetcher = Fetcher {
-        pool: &pool,
-        config: &config,
-        book_start: 1,
-        logs_bloom: None,
-    };
-    let mut asked = request(&chain, Some(chain.hash));
+    let (pool, contracts) = (pool(&chain), contracts());
+    let fetcher = fetcher(&pool, &contracts, 1);
+    let mut asked = request(&chain);
     let at = (90, B256::repeat_byte(0x5a));
-    // no provider named the block: nothing is hedged (SYNC.md 10.4)
-    let hedge = Hedge::new(watch::channel(HeadsView::default()).1, 0);
-    let input = fetcher
-        .hedged(&asked, at, Reason::Fetched, &hedge)
-        .await
-        .unwrap();
+    let input = fetcher.block(&asked, at, &unnamed()).await.unwrap();
     assert_eq!(
         (input.number, input.hash, input.parent_hash, input.time),
         (100, chain.hash, chain.parent, 1_000)
     );
     assert_eq!((input.reason, input.finalized), (Reason::Fetched, at));
+    let logs = chain.asked("eth_getLogs");
     asked.parent = Some(B256::repeat_byte(0x01));
     assert!(matches!(
-        fetcher.hedged(&asked, at, Reason::Fetched, &hedge).await,
+        fetcher.block(&asked, at, &unnamed()).await,
         Err(FetchError::NotChained { number: 100, .. })
     ));
+    assert_eq!(chain.asked("eth_getLogs"), logs);
 }
 
-/// Spec: SYNC 3.5 (one block fetched on its own: its header, its logs deduplicated and sorted by logIndex, its senders
+/// Spec: SYNC 3.5 (one block's logs, read on their own: the logs deduplicated and sorted by logIndex, its senders
 /// sorted by transaction hash; providers that list logs in another order or repeat one give the same bytes)
 #[test]
 fn one_blocks_answer_normalizes_whatever_its_order() {
     let chain = Chain::new(Vec::new());
-    let header: Header =
-        serde_json::from_value(chain.answer("eth_getBlockByNumber", &json!([]))).unwrap();
     let rpc = |index: u64| -> RpcLog {
         serde_json::from_value(chain.json(&log(BOOK, vec![topics::DEPOSIT], index, 1))).unwrap()
     };
     let senders: BTreeMap<B256, Address> = [(B256::repeat_byte(1), WALLET)].into_iter().collect();
-    let one = normalize::block(&header, &[rpc(0), rpc(1)], &senders);
-    let other = normalize::block(&header, &[rpc(1), rpc(0), rpc(1)], &senders);
+    let one = normalize::block_logs(&[rpc(0), rpc(1)], &senders);
+    let other = normalize::block_logs(&[rpc(1), rpc(0), rpc(1)], &senders);
     assert_eq!(one, other);
-    // header 80, two counts, two logs of one topic and no data, one sender
+    // two counts, two logs of one topic and no data, one sender
     assert_eq!(
         one.len(),
-        80 + 4 + 2 * (20 + 1 + 32 + 4 + 8 + 32 + 4 + 32 + 4) + 4 + 32 + 20
+        4 + 2 * (20 + 1 + 32 + 4 + 8 + 32 + 4 + 32 + 4) + 4 + 32 + 20
     );
 }
 
@@ -607,12 +676,12 @@ async fn a_creation_in_a_named_transaction_costs_two_round_trips() {
             1,
         ),
     ]));
-    let answer = answer(&chain, Some(chain.hash)).await.unwrap();
+    let answer = answer(&chain).await.unwrap();
     assert_eq!(indices(&answer.logs), vec![0, 1]);
     assert_eq!(chain.posts.lock().unwrap().len(), 2);
 }
 
-/// Spec: SYNC 10.4 step 1, EVENTS 2.1 ("Creations of a read": a block's kept logs add a strategy only when its broker
+/// Spec: SYNC 10.4 step 2, EVENTS 2.1 ("Creations of a read": a block's kept logs add a strategy only when its broker
 /// is a clone registered below the block or created in it), 5.5 (a strategy of a contract that only answers as a clone:
 /// no address, its own logs never read)
 #[tokio::test]
@@ -637,26 +706,30 @@ async fn a_blocks_strategy_counts_only_with_a_known_clone() {
         log(OWN, initialized(CLONE), 2, 2),
         log(FLIPS, created(CLONE, OWN), 3, 2),
     ]));
-    let config = DeploymentConfig {
-        flip_factory: Some(FLIPS),
-        ..config()
-    };
+    let mut contracts = contracts();
+    contracts.sources.flip_factories = vec![FlipFactory {
+        address: FLIPS,
+        broker_factory: FACTORY,
+    }];
     let pool = pool(&chain);
-    let fetcher = Fetcher {
-        pool: &pool,
-        config: &config,
-        book_start: 1,
-        logs_bloom: None,
-    };
     let provider = Provider::new(0, Scripted(Arc::clone(&chain)));
-    let request = BlockRequest {
-        watched: BTreeSet::from([CLONE]),
-        ..request(&chain, Some(chain.hash))
+    let block = (chain.number, chain.hash);
+    let watched = Created {
+        clones: [CLONE].into(),
+        ..Created::default()
     };
-    let answer = fetcher.reading().answer(&provider, &request).await.unwrap();
-    assert_eq!(answer.creations, vec![OWN]);
+    let reading = fetcher(&pool, &contracts, 1).reading(None);
+    let answer = reading
+        .answer(&provider, block, (&watched, None))
+        .await
+        .unwrap();
+    let own = Created {
+        strategies: [OWN].into(),
+        ..Created::default()
+    };
+    assert_eq!(answer.creations, own);
     assert_eq!(indices(&answer.logs), vec![1, 2, 3]);
-    assert!(!answer.watched.contains(&LONE));
+    assert!(!answer.watched.strategies.contains(&LONE));
 }
 
 #[path = "block_whole_tests.rs"]

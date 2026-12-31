@@ -30,8 +30,8 @@ Every migration file starts with a line naming its kind, and CI rejects a file w
 - `-- kind: rebuild`: anything else. The image's rebuild epoch is the number of these, and such a migration only runs
   on a new, empty database (SYNC.md 7.7).
 
-Migration `0001` is a `rebuild` migration: it is the first one of a new, empty database. An image's rebuild epoch is
-therefore at least 1.
+Migration `0001` is a `rebuild` migration: it is the first one of a new, empty database. `0009` is another, so the
+rebuild epoch of an image that has it is at least 2.
 
 | Migration | Kind | What it does |
 | --- | --- | --- |
@@ -43,6 +43,7 @@ therefore at least 1.
 | `0006_deployments_imported_block.sql` | additive | `ALTER TABLE deployments ADD COLUMN imported_block bigint NULL` (2.1) |
 | `0007_flip_pair_events.sql` | additive | `CREATE TABLE flip_pair_events` and its indexes (4.9) |
 | `0008_flips_feed.sql` | additive | `CREATE INDEX flips_feed` (4.4), a plain build: `flips` is small |
+| `0009_sources.sql` | rebuild | `CREATE TABLE sources` (3.11), and the six columns of `deployments` that held one router, one BrokerFactory and one FlipStrategyFactory, each with a start block, dropped (2.1); `pool_orders.pair_strategy` and `pair_id` added (3.5); `brokers.factory` added and `brokers.strategy` dropped, `flip_strategies.factory` added, its `UNIQUE (dep, broker)` dropped and the index `flip_strategies_broker` created (3.9); `takes.swap_log_index` added (4.1), and `CREATE TABLE swaps` with its indexes (4.10) |
 
 ## 1. Conventions
 
@@ -73,7 +74,7 @@ Checks on lengths and ranges are written as table `CHECK` constraints. Every col
   redeploy beside the old book, or several chains).
 - **No derivable columns.** A value that follows from other columns of the same row is computed on read: a fill's
   base amount (`units × 10^q`), its quote (`quoteDown(base, tick)`), a market version's C (from the market's K and the
-  version's fee, share and number), whether a take is the router's (`taker = deployments.router`).
+  version's fee, share and number), whether a take is a router's (`flows_known IS NOT NULL`, 4.1).
 - **No unique keys on history.** A batch commits atomically with a compare-and-set of the cursor and nothing below the
   cursor is ever written again (SYNC.md 6), so a history row cannot be written twice. History tables have no primary
   key. Their rows are identified by `(dep, block_number, log_index, sub_index[, seq])`, except:
@@ -97,6 +98,7 @@ Checks on lengths and ranges are written as table `CHECK` constraints. Every col
 | `batch_updates.kind` | 0 post, 1 replace, 2 modify, 3 cancel, 4 claim (the event's kind) |
 | `order_events.kind` | 0 claim, 1 cancel, 2 modify, 10 batch_post, 11 batch_replace, 12 batch_modify, 13 batch_cancel, 14 batch_claim |
 | `broker_transfers.direction` | 0 deposit (owner → book), 1 withdrawal (book → owner) |
+| `sources.role` | 0 router, 1 broker_factory, 2 flip_factory |
 
 The API returns the names, never the codes (API.md 1.2).
 
@@ -118,12 +120,6 @@ CREATE TABLE deployments (
   chain_id                  bigint   NOT NULL,
   book                      bytea    NOT NULL CHECK (octet_length(book) = 20),
   book_start_block          bigint   NOT NULL,
-  router                    bytea    NULL CHECK (octet_length(router) = 20),
-  router_start_block        bigint   NULL,
-  broker_factory            bytea    NULL CHECK (octet_length(broker_factory) = 20),
-  broker_factory_start_block bigint  NULL,
-  flip_factory              bytea    NULL CHECK (octet_length(flip_factory) = 20),
-  flip_factory_start_block  bigint   NULL,
   history_from_block        bigint   NOT NULL,   -- the first block whose history rows exist (STATE.md 8.6)
   history_from_time         timestamptz NOT NULL, -- every block after this time has its history rows
   imported_block            bigint   NULL,       -- 0006: the snapshot's block of an import; null: from the book's start
@@ -132,13 +128,9 @@ CREATE TABLE deployments (
 );
 ```
 
-Written once, at the first start with a chain's config (SYNC.md 7.1). `dep` is assigned as `max(dep) + 1`. At every
-start the config's sources are compared with the row: any difference in an address or a start block pauses that
-deployment with the reason `config_changed` (unless it is already paused for a reason other than `rpc_unavailable`,
-which it keeps), the others running on, until an operator runs `resync-chain` (SYNC.md 7.4), which deletes the
-deployment's rows and writes the row anew, or until the config's sources are set back to the row's: the next start then
-lifts the pause by itself, and so does `unpause`, which refuses it while they differ (SYNC.md 7.3, 7.4). Each optional
-source's address and start block are both null or both set.
+Written once, at the first start with a chain's config (SYNC.md 7.1). `dep` is assigned as `max(dep) + 1`. The row
+names the deployment, a book on a chain. The other contracts whose logs it reads are state, which a block can change:
+`sources` (3.11).
 
 `generation` tells two lives of one `dep` apart: `resync-chain` deletes the row and writes it anew, so `dep` may be
 reused but the generation never is. The API compares it with the in-memory view (API.md 1.3) and reports it.
@@ -454,10 +446,13 @@ CREATE TABLE pool_orders (
   last_fill_sub_index integer NULL,
   last_fill_time    timestamptz NULL,                   -- that Take's block time and transaction, kept here so no
   last_fill_tx      bytea    NULL CHECK (octet_length(last_fill_tx) = 32),  -- takes row is needed for them
+  pair_strategy     bytea    NULL CHECK (octet_length(pair_strategy) = 20),  -- 0009: the Flip to Make pair the order
+  pair_id           bigint   NULL,                      -- 0009: was placed for (EVENTS.md 5.6), uint32; null: none
   PRIMARY KEY (dep, market_id, version, pos, incarnation),
   FOREIGN KEY (dep, market_id, version) REFERENCES market_versions,
   CHECK ((queue_block IS NULL) = (queue_log_index IS NULL) AND (queue_block IS NULL) = (queue_sub_index IS NULL)),
   CHECK ((svt_best_tick IS NULL) = (svt_walk_base IS NULL)),
+  CHECK ((pair_strategy IS NULL) = (pair_id IS NULL)),
   CHECK ((status IN (3, 4)) = (closed_block IS NOT NULL)),
   CHECK ((filled_total > 0) = (last_fill_block IS NOT NULL)
          AND (last_fill_block IS NULL) = (last_fill_log_index IS NULL)
@@ -480,6 +475,8 @@ CREATE INDEX pool_orders_owner_closed ON pool_orders (dep, owner, closed_block D
 - `svt_walk_quote_num / 10^svt_walk_quote_exp` is the exact walk quote (a decimal fraction: every price is a decimal,
   OI notation); ALGORITHMS.md 8.2 defines it.
 - The latest incarnation of a position: `ORDER BY incarnation DESC LIMIT 1` on the primary key.
+- `pair_strategy` and `pair_id` name the pair an order was placed for (EVENTS.md 5.6, "An order's pair"). A read of a
+  fill, a claim or a cancel finds its order's pair here, by the primary key.
 
 ### 3.6 batch_orders
 
@@ -604,12 +601,12 @@ CREATE TABLE brokers (
   clone           bytea    NOT NULL CHECK (octet_length(clone) = 20),
   owner           bytea    NOT NULL CHECK (octet_length(owner) = 20),
   paused          boolean  NOT NULL,
-  strategy        bytea    NULL CHECK (octet_length(strategy) = 20),
   home_market_id  bigint   NULL,                 -- EVENTS.md 7.5
   home_tick       integer  NULL,                 -- the home-setting record's placed tick (EVENTS.md 7.5)
   unknown_transfers integer NOT NULL CHECK (unknown_transfers >= 0),  -- rows with attributed = false (EVENTS.md 7.4)
   created_block   bigint   NOT NULL,
   created_time    timestamptz NOT NULL,
+  factory         bytea    NOT NULL CHECK (octet_length(factory) = 20),  -- 0009: the BrokerFactory that made it
   PRIMARY KEY (dep, clone)
 );
 CREATE INDEX brokers_owner ON brokers (dep, owner);
@@ -651,10 +648,11 @@ CREATE TABLE flip_strategies (
   retired_flips         bigint   NOT NULL,       -- the flips of its cancelled pairs (ALGORITHMS.md 11.4)
   retired_round_trips   bigint   NOT NULL,       -- and their round trips, each pair's at its PairCancelled
   created_block         bigint   NOT NULL,
+  factory               bytea    NOT NULL CHECK (octet_length(factory) = 20),  -- 0009: the FlipStrategyFactory
   PRIMARY KEY (dep, strategy),
-  UNIQUE (dep, broker),
   FOREIGN KEY (dep, broker) REFERENCES brokers
 );
+CREATE INDEX flip_strategies_broker ON flip_strategies (dep, broker);   -- 0009
 
 CREATE TABLE flip_pairs (
   dep           smallint NOT NULL REFERENCES deployments,
@@ -689,10 +687,11 @@ deployment's included: they are state, so the snapshot carries them). A row exis
 transfer of the token. Its values are null until the clone has a home market, and stay null for a token that is
 neither the home market's base nor its quote (ALGORITHMS.md 11.2).
 
-A strategy's broker is a registered clone, whose `brokers.strategy` names the strategy (EVENTS.md 5.5); its `owner`
-is the one `StrategyCreated` logged. `flip_pairs` holds a strategy's live pairs; a cancelled pair's row is deleted and
-its counts go to the strategy's `retired_flips` and `retired_round_trips`, so no count is lost. `flip_leg_bindings` is
-the strategy's record of which pair's leg it last rested in a position, never deleted (EVENTS.md 5.6).
+A strategy's broker is a registered clone, which may have several strategies (EVENTS.md 5.5); its `owner` is the one
+`StrategyCreated` logged. `factory` is the emitter of the log that registered the row (EVENTS.md 2.1). `flip_pairs`
+holds a strategy's live pairs; a cancelled pair's row is deleted and its counts go to the strategy's `retired_flips` and
+`retired_round_trips`, so no count is lost. `flip_leg_bindings` is the strategy's record of which pair's leg it last
+rested in a position, never deleted (EVENTS.md 5.6).
 
 ### 3.10 Seeds and carries of an imported deployment
 
@@ -731,6 +730,27 @@ CREATE TABLE mismatch_carry (
 - `mismatch_carry`: the clones with an `account_mismatches` row (4.8) before the snapshot's block (ALGORITHMS.md 11.3).
 - These tables are written once, at the import, so they are not part of the undo of any block.
 
+### 3.11 sources
+
+The contracts beside the book whose logs the deployment reads and applies, `BookState.sources` (STATE.md 2; EVENTS.md
+1.1), migration `0009`:
+
+```sql
+CREATE TABLE sources (
+  dep             smallint NOT NULL REFERENCES deployments,
+  role            smallint NOT NULL CHECK (role IN (0, 1, 2)),    -- 1.3
+  place           integer  NOT NULL CHECK (place >= 0),           -- its place in the role's list, from 0; the last is current
+  address         bytea    NOT NULL CHECK (octet_length(address) = 20),
+  broker_factory  bytea    NULL CHECK (octet_length(broker_factory) = 20),  -- of a FlipStrategyFactory: whose clones it serves
+  PRIMARY KEY (dep, role, place),
+  CHECK ((role = 2) = (broker_factory IS NOT NULL))
+);
+```
+
+One row for each entry of the three lists, the places of a role 0, 1, 2, ... with no gap. The first start writes them
+(SYNC.md 7.1), or the import (STATE.md 8.3), and a block that changes the lists the rows that differ (STATE.md 6.1). No
+unique key holds an address to one row: the upserts of a new order would pass through two rows of one address.
+
 ## 4. History
 
 ### 4.1 takes
@@ -744,7 +764,7 @@ CREATE TABLE takes (
   tx_hash       bytea    NOT NULL,
   market_id     bigint   NOT NULL,
   version       integer  NOT NULL,
-  taker         bytea    NOT NULL,              -- as logged (the router, a clone, a wallet)
+  taker         bytea    NOT NULL,              -- as logged (a router, a clone, a wallet)
   owner         bytea    NOT NULL,              -- EVENTS.md 7.2
   is_buy        boolean  NOT NULL,              -- buyBase
   base          numeric(78,0) NOT NULL,         -- baseAmount
@@ -753,10 +773,12 @@ CREATE TABLE takes (
   fill_count    integer  NOT NULL,
   first_tick    integer  NOT NULL,
   last_tick     integer  NOT NULL,
-  in_from       bytea    NULL,                  -- router takes (EVENTS.md 7.3): the paying wallet; the router = native ETH in
-  out_to        bytea    NULL,                  -- the address delivered to; the router = unwrapped to ETH
+  in_from       bytea    NULL,                  -- router takes (EVENTS.md 7.3): the paying wallet; the taker = native ETH in
+  out_to        bytea    NULL,                  -- the address delivered to; the taker = unwrapped to ETH
   flows_known   boolean  NULL,                  -- not null exactly on router takes
-  CHECK (flows_known IS NOT FALSE OR (in_from IS NULL AND out_to IS NULL))
+  swap_log_index integer NULL,                  -- router takes: the log_index of the swap they are a part of (4.10)
+  CHECK (flows_known IS NOT FALSE OR (in_from IS NULL AND out_to IS NULL)),
+  CHECK ((flows_known IS NULL) = (swap_log_index IS NULL))
 ) PARTITION BY RANGE (block_time);
 
 CREATE INDEX takes_market ON takes (dep, market_id, block_number DESC, log_index DESC);
@@ -764,6 +786,9 @@ CREATE INDEX takes_owner  ON takes (dep, owner, block_number DESC, log_index DES
 CREATE INDEX takes_tx     ON takes (dep, tx_hash);
 CREATE INDEX takes_pos    ON takes (dep, block_number, log_index);
 ```
+
+**A router's take** is a row whose `flows_known` is not null: queries go by it, not by the routers' addresses, so a row
+stays what it was when the list of routers grows.
 
 `takes_pos` serves the unfiltered take lists, a take found by its position (a fill's, an unclaimed rebate row's last
 fill) and rollback deletes; it replaces a BRIN index here, as `fills_feed` does for `fills`.
@@ -899,8 +924,7 @@ CREATE INDEX flips_feed ON flips (dep, block_number, log_index);   -- migration 
 
 `flips_feed` serves the global feed of fills and flips (API.md 5.2) and rollback deletes. It leaves `flips_block`
 unused, which stays, since no kind of migration drops an index. `flips_strategy` serves a strategy's History rows
-(API.md 6.3), its pairs' round trips (6.7) and the `Flipped` that bound an order's position (EVENTS.md 5.6, "An order's
-pair").
+(API.md 6.3) and its pairs' round trips (6.7).
 
 ### 4.5 wallet_hourly
 
@@ -981,7 +1005,7 @@ CREATE TABLE account_mismatches (
   block_number    bigint   NOT NULL,          -- the batch's last block: its balance read (SYNC.md 5.4)
   block_time      timestamptz NOT NULL,
   batch_from      bigint   NOT NULL,          -- the batch's first block
-  account         bytea    NOT NULL,          -- a registered clone or the router
+  account         bytea    NOT NULL,          -- a registered clone or a listed router
   token_id        bigint   NOT NULL,
   read_before     bigint   NOT NULL,          -- the block of the previous read
   balance_before  numeric(78,0) NOT NULL,     -- A0
@@ -995,8 +1019,9 @@ CREATE INDEX account_mismatches_block ON account_mismatches (dep, block_number D
 
 One row per checked pair whose reconciliation failed (SYNC.md 5.4): `balance_after − balance_before ≠ gross + external`.
 A healthy deployment has none, so any row is an alert and a defect to explain. A clone with a row, or with a
-`mismatch_carry` row from an import (3.10), has its Hosting PnL reported unknown (ALGORITHMS.md 11.3), and a router take
-in a router row's window has its flows reported unknown (ALGORITHMS.md 10.1); both are decided on read.
+`mismatch_carry` row from an import (3.10), has its Hosting PnL reported unknown (ALGORITHMS.md 11.3), and a swap without
+an event, of a take by a router in the window of a row of that router, its two sides (ALGORITHMS.md 10.1); both are
+decided on read. A take's own flows (4.1) and a swap with an event are answered as they are stored.
 
 ### 4.9 flip_pair_events
 
@@ -1033,8 +1058,57 @@ Not partitioned, as `flips` and `broker_transfers` are not: a pair is hosted, am
 often than an order fills, and `drop-history-month` never drops these rows, so a live pair's `hosted` row stays as long
 as the pair (ALGORITHMS.md 11.5). A deployment imported from a snapshot has no row before its `history_from_block`.
 `flip_pair_events_pair` serves a pair's hosting and last update (API.md 6.7), `flip_pair_events_owner` the History rows
-(API.md 6.3) and, with `flips_strategy` (4.4), an order's pair (EVENTS.md 5.6): the `PairSet`s of its maker's strategy,
-by the strategy's owner, and the `Flipped`s of the strategy, in the block that created the order.
+(API.md 6.3).
+
+### 4.10 swaps
+
+One row a trade through a router (EVENTS.md 7.3; ALGORITHMS.md 10.1), its takes the `takes` rows of its block and
+transaction whose `swap_log_index` is its `log_index`; migration `0009`:
+
+```sql
+CREATE TABLE swaps (
+  dep           smallint NOT NULL,
+  block_number  bigint   NOT NULL,
+  log_index     integer  NOT NULL,              -- its event's; without an event, its last take's
+  sub_index     integer  NOT NULL,              -- 0 with an event; without one, its last take's fill_count, above 0
+  block_time    timestamptz NOT NULL,
+  tx_hash       bytea    NOT NULL,
+  sender        bytea    NOT NULL,              -- who sent the trade
+  owner         bytea    NOT NULL,              -- attr(sender)
+  flows_known   boolean  NOT NULL,              -- by the logs; without an event a read asks 4.8 too (ALGORITHMS.md 10.1)
+  token_in      bytea    NULL,                  -- the pay side: null when it is not determined
+  amount_in     numeric(78,0) NULL,
+  native_in     boolean  NULL,
+  payer         bytea    NULL,                  -- null too for native ETH that no log names the sender of
+  token_out     bytea    NULL,                  -- the receive side: null when it is not determined
+  amount_out    numeric(78,0) NULL,
+  native_out    boolean  NULL,
+  recipient     bytea    NULL,                  -- null too for native ETH out without an event, which no log follows
+  kept          numeric(78,0) NULL,             -- of token_out, what stayed with the router; null: no event, or unknown
+  channel       integer  NOT NULL CHECK (channel BETWEEN 0 AND 16777215),   -- 0: none
+  executor      bytea    NULL,                  -- the contract a Traded called; null: no Traded
+  fills_length  bigint   NULL,                  -- the length of the Traded's fills, bytes
+  fills         bytea    NULL,                  -- its first 2,048 bytes, as logged (EVENTS.md 3.2)
+  markets       bigint[] NOT NULL,              -- the markets of its takes, each once, ascending; none without a take
+  CHECK (num_nulls(token_in, amount_in, native_in) IN (0, 3)),
+  CHECK (num_nulls(token_out, amount_out, native_out) IN (0, 3)),
+  CHECK (flows_known OR (token_in IS NULL AND token_out IS NULL)),
+  CHECK (num_nulls(executor, fills_length, fills) IN (0, 3)),
+  CHECK (octet_length(fills) = least(fills_length, 2048))
+);
+CREATE INDEX swaps_owner ON swaps (dep, owner, block_number DESC, log_index DESC, sub_index DESC);
+CREATE INDEX swaps_block ON swaps (dep, block_number);
+```
+
+Tokens are addresses here, not ids: a swap of an executor alone may be of tokens the book has never listed, whose
+metadata no one reads or waits for. `fills` is kept beside the executor's address because that contract alone says what
+form it has and what it is worth: it is read when a swap is shown, of an executor that the reader knows.
+
+Not partitioned, as `flips` and `broker_transfers` are not: a trade is one row however many orders it filled. When
+`drop-history-month` has dropped its takes, no list reaches it any more (SYNC.md 7.4). `swaps_owner` serves the History
+rows (API.md 6.3), whose filters `markets` and the two tokens answer without a look at `takes`: one address, an
+aggregator's contract, can own very many. `swaps_block` serves rollback deletes. It is no BRIN index: the chains' blocks
+stand side by side in the one table, at heights far apart, so that a range of it holds every chain's.
 
 ## 5. Partitions
 
@@ -1087,7 +1161,7 @@ Each batch is one transaction (SYNC.md 6.2), in this order:
 1. `UPDATE chain_cursor SET ... WHERE dep = $1 AND epoch = $mine AND block_number = $expected AND block_hash =
    $expected_hash`; zero rows: roll back and exit (fencing).
 2. `COPY ... FROM STDIN (FORMAT binary)` into `takes`, `fills`, `order_events`, `batch_updates`, `broker_transfers`,
-   `flips`, `flip_pair_events`, `anomalies`, `account_mismatches` (rows of the batch, in position order).
+   `flips`, `flip_pair_events`, `swaps`, `anomalies`, `account_mismatches` (rows of the batch, in position order).
 3. Upserts of the changed state rows, table by table in the order of section 3 (parents before children), each table
    with one multi-row `INSERT ... ON CONFLICT (primary key) DO UPDATE SET <every non-key column> = EXCLUDED.<column>`;
    deletes of removed rows (`pair_defaults`, `fee_pots`).

@@ -330,11 +330,14 @@ async fn an_fz_that_moves_while_a_commit_of_fc_alone_backs_off_waits_for_it() {
             // Fz 21: three failures, and a fourth try held
             h.scripted.set_finality_lag(9);
             until_tries(h, 4).await;
-            // Fz moves to 25 while it is held, once the timer has read its block by number (3.4); the fourth try then
+            // Fz moves to 25 while it is held, once the timer has read it (3.4); the fourth try then
             // fails and backs off 1 to 2 s (2.5): the loop waits for that time, idle, and the fifth try takes Fz 25
-            let read = h.scripted.header_reads(25);
             h.scripted.set_finality_lag(5);
-            until_header_read(h, 25, read).await;
+            crate::support::metrics::until_value(
+                "olobook_chain_finalized_block{chain=\"31337\"}",
+                25.0,
+            )
+            .await;
             let turns = h.turns.load(std::sync::atomic::Ordering::SeqCst);
             sqlx::query("SELECT nextval('fc_go')")
                 .execute(&h.db.pool)
@@ -511,8 +514,8 @@ async fn a_commit_of_fc_alone_whose_commit_fails_is_decided_by_the_durable_fc() 
     assert_eq!(ended.unwrap(), Ended::Cancelled);
 }
 
-/// Spec: SYNC 4.1 (`Fz` is the latest finalized block agreed before the request of 10.4 step 1 for `L` was sent: one
-/// agreed while that request is in flight does not count for `L`'s commit), 3.4 (an `Fz` above the cursor moves no
+/// Spec: SYNC 4.1 (`Fz` is the latest finalized block agreed when the task started to take `L`: one agreed while `L`'s
+/// request is in flight does not count for `L`'s commit), 3.4 (an `Fz` above the cursor moves no
 /// `fc` on its own)
 #[tokio::test]
 async fn the_fz_of_a_commit_is_the_one_agreed_before_its_request() {

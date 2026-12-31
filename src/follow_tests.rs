@@ -11,9 +11,6 @@ pub(super) fn publisher() -> Arc<Publisher> {
     let config = olobook_core::state::DeploymentConfig {
         chain_id: 31_337,
         book: alloy_primitives::Address::repeat_byte(0xb0),
-        router: None,
-        broker_factory: None,
-        flip_factory: None,
     };
     let cursor = olobook_core::state::types::Cursor {
         block: 9,
@@ -31,7 +28,12 @@ pub(super) fn publisher() -> Arc<Publisher> {
         status: CursorStatus::Live,
         chain_head: 9,
     };
-    let state = DeploymentState::new(config, alloy_primitives::Address::ZERO, cursor);
+    let state = DeploymentState::new(
+        config,
+        olobook_core::state::Sources::default(),
+        alloy_primitives::Address::ZERO,
+        cursor,
+    );
     Arc::new(Publisher::new(view, state, 3_600))
 }
 
@@ -104,6 +106,7 @@ pub(super) fn empty_block(publisher: &Publisher, number: u64) -> Incoming {
         number,
         hash,
         time: 1_000 + number,
+        sources: None,
         logs: &[],
         senders: &senders,
     };
@@ -118,6 +121,7 @@ pub(super) fn empty_block(publisher: &Publisher, number: u64) -> Incoming {
         logs: Vec::new(),
         senders,
         tokens: Vec::new(),
+        sources: None,
         book_hash: B256::from(hashes.book.to_be_bytes::<32>()),
         full_hash: B256::from(hashes.full.to_be_bytes::<32>()),
     }))

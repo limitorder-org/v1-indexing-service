@@ -193,11 +193,16 @@ except `/v1/health` and `/v1/live`.
 ```json
 {
   "meta": null,
-  "service": { "version": "0.5.3", "protocolVersion": 1, "reducerVersion": 7, "rebuildEpoch": 1, "snapshotFormat": 1, "role": "writer" },
+  "service": { "version": "0.19.0", "protocolVersion": 1, "reducerVersion": 7, "rebuildEpoch": 2, "snapshotFormat": 1, "role": "writer" },
   "chains": [
     {
       "chainId": 56, "book": "0x1111…", "path": "56",
-      "sources": { "router": "0x2222…", "brokerFactory": "0x3333…", "flipFactory": "0x4444…" },
+      "sources": {
+        "router": "0x5555…", "brokerFactory": "0x3333…", "flipFactory": "0x4444…",
+        "routers": ["0x2222…", "0x5555…"],
+        "brokerFactories": ["0x3333…"],
+        "flipFactories": [ { "address": "0x4444…", "brokerFactory": "0x3333…" } ]
+      },
       "startBlock": 1000000,
       "status": "live", "syncedBlock": 2000000, "finalizedBlock": 1999998, "chainHead": 2000001,
       "pausedReason": null, "progress": null, "command": null,
@@ -207,6 +212,11 @@ except `/v1/health` and `/v1/live`.
   ]
 }
 ```
+
+`sources` are the routers and factories that the state lists at the published view (SYNC.md 7.9), not the
+configuration's: `routers`, `brokerFactories` and `flipFactories` (each with the BrokerFactory whose clones it serves),
+in their order, and the current ones (CONFIG.md 5), `router`, `brokerFactory` and `flipFactory`, each null when there is
+none. `sources` is null while the process holds no state of the deployment.
 
 `status` is `backfill`, `live`, `paused` or `resyncing` (SCHEMA.md 1.3). `progress` is null when the deployment answers
 reads (1.5); else `{ "phase": "starting" }` before its first start commits, while a resync stops it or starts it again
@@ -307,11 +317,11 @@ A pool order or a batch sub-order, one incarnation:
 | `modifications` | number | |
 | `queue` | ordinal or null | |
 | `crossing` | boolean or null | |
-| `flipPending` | boolean | ALGORITHMS.md 7.3: the order is a leg whose fill a flip of its pair would claim now |
+| `flipPending` | boolean | ALGORITHMS.md 7.3: the order is a leg whose fill a flip of a pair would claim now |
 | `savedVsTaking` | SavedVsTaking or null | pool orders with a reference, for `f = filledTotal` |
 | `created` | `{ block, logIndex, subIndex, time, tx }` | |
 | `closed` | `{ block, logIndex, time, open }` or null | the log that ended it; `open` its open amount just before it ended, base wei: `open_before` of its last `order_events` row, the one that ended it (what a cancel returned; 0 for an order paid once filled); null when that row is not held (before `meta.historyFrom`, or in a dropped month) |
-| `pair` | `{ strategy, clone, pairId }` or null | the Flip to Make pair the order is of (EVENTS.md 5.6, "An order's pair"), whether the order or the pair is live or not; null for an order of none and for a batch sub-order. In a deployment imported from a snapshot, an order created up to the import has the live pair whose leg it is, else null (STATE.md 8.6). The legs of the live pairs are 6.7's |
+| `pair` | `{ strategy, clone, pairId }` or null | the Flip to Make pair the order was placed for (EVENTS.md 5.6, "An order's pair"), whether the order or the pair is live or not, in a deployment imported from a snapshot too; null for an order of none and for a batch sub-order. The legs of the live pairs are 6.7's |
 
 ### 3.2 SavedVsTaking
 
@@ -338,7 +348,6 @@ values (`s < 0`, `t < 0`), the same for every `f`.
 | `selfTrade` | boolean | |
 | `rebate` | amount | per fill, ALGORITHMS.md 6 |
 | `pair` | `{ strategy, clone, pairId }` or null | the order's pair (3.1) |
-| `legPair` | `{ strategy, clone, pairId }` or null | the same value as `pair`; removed in the next release |
 
 ### 3.4 Take
 
@@ -348,13 +357,13 @@ values (`s < 0`, `t < 0`), the same for every `f`.
 | `marketId`, `version` | number | |
 | `taker` | address | as logged |
 | `owner` | address | EVENTS.md 7.2 |
-| `viaRouter` | boolean | `taker` is the router |
+| `viaRouter` | boolean | the take is a router take: `taker` is one of the routers the state listed at its block (EVENTS.md 7.3) |
 | `side` | `"buy"`, `"sell"` | |
 | `base`, `quote`, `fee` | amount | |
 | `fillCount`, `firstTick`, `lastTick` | number | |
-| `inFrom` | address or null | router takes (EVENTS.md 7.3): the wallet that paid; the router means native ETH in; null: paid from the router's account, or not known |
-| `outTo` | address or null | router takes: the address the book delivered to; the router means unwrapped to ETH; null: credited to the router's account, or not known |
-| `flowsKnown` | boolean or null | router takes: whether the take's flows are known (ALGORITHMS.md 10.1: read, and not covered by a reconciliation mismatch); when false, `inFrom` and `outTo` are null; null for other takes |
+| `inFrom` | address or null | router takes (EVENTS.md 7.3): the wallet that paid; the take's own router, `taker`, means native ETH in; null: paid from that router's account, or not known |
+| `outTo` | address or null | router takes: the address the book delivered to; the take's own router, `taker`, means unwrapped to ETH; null: credited to that router's account, or not known |
+| `flowsKnown` | boolean or null | router takes: whether the take's flows are known by the logs (EVENTS.md 7.3), whatever the reconciliation found since; when false, `inFrom` and `outTo` are null; null for other takes |
 | `fills` | Fill[] | the first `fills` fills (parameter), in record order; each fill's `cursor` is the take's fill list's (5.2, `take=<block>.<logIndex>`, oldest first), so `after` it pages on through the take's other fills |
 
 ### 3.5 Flip
@@ -369,7 +378,7 @@ transaction.
 | `tx` | hash | |
 | `pair` | `{ strategy, clone, pairId }` | |
 | `owner` | address | the clone's owner |
-| `caller` | address | the address that called the strategy: the router for a flip in a swap's route |
+| `caller` | address | the address that called the strategy: for a flip that a trade through a router ran, the router or the trade's rules |
 | `marketId`, `version` | number | the grown leg's |
 | `fromVersion` | number | the version the paid fills were in, below `version` when the flip moved the pair to the market's current version |
 | `pos`, `incarnation` | number | the grown leg's |
@@ -454,6 +463,7 @@ A `BlockMessage`:
 | `logs` | Log[] | the block's fetched logs, every source, in position order: every log of each transaction that has at least one log other than a `Transfer`, its F8 and F9 `Transfer`s included (the epilogue reads them, EVENTS.md 7.3, 7.4). A transaction whose only fetched logs are `Transfer`s is left out: it changes nothing (EVENTS.md 6) |
 | `senders` | `{ txHash: address }` | the transaction senders the writer read for it (EVENTS.md 7.1) |
 | `tokens` | `[{ tokenId, address, symbol, name, decimals, metadataBlock }]` | the tokens whose records this block changed, each with its metadata as it is after the block: those the block registered, and those registered before whose metadata was read since (SYNC.md 5.3). `metadataBlock` is the block the metadata was read at, null until it is, and the token then comes again in a later block's message; `symbol`, `name` and `decimals` are each null when not read yet, unreadable or not agreed. A client sets each token by its `tokenId` as a change of this block, which a `rollback` of the block undoes. Empty in a block that changes none |
+| `sources` | `{ routers: [address], brokerFactories: [address], flipFactories: [{ address, brokerFactory }] }` or null | the sources the state lists from this block on, whole and in their order, in a block that changes them (SYNC.md 7.9); null in every other. A client sets them before it applies the block's logs, as a change of this block (EVENTS.md 8), and needs none in a configuration of its own |
 | `bookHash`, `fullHash` | hash | STATE.md 9.1, after the block |
 
 A `Log` is the RPC's: `{ address, topics: [hash], data: "0x…", logIndex, txHash, txIndex }`. Clients decode with
@@ -526,9 +536,8 @@ alone are in its History (6.3).
 
 Query: `fills` by the matching index (SCHEMA.md 4.2). With `flips=true`, also `flips` by `flips_feed` (4.4), each from
 the cursor's key up to `limit` rows, then merged by the full key; a flip's `paid` by `order_events_owner` (4.3) in the
-flip's block. Each fill's `pair` is read for its order as for an Order (3.1): the order's creating log from
-`pool_orders`, its maker's strategy from `flip_strategies`, and in that transaction a `PairSet` from
-`flip_pair_events` or a `Flipped` from `flips` (SCHEMA.md 3.5, 4.4, 4.9).
+flip's block. Each fill's `pair` is its order's, `pair_strategy` and `pair_id` of the order's `pool_orders` row by its
+primary key (SCHEMA.md 3.5), the clone being the order's `maker`.
 
 ### 5.3 GET /v1/{chain}/batch-updates
 
@@ -582,7 +591,8 @@ has a book account, an order or a claimable of the owner (an order names both to
 
 Answers `{ meta, "orders": Order[], "next" }`. Open orders come from the published view (every live record of the
 owner, ordered by the key of list 5); closed ones from `pool_orders` and `batch_orders` by the `*_owner_closed`
-indexes (SCHEMA.md 3.5, 3.6), merged by the key of list 6. Each pool order's `pair` is read as a fill's (5.2).
+indexes (SCHEMA.md 3.5, 3.6), merged by the key of list 6. Each pool order's `pair` is its own record's, a live one's
+from the published view with the rest of it, a closed one's from its row.
 
 ### 6.3 GET /v1/{chain}/accounts/{owner}/history
 
@@ -609,7 +619,7 @@ newest first by their full key:
 | `rebate` | amount | fill (per fill), claim (`maker_part`), batch_settle (the call's `maker_part`) |
 | `orders` | number | batch_settle: its sub-orders with fills settled |
 | `take` | Take | market, and each part of swap |
-| `swap` | `{ sender, flowsKnown, tokenIn, amountIn, payer, nativeIn, tokenOut, amountOut, recipient, nativeOut, takes: Take[] }` (ALGORITHMS.md 10.1: each side's fields null when not determined) | swap |
+| `swap` | `{ sender, flowsKnown, tokenIn, amountIn, payer, nativeIn, tokenOut, amountOut, recipient, nativeOut, kept, channel, executor, takes: Take[] }` (ALGORITHMS.md 10.1: each side's fields null when not determined, `recipient` also for native ETH out of a swap without an event, and `amountOut` `"0"` when all of the output stayed with the router; `kept` an amount of `tokenOut` or null: what of the output stayed in the router's book account by the trade's rules, `"0"` for nothing, null without an event and when the logs do not tell; `channel` 0 for none; `takes` in log order, `[]` for a swap of its executor alone). `executor` is `{ address, fillsLength, fills }`, the contract the trade called and what it answered, its length in bytes and its first 2,048 bytes as `0x…` (EVENTS.md 3.2), or null. Anybody can name an executor of their own: `fills` is for a client that knows the address, and so the form | swap |
 | `pair` | `{ strategy, clone, pairId }` or null | fill, claim, cancel (the order's, 3.1), flip, and the four `pair_*` kinds |
 | `flip` | `{ caller, fromVersion, grownBy, legAmount, roundTrip }` (EVENTS.md 5.6: `grownBy` what the flip added to the leg, `legAmount` the leg's stored amount after it, base wei; `fromVersion` the version its fills were in) | flip |
 | `legs` | `{ bidPos, askPos, bidTick, askTick, bidAmount, askAmount }` (EVENTS.md 5.6: the amounts after a `PairSet`, before the cancels for `pair_cancelled`, base wei) | the four `pair_*` kinds |
@@ -621,7 +631,9 @@ The kinds `flip`, `batch_settle` and the four `pair_*` are ALGORITHMS.md 10's Fl
 `moved` and `cancelled` (EVENTS.md 5.6).
 
 **Filters.** A row with a market matches `market` or the pair when its market does. A swap row matches when one of
-its takes does. `kinds` keeps the rows of the kinds named.
+its takes does, by the markets its row holds, and the pair also when the swap's own two tokens are the pair's, either
+way round, shown or hidden by a mismatch (SCHEMA.md 4.10; ALGORITHMS.md 10.1): so a swap without a take, which has no
+market, is found by its tokens. `kinds` keeps the rows of the kinds named.
 
 **Query.** Seven sources, each read from the cursor's key down by its index with the filters applied, then merged
 by the full key:
@@ -630,13 +642,13 @@ by the full key:
 | --- | --- | --- |
 | `fills` with `owner` = the owner | `fills_owner` | Fill; `tx` from its take (`takes_pos`) |
 | `order_events` with `owner` = the owner, kinds 0 to 2 | `order_events_owner` | Claim, Cancel |
-| `takes` with `owner` = the owner, `taker ≠ router` | `takes_owner` | Market order |
-| `takes` with `owner` = the owner, `taker = router`, only the last router take of each transaction | `takes_owner` | Swap; its other takes by `takes_tx` |
+| `takes` with `owner` = the owner, `flows_known` null | `takes_owner` | Market order |
+| `swaps` with `owner` = the owner | `swaps_owner` | Swap; its takes by `takes_tx`, those of its `swap_log_index`, and, of swaps without an event, the `account_mismatches` rows of their routers whose window meets the page's blocks (ALGORITHMS.md 10.1) |
 | `flips` of each strategy of the owner (the published view's strategies whose `owner` is the owner) | `flips_strategy` | Flip |
 | `batch_updates` with `owner` = the owner, each with an `order_events` row of `filled_paid > 0` | `batch_updates_owner` | Batch settle; its sub-orders, base and quote from the call's `order_events` rows (`(dep, block_number, log_index)`) |
 | `flip_pair_events` with `owner` = the owner | `flip_pair_events_owner` | the four `pair_*` kinds |
 
-A swap row stands at its transaction's last router take. Its earlier takes are never read as rows of their own, so a
+A swap row stands at its event, or, without one, at its last take. Its takes are never read as rows of their own, so a
 cursor at a swap row continues below the whole swap. A Take in a row (`take`, and each of a swap's `takes`) carries
 its first 10 fills, 5.1's default. The `pair` of a fill, claim or cancel row, and of each fill in a Take, is its
 order's, read as a fill's in the feed (5.2).
@@ -697,9 +709,11 @@ and settled second [product]. Each group has its own order and is read on its ow
 
 ### 6.5 GET /v1/{chain}/accounts/{owner}/brokers
 
-Answers `{ meta, "brokers": [Broker] }`, the owner's clones: `{ clone, paused, createdBlock, createdTime, homeMarketId,
-strategy: { address, policy: { enabled, minEligibleFilled } } | null, delegates:
-[{ who, generation, expiry, actions, allMarkets, retired, marketPermissions: { "<id>": bool } }] }`.
+Answers `{ meta, "brokers": [Broker] }`, the owner's clones: `{ clone, factory, paused, createdBlock, createdTime,
+homeMarketId, strategies: [{ address, factory, policy: { enabled, minEligibleFilled } }], delegates:
+[{ who, generation, expiry, actions, allMarkets, retired, marketPermissions: { "<id>": bool } }] }`. `factory` is the
+BrokerFactory that made the clone, or the FlipStrategyFactory that made the strategy; `strategies` are the clone's, by
+address, `[]` for none.
 
 ### 6.6 GET /v1/{chain}/hostings/{clone}
 
@@ -708,8 +722,8 @@ strategy: { address, policy: { enabled, minEligibleFilled } } | null, delegates:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `clone`, `owner`, `strategy` | address | |
-| `policy` | as 6.5 | |
+| `clone`, `owner` | address | |
+| `strategies` | `[{ address, factory, policy, flips, roundTrips }]` | the clone's strategies, at least one, in 6.5's order; `policy` as 6.5; `flips` and `roundTrips` the strategy's own (ALGORITHMS.md 11.4) |
 | `homeMarketId` | number or null | EVENTS.md 7.5 |
 | `mid` | rational (36 places) or null | the home market's mid now |
 | `value` | amount or null | 11.1, home market's quote wei |
@@ -717,13 +731,14 @@ strategy: { address, policy: { enabled, minEligibleFilled } } | null, delegates:
 | `deposited`, `withdrawn` | `[{ tokenId, amount, valueQuote }]` | lifetime totals per token, from `hosting_totals` (ALGORITHMS.md 11.2; `valueQuote` null before the home market, for a token not of it, and when it does not fit 256 bits) |
 | `unknownTransfers` | number | transfers that may or may not be the clone's (EVENTS.md 7.4); above 0, `pnl` is null |
 | `transfers` | `[{ cursor, block, logIndex, time, tx, tokenId, direction, amount, attributed, valueQuote }]` | newest first, paged (1.6, list 9); from `meta.historyFrom` on (the totals cover every transfer, before it too). `valueQuote` is null for a transfer made before the home market (valued in the totals when it was set) and for one not attributed |
-| `flips`, `roundTrips` | number | lifetime counts over the strategy's pairs, from the state, flips before an import included (ALGORITHMS.md 11.4) |
+| `flips`, `roundTrips` | number | the sums of its strategies': lifetime counts over their pairs, from the state, flips before an import included (ALGORITHMS.md 11.4) |
 
 ### 6.7 GET /v1/{chain}/accounts/{owner}/pairs
 
-The owner's live Flip to Make pairs: the live pairs (EVENTS.md 5.6) of its clones' strategies. Query: `market`
-(number, optional: one market's). Answers `{ meta, "pairs": [Pair] }`, by clone, then pair id; not paged (a strategy's
-live pairs are state, as its brokers are, 6.5):
+The owner's live Flip to Make pairs: the live pairs (EVENTS.md 5.6) of every strategy of its clones. Query: `market`
+(number, optional: one market's). Answers `{ meta, "pairs": [Pair] }`, by clone, then strategy address, then pair id,
+each ascending (a pair id is its strategy's own: two strategies both have a pair 0); not paged (a strategy's live pairs
+are state, as its brokers are, 6.5):
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -731,17 +746,17 @@ live pairs are state, as its brokers are, 6.5):
 | `pairId` | number | |
 | `marketId`, `version` | number | the version the pair lives in |
 | `bidPos`, `askPos`, `bidTick`, `askTick` | number | |
-| `bid`, `ask` | Order or null | the pair's leg on that side (EVENTS.md 5.6, "Pairs and legs"), an Order (3.1) with one more field, `storedAmount` (amount or null: ALGORITHMS.md 11.5); null when that leg is empty. Its `pair` is the order's own (3.1): null for an order the clone placed itself where the leg would rest |
+| `bid`, `ask` | Order or null | the pair's leg on that side (EVENTS.md 5.6, "Pairs and legs"), an Order (3.1) with one more field, `storedAmount` (amount or null: ALGORITHMS.md 11.5); null when that leg is empty. Its `pair` is the order's own (3.1): null for an order the clone placed itself where the leg would rest, and another pair for one that a second strategy of the clone rested there, which is then listed under both pairs, as each contract takes it for its leg (ALGORITHMS.md 7.3) |
 | `flips` | `{ bid, ask }` | its `Flipped` logs that grew its bid leg and its ask leg, over its life (ALGORITHMS.md 11.4) |
 | `roundTrips` | number | `min(bid, ask)` of `flips` |
 | `roundTrips24h` | number or null | its round trips in the last 24 hours (ALGORITHMS.md 11.4); null unless covered (ALGORITHMS.md 1.5) |
 | `hosted` | `{ block, time, tx, bidAmount, askAmount }` or null | its hosting (ALGORITHMS.md 11.5): the `hosted` row's log, and its legs' amounts then, base wei; null when that row is not held |
 | `updatedTime` | number or null | its last update (ALGORITHMS.md 11.5): the time of its newest `updated` row, null when none is held |
 
-Query: the strategies, their live pairs and their legs from the published view; `roundTrips24h` from `flips` by
-`flips_strategy`; a leg's stored amount from its record's `modify` rows by `order_events_pool`; `hosted` and
-`updatedTime` from `flip_pair_events` by `flip_pair_events_pair` (SCHEMA.md 4.3, 4.4, 4.9); each leg's `pair` as an
-Order's (5.2).
+Query: the strategies, their live pairs and their legs, each leg's `pair` with it, from the published view;
+`roundTrips24h` from `flips` by `flips_strategy`; a leg's stored amount from its record's `modify` rows by
+`order_events_pool`; `hosted` and `updatedTime` from `flip_pair_events` by `flip_pair_events_pair` (SCHEMA.md 4.3, 4.4,
+4.9).
 
 ## 7. Limits
 

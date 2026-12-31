@@ -48,6 +48,8 @@ struct Columns {
     fill_sub: Vec<Option<i32>>,
     fill_time: Vec<Option<i64>>,
     fill_tx: Vec<Option<Vec<u8>>>,
+    pair_strategy: Vec<Option<Vec<u8>>>,
+    pair_id: Vec<Option<i64>>,
 }
 
 fn opt_big(value: Option<u64>, column: &'static str) -> Result<Option<i64>, StoreError> {
@@ -127,6 +129,8 @@ impl Columns {
         self.fill_time
             .push(opt_big(r.last_fill_time, "last_fill_time")?);
         self.fill_tx.push(r.last_fill_tx.map(word));
+        self.pair_strategy.push(r.pair_strategy.map(address));
+        self.pair_id.push(r.pair_id.map(i64::from));
         Ok(())
     }
 }
@@ -163,12 +167,12 @@ pub async fn upsert(
              queue_log_index, queue_sub_index, crossing, svt_best_tick, svt_walk_base, svt_walk_quote_num,
              svt_walk_quote_exp, created_block, created_log_index, created_sub_index, created_tx, created_time,
              closed_block, closed_log_index, closed_time, last_fill_block, last_fill_log_index, last_fill_sub_index,
-             last_fill_time, last_fill_tx)
+             last_fill_time, last_fill_tx, pair_strategy, pair_id)
          SELECT $1, u.m, u.v, u.p, u.i, u.mk, u.ow, u.b, u.t, u.q, u.pt, u.a1::numeric, u.a2::numeric, u.a3::numeric,
                 u.a4::numeric, u.a5::numeric, u.a6::numeric, u.a7::numeric, u.a8::numeric, u.a9::numeric,
                 u.a10::numeric, u.st, u.mo, u.qb, u.ql, u.qs, u.cr, u.sb, u.sw::numeric, u.sn::numeric, u.se,
                 u.cb, u.cl, u.cs, u.ctx, to_timestamp(u.ct), u.xb, u.xl, to_timestamp(u.xt), u.fb, u.fl, u.fs,
-                to_timestamp(u.ft), u.ftx
+                to_timestamp(u.ft), u.ftx, u.ps, u.pi
            FROM UNNEST($2::bigint[], $3::integer[], $4::bigint[], $5::integer[], $6::bytea[], $7::bytea[],
                        $8::boolean[], $9::integer[], $10::smallint[], $11::integer[], $12::text[], $13::text[],
                        $14::text[], $15::text[], $16::text[], $17::text[], $18::text[], $19::text[], $20::text[],
@@ -176,16 +180,17 @@ pub async fn upsert(
                        $27::boolean[], $28::integer[], $29::text[], $30::text[], $31::smallint[],
                        $32::bigint[], $33::integer[], $34::integer[], $35::bytea[], $36::bigint[], $37::bigint[],
                        $38::integer[], $39::bigint[], $40::bigint[], $41::integer[], $42::integer[], $43::bigint[],
-                       $44::bytea[])
+                       $44::bytea[], $45::bytea[], $46::bigint[])
              AS u(m, v, p, i, mk, ow, b, t, q, pt, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, st, mo, qb, ql, qs, cr,
-                  sb, sw, sn, se, cb, cl, cs, ctx, ct, xb, xl, xt, fb, fl, fs, ft, ftx)
+                  sb, sw, sn, se, cb, cl, cs, ctx, ct, xb, xl, xt, fb, fl, fs, ft, ftx, ps, pi)
          ON CONFLICT (dep, market_id, version, pos, incarnation) DO UPDATE SET
            (maker, owner, is_bid, tick, q, placed_tick, placed_amount, open, unclaimed, filled_total, claimed_total,
             proceeds_base_total, proceeds_quote_total, refunded_base_total, refunded_quote_total, maker_part_total,
             status, modifications, queue_block, queue_log_index, queue_sub_index, crossing, svt_best_tick,
             svt_walk_base, svt_walk_quote_num, svt_walk_quote_exp, created_block, created_log_index,
             created_sub_index, created_tx, created_time, closed_block, closed_log_index, closed_time,
-            last_fill_block, last_fill_log_index, last_fill_sub_index, last_fill_time, last_fill_tx) =
+            last_fill_block, last_fill_log_index, last_fill_sub_index, last_fill_time, last_fill_tx, pair_strategy,
+            pair_id) =
            (EXCLUDED.maker, EXCLUDED.owner, EXCLUDED.is_bid, EXCLUDED.tick, EXCLUDED.q, EXCLUDED.placed_tick,
             EXCLUDED.placed_amount, EXCLUDED.open, EXCLUDED.unclaimed, EXCLUDED.filled_total, EXCLUDED.claimed_total,
             EXCLUDED.proceeds_base_total, EXCLUDED.proceeds_quote_total, EXCLUDED.refunded_base_total,
@@ -195,7 +200,8 @@ pub async fn upsert(
             EXCLUDED.svt_walk_quote_exp, EXCLUDED.created_block, EXCLUDED.created_log_index,
             EXCLUDED.created_sub_index, EXCLUDED.created_tx, EXCLUDED.created_time, EXCLUDED.closed_block,
             EXCLUDED.closed_log_index, EXCLUDED.closed_time, EXCLUDED.last_fill_block, EXCLUDED.last_fill_log_index,
-            EXCLUDED.last_fill_sub_index, EXCLUDED.last_fill_time, EXCLUDED.last_fill_tx)",
+            EXCLUDED.last_fill_sub_index, EXCLUDED.last_fill_time, EXCLUDED.last_fill_tx, EXCLUDED.pair_strategy,
+            EXCLUDED.pair_id)",
         dep, &c.market, &c.version, &c.pos, &c.incarnation, &c.maker, &c.owner, &c.is_bid, &c.tick, &c.q,
         &c.placed_tick, placed, open, unclaimed, filled, claimed, pb, pq, rb, rq, part, &c.status, &c.modifications,
         &c.queue_block as &[Option<i64>], &c.queue_log as &[Option<i32>], &c.queue_sub as &[Option<i32>],
@@ -205,6 +211,7 @@ pub async fn upsert(
         &c.closed_block as &[Option<i64>], &c.closed_log as &[Option<i32>], &c.closed_time as &[Option<i64>],
         &c.fill_block as &[Option<i64>], &c.fill_log as &[Option<i32>], &c.fill_sub as &[Option<i32>],
         &c.fill_time as &[Option<i64>], &c.fill_tx as &[Option<Vec<u8>>],
+        &c.pair_strategy as &[Option<Vec<u8>>], &c.pair_id as &[Option<i64>],
     )
     .execute(&mut *conn)
     .await?;

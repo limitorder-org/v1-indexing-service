@@ -13,14 +13,14 @@ tools/probe/run.sh <deployment>
 
 The deployment is a `[probe.<name>]` table of the deployments file, `tools/deployments.toml` or the file
 `OLOBOOK_DEPLOYMENTS` names (`tools/deployments.rs`): its chain, its contracts (only the book is read), how long the
-heads are waited for and how deep the state is read (below). `tools/deployments.example.toml` has `ethereum`,
-`robinhood` and `base`, with placeholder contracts. The script builds the probe, checks the deployment
-(`probe --deployment`), and only then asks for each provider's `rpc_http` URL and `rpc_ws` URL, in `rpc_http`'s order
-(provider 0 first, the index the service's logs and
-`/v1/info` use), with a hidden prompt: paste each and press Enter. An empty `rpc_http` URL ends the list; an empty
-`rpc_ws` URL is a provider without a WebSocket. Before the prompts it turns tracing off (`set +x`) and drops any
-`OLOBOOK_PROBE_HTTP_<i>` or `OLOBOOK_PROBE_WS_<i>` the calling shell had, so that only the URLs typed are probed. The
-report goes to stdout, the prompts and the progress to stderr, so
+heads are waited for, how deep the state is read and how long the pushes are watched (below).
+`tools/deployments.example.toml` has `ethereum`, `robinhood` and `base`, with placeholder contracts. The script builds
+the probe, checks the deployment (`probe --deployment`), and only then asks for each provider's `rpc_http` URL and
+`rpc_ws` URL, in `rpc_http`'s order (provider 0 first, the index the service's logs and `/v1/info` use), with a hidden
+prompt: paste each and press Enter. An empty `rpc_http` URL ends the list; an empty `rpc_ws` URL is a provider without a
+WebSocket. Before the prompts it turns tracing off (`set +x`) and drops any `OLOBOOK_PROBE_HTTP_<i>` or
+`OLOBOOK_PROBE_WS_<i>` the calling shell had, so that only the URLs typed are probed. The report goes to stdout, the
+prompts and the progress to stderr, so
 
 ```bash
 set -o pipefail; tools/probe/run.sh ethereum | tee target/probe-ethereum.txt
@@ -30,11 +30,12 @@ keeps the report, which holds no URL (below). It exits 0 when no check failed, 1
 Behind `| tee`, the exit code is the probe's only with `pipefail` set (`set -o pipefail` in bash and zsh, as above;
 zsh also has `setopt pipefail`); the report's last line, `result: ...`, says the same in any case.
 
-The providers are probed at the same time, so a run takes as long as its slowest provider. A provider that answers takes
-well under a minute: its unknown block check pauses 3 s and asks again when a block above its head draws an error that
-says nothing of the block, its heads check waits for three heads, up to the chain's wait (below), and its canonical
-heads check reads them 3 s later. A provider whose HTTP side times out, 30 s a request, takes up to about 12 minutes,
-its unknown block check alone about 6.5: its head, five reads, the pause, five more, and the known block's.
+The providers are probed at the same time, so a run takes as long as its slowest provider, and then the time their
+pushed headers are watched side by side (`watch_secs`, 3 to 5 minutes). Before that, a provider that answers takes well
+under a minute: its unknown block check pauses 3 s and asks again when a block above its head draws an error that says
+nothing of the block, its heads check waits for three heads, up to the chain's wait (below), and its canonical heads
+check reads them 3 s later. A provider whose HTTP side times out, 30 s a request, takes up to about 12 minutes, its
+unknown block check alone about 6.5: its head, five reads, the pause, five more, and the known block's.
 
 The probe itself takes its inputs from the environment only, never from its command line:
 
@@ -59,12 +60,11 @@ The probe itself takes its inputs from the environment only, never from its comm
   at 80 characters, so that no cut can leave part of a key unmatched; the report masks every text again as it prints
   it.
 - **No write.** Every request is a read: over HTTP `eth_chainId`, `eth_blockNumber`, `eth_getBlockByNumber`,
-  `eth_call` (the book's `owner()`, pinned by a block's hash, naming no gas and naming a metadata call's; and code that
-  answers the gas it starts with, that fails, or that burns all its gas, which the call's state override places at an
-  address for that call alone),
-  `web3_clientVersion` and one method no node has
-  (`eth_noSuchMethod`, a fingerprint); over the WebSocket `eth_chainId`, `web3_clientVersion` and `eth_subscribe`
-  (`newHeads`). No transaction.
+  `eth_getLogs`, `eth_call` (the book's `owner()`, pinned by a block's hash, naming no gas and naming a metadata call's;
+  and code that answers the gas it starts with, that fails, or that burns all its gas, which the call's state override
+  places at an address for that call alone), `eth_getCode` of the book and of an address without code,
+  `web3_clientVersion` and one method no node has (`eth_noSuchMethod`, a fingerprint); over the WebSocket `eth_chainId`,
+  `web3_clientVersion` and `eth_subscribe` (`newHeads`). No transaction.
 
 ## The checks
 
@@ -75,21 +75,28 @@ provider sent them (masked), counts and timings.
 | --- | --- | --- | --- | --- |
 | `chain id` | `eth_chainId` over HTTP | the chain's | another chain's, or no answer (SYNC.md 3.2) | |
 | `unknown block` | `eth_getBlockByNumber` of 5 blocks far above the provider's head (its head + 2^32 and on), as the per-block fetch asks a block a provider has not reached (SYNC.md 10.4 step 1), then of the block 5 below its head | each block above its head answered `null` or with an error SYNC.md 2.5 reads as not found, the known block with its header: a hedged ask then goes to a provider that has named the block at once (SYNC.md 10.4, "Hedged asks") | | an answer above its head that is neither (a rate limit, an overload, a timeout, a gateway's HTTP status, method not found), asked again 3 s later and still so: such a provider's reads of a block it lacks wait for `live.fetch_hedge_ms`; a header for a block above its head; or the known block answered with an error: the errors may then not be about the block. The evidence gives the counts and the known block's answer first, then every distinct error, masked, its `0x` hex runs of 8 digits or more written `0x..`, and cut at 80 characters |
+| `unknown hash` | `eth_getLogs` of the book by a hash that no block has, 30 times alone and 30 in a batch beside the latest header, each hash another | every answer an error SYNC.md 2.5 reads as not found | an answer that is a list: the service would take a block the provider does not have yet for one without logs (SYNC.md 10.4) | an answer that says nothing of the block (a rate limit, a plan's limit), asked again once 3 s later |
 | `batches` | a JSON-RPC batch of two calls (SYNC.md 2.5) | an array with each call's result | | refused (an HTTP 4xx other than 429, or no array): the service sends that provider's calls as single requests for 10 minutes, then tries a batch again, the wait doubling up to an hour while it is refused, one round trip each; an array with errors or without a call's answer: no refusal, so the service keeps batching and retries those calls, and its batched reads of the provider fail; no answer (a 429, a 5xx, a timeout): retried by the service, unknown to the probe |
 | `finality tags` | `eth_getBlockByNumber` of `safe` and `finalized`, then of `latest` (SYNC.md 3.4) | both answered a header at or below the head; the evidence says which blocks, and how many blocks and seconds each is behind the head | | either answered `null`, an error or a block above the head: a `finality` tag that names it reads that provider's latest block less the depth instead, 64 for a tag; a `finality` depth reads no tag (SYNC.md 3.4) |
 | `state depth` | `eth_call` of the book's `owner()` pinned by the hash of the block the chain's depth (below) below the provider's head, where the verification reads the state (STATE.md 9.2; SYNC.md 3.3, "Pinning"), then the same at the block 5 below its head | the deep call answered | the deep call failed and the recent one answered: it does not keep the state that far back, so a verification against it would end without a verdict | both failed: the errors may not be about the state |
+| `code by hash` | at the block 5 below its head, pinned by its hash: `eth_getCode` of the book and of `0x5a5a…5a`; then of the book at the hash `0x5a5a…5a` of no block (SYNC.md 7.9: a start whose configuration names a new router or factory lists it when it has no code) | the book's code, none for the other address, an error for the hash of no block | anything else: an empty answer for a contract, or for a block the provider lacks, would list an address whose past was never read | the block itself was not read |
 | `metadata gas` | at the block 5 below its head, pinned by its hash: `eth_call` of the book's `owner()` naming 30,000,000 gas, as a token's metadata call names it (SYNC.md 5.3), then a call naming the same of code (`GAS`, returned) its state override places at `0x5a5a…5a` | both answered, the second with 29,000,000 gas or more; the evidence says how much | the first failed and the same naming no gas answered: the provider refuses the gas, so a token's metadata call gets no answer from it, and the token stays pending | the call starts with less (a cap the provider lowers the gas to, or a fee for its data taken out of it, as an L1 fee), the override is not supported, or both calls failed: a metadata call may then run with less gas on it than on the others |
 | `execution failures` | at the same block, three calls naming that gas of code its state override places at `0x5a5a…5a`: one that reverts with no data (`PUSH1 0 PUSH1 0 REVERT`), one that reverts with a word of data, one that runs `INVALID` | each answered with an error the service reads as a failure in execution (SYNC.md 5.3: code 3, or a message of a revert or a halt); the evidence gives each error, masked | one answered with another error: the service would take a token whose call fails so for no answer from this provider, and with too few others the token would stay pending through all its tries (SYNC.md 5.3) | one answered as a success, or no state override (the `metadata gas` check's code first): the failures are not asked |
 | `metadata time` | at the same block, a call naming that gas of code its state override places at `0x5a5a…5a` that burns all of it, a loop of `KECCAK256`, timed beside one that burns nothing | it ended out of gas, or with another error the service reads as a failure in execution: the provider runs the most a token's metadata call can ask of it within its own time limit (SYNC.md 5.3). The evidence gives both times, a round trip in each: a time near a limit the provider documents is worth a look | | the provider stopped it before with another error, such as geth's `execution aborted (timeout = 5s)`, whose text and time show its own limit, or gave no answer within the service's 30 s (SYNC.md 2.5): a token whose call takes that long has no answer from this provider; answered as a success; or no state override: the time is not taken |
 | `ws chain id` | `eth_chainId` over the WebSocket | the chain's | another chain's, or no connection: the service closes it (SYNC.md 3.2); the WebSocket's other check is skipped | |
 | `heads` | `newHeads` on a connection of its own, until three heads came (SYNC.md 10.3) | at least two heads within the wait; the evidence says of which blocks and how far apart | fewer | |
-| `canonical heads` | `eth_getBlockByNumber` over HTTP, 3 s after the watch, of each head's number (SYNC.md 10.3, 10.4) | each head notified is the block its number reads as | | a head of another hash, such as a Flashblocks preconfirmation (some providers' `newHeads` on Base follow them), or one not read: no block's data comes from a WebSocket, but the head trigger's known head runs ahead and the per-block fetch reads such blocks again, which shows as hedged fetches. The evidence gives the first such head, its number, the hash notified and the hash read. Not run when no head came |
+| `canonical heads` | `eth_getBlockByNumber` over HTTP, 3 s after the watch, of each head's number (SYNC.md 10.3, 10.4) | each head notified is the block its number reads as | | a head of another hash, such as a Flashblocks preconfirmation (some providers' `newHeads` on Base follow them), or one not read: a header is taken from its pushes, so enough such providers would have the service take blocks the chain drops and roll each back; such a chain sets `live.push_headers = false` (CONFIG.md 3.4). The evidence gives the first such head, its number, the hash notified and the hash read. Not run when no head came |
+| `pushed headers` | every `newHeads` notification of all providers, side by side for `watch_secs`; for one block in 2 s, `eth_getBlockByNumber` 3 s later (SYNC.md 10.4, "Pushed headers") | each gives the hash it states, no field differs from the block's. The evidence names the fields pushed otherwise, and those not pushed, which may be fields that are not the header's | one gives another hash, or a field differs | one lacks a field of its hash: it never counts, so the chain's headers may all be read over HTTP |
+| `push delay` | the same notifications | always: how long after the first provider's push of a block this one's comes. The service waits 250 ms | | |
+| `logs at a push` | for the sampled blocks, `eth_getLogs` by the block's hash of the contract with the most logs in a recent block, as the provider's own push comes and 3 s later | the first answer the second one, or an error that says that it lacks the block; the evidence counts both | none at first and some later: the service would take the block for one without logs | another error, or two answers of other lengths |
+| `logs too early` | the same in a batch beside the header, as the first push of any provider comes, and how often the logs came without the header | as above | as above | as above |
 | `same backend` | nothing more: the fingerprints below | | | always, with two providers or more: two resellers of one backend lack the same blocks and fail together, and count as one (CONFIG.md 3.4), which no probe can prove |
 
 Without a WebSocket, a provider's WebSocket checks are one `needs-judgement` (`websocket`): the head trigger hears no
 head from it, so its hedged asks come only by time or after another provider's (SYNC.md 10.3, 10.4).
 
-**By chain**, the heads' wait (`wait_secs`) is long enough for a few blocks at the chain's block time, and the state's
+**By chain**, the pushes are watched (`watch_secs`) for 5 minutes on Ethereum, some 25 blocks, and for 3 on the faster
+chains; the heads' wait (`wait_secs`) is long enough for a few blocks at the chain's block time; and the state's
 depth (`state_depth`) is that of the state the verification reads (STATE.md 9.2: at the confirmed block, `fc`), with
 room; the example file sets them so:
 
@@ -153,5 +160,8 @@ and have no `eth_call` (needs-judgement), the metadata time check against provid
 stop it with an error of their own (needs-judgement) and have no `eth_call` (needs-judgement); and it checks the example
 file's deployments, waits and depths.
 `tests/integration/probe_tool/canonical_heads.rs` runs the canonical heads check against a provider whose heads are
-the blocks it keeps and one whose heads are preconfirmations of other hashes (needs-judgement). The gate runs them with
-the rest of the integration tests.
+the blocks it keeps and one whose heads are preconfirmations of other hashes (needs-judgement).
+`tests/integration/probe_tool/pushed_headers.rs` runs the unknown hash check against a provider that answers an error
+(pass) and one that answers no logs (FAIL), the pushed headers check against providers that push a field less
+(needs-judgement) or another value (FAIL), and the logs at a push against one that has a block's logs only a while after
+it pushed it, answering none until then (FAIL). The gate runs them with the rest of the integration tests.

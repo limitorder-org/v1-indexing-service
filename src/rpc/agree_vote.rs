@@ -1,11 +1,12 @@
-//! A read's outvoted answers (SYNC.md 3.3 step 5, 3.2): what a read touches decides what an answer that differs from
-//! the accepted value costs its provider. A read that touches a finalized block, its lowest block number at or below the
-//! latest `Fz` agreed, or a read whose blocks are not known, or one before any `Fz`: the provider's quarantine, at once,
-//! for an answer that is wrong. A read of unfinalized blocks only: a failed answer, which quarantines it only under 3.2's
-//! rule (failed for 10 s, at least 3 of them, with none between that was not), for such a provider is usually on another
-//! fork near the head, or a moment behind one the others have taken, such as a block just replaced. Either way, one WARN
-//! line names the provider, the read and, for a read of headers, the block in dispute with the hash each side gives, or
-//! that one side has no such block. An answer counts as not failed once the read knows it agreed, or that no value did.
+//! A read's outvoted answers (SYNC.md 3.3 step 5, 3.2): what a read touches, by the latest `Fz` as it begins, decides
+//! what an answer that differs from the accepted value costs its provider, and what a disagreement does (3.6). A read
+//! that touches a finalized block, its lowest block number at or below the latest `Fz` agreed, or a read whose blocks
+//! are not known, or one before any `Fz`: the provider's quarantine, at once, for an answer that is wrong. A read of
+//! unfinalized blocks only: a failed answer, which quarantines it only under 3.2's rule (failed for 10 s, at least 3 of
+//! them, with none between that was not), for such a provider is usually on another fork near the head, or a moment
+//! behind one the others have taken, such as a block just replaced. Either way, one WARN line names the provider, the
+//! read and, for a read of headers, the block in dispute with the hash each side gives, or that one side has no such
+//! block. An answer counts as not failed once the read knows it agreed, or that no value did.
 
 use alloy_primitives::{B256, Bytes};
 use std::sync::PoisonError;
@@ -31,6 +32,8 @@ pub struct Read<'a> {
     /// disagreement (3.6, `olobook_rpc_disagreements_total`). Every read of the chain's; not a token's metadata, whose
     /// answers, and the time they take, the token's code decides (5.3).
     pub judges_providers: bool,
+    /// Whether it touches a finalized block (SYNC.md 3.6), once it has [begun](Pool::begun).
+    pub(super) finalized: bool,
 }
 
 impl<'a> Read<'a> {
@@ -40,6 +43,7 @@ impl<'a> Read<'a> {
             name,
             lowest: Some(lowest),
             judges_providers: true,
+            finalized: true,
         }
     }
 
@@ -49,6 +53,7 @@ impl<'a> Read<'a> {
             name,
             lowest: None,
             judges_providers: true,
+            finalized: true,
         }
     }
 
@@ -58,6 +63,7 @@ impl<'a> Read<'a> {
             name,
             lowest: None,
             judges_providers: false,
+            finalized: true,
         }
     }
 }
@@ -152,16 +158,27 @@ fn dispute_text<V: Disputed>(answered: (&V, &[u8]), accepted: (&V, B256)) -> Str
     }
 }
 
+/// How many of `answers` did not fail.
+pub(super) fn answered<V>(answers: &[(usize, Answer<V>)]) -> usize {
+    answers.iter().filter(|(_, answer)| answer.is_ok()).count()
+}
+
 impl<T: RpcTransport> Pool<T> {
-    /// Whether `read` touches a finalized block (SYNC.md 3.6): its lowest block number at or below the latest `Fz`
-    /// agreed; a read whose blocks are not known, or one before any `Fz`, counts as one.
-    pub(super) fn touches_finalized(&self, read: Read<'_>) -> bool {
-        let fz = (self.finalized.lock())
-            .unwrap_or_else(PoisonError::into_inner)
-            .map(|(number, _)| number);
-        match (read.lowest, fz) {
-            (Some(lowest), Some(fz)) => lowest <= fz,
-            (None | Some(_), None) | (None, Some(_)) => true,
+    /// The number of the latest `Fz` agreed, none before any (SYNC.md 3.4).
+    pub fn latest_finalized(&self) -> Option<u64> {
+        let finalized = self.finalized.lock();
+        (finalized.unwrap_or_else(PoisonError::into_inner)).map(|(number, _)| number)
+    }
+
+    /// `read` as it begins: whether it touches a finalized block (SYNC.md 3.6), its lowest block number at or below the
+    /// latest `Fz` agreed; a read whose blocks are not known, or one before any `Fz`, counts as one. An `Fz` that moves
+    /// while it is asked changes nothing: its answers may be from before.
+    pub(super) fn begun<'a>(&self, read: Read<'a>) -> Read<'a> {
+        let fz = self.latest_finalized();
+        let above = matches!((read.lowest, fz), (Some(lowest), Some(fz)) if lowest > fz);
+        Read {
+            finalized: !above,
+            ..read
         }
     }
 
@@ -201,7 +218,7 @@ impl<T: RpcTransport> Pool<T> {
     /// Provider `index` outvoted on `read` (SYNC.md 3.3 step 5): quarantined at once on a read that touches a finalized
     /// block, a failed answer (3.2) on one of unfinalized blocks only; one WARN line with `dispute` either way.
     fn outvoted(&self, index: usize, read: Read<'_>, dispute: &str) {
-        if self.touches_finalized(read) {
+        if read.finalized {
             if self.hold(index, Quarantine::Outvoted) {
                 tracing::warn!(provider = index, reason = ?Quarantine::Outvoted, read = read.name, dispute, "provider quarantined");
             }
@@ -216,10 +233,36 @@ impl<T: RpcTransport> Pool<T> {
         }
     }
 
+    /// What `read` ended with when no value of its `answers` had `T` votes (SYNC.md 3.6): a disagreement, counted (9),
+    /// when `T` of them did not fail, else too few answers. Each that did not fail counts as such (3.2). A token's
+    /// metadata counts in neither (5.3). A read whose blocks are not known, pinned by a block's hash, says nothing of
+    /// finality: the caller knows.
+    pub(super) fn unagreed<V>(&self, read: Read<'_>, answers: &[(usize, Answer<V>)]) -> AgreeError {
+        let disagree = answered(answers) >= self.settings.threshold.max(1);
+        let error = if disagree {
+            AgreeError::Disagreement {
+                read: read.name.to_owned(),
+                finalized: read.finalized && read.lowest.is_some(),
+            }
+        } else {
+            self.unanswered(read.name, answers)
+        };
+        if !read.judges_providers {
+            return error;
+        }
+        for (index, _) in answers.iter().filter(|(_, answer)| answer.is_ok()) {
+            self.answered(*index, false, read.name);
+        }
+        if disagree {
+            crate::metrics::rpc_disagreement(&self.label);
+        }
+        error
+    }
+
     /// What a read that fewer than `T` providers answered ended with (SYNC.md 3.6): the block too big when fewer than
     /// `T` of the deployment's providers are left without those that refused it in every way (2.3), else the list ran
     /// out.
-    pub(super) fn unanswered<V>(&self, read: &str, answers: &[(usize, Answer<V>)]) -> AgreeError {
+    fn unanswered<V>(&self, read: &str, answers: &[(usize, Answer<V>)]) -> AgreeError {
         let mut refused = answers.iter().filter_map(|(_, answer)| match answer {
             Err(Attempt::TooBig { block, .. }) => Some(*block),
             Ok(_) | Err(Attempt::Split { .. } | Attempt::Failed { .. }) => None,
@@ -227,28 +270,17 @@ impl<T: RpcTransport> Pool<T> {
         let count = refused.clone().count();
         match refused.next() {
             // each provider is asked once a read: no more answers than providers
-            Some(block)
-                if self.slots.len().saturating_sub(count) < self.settings.threshold.max(1) =>
-            {
-                AgreeError::TooBig { block }
-            }
+            Some(block) if self.leaves_too_few(count) => AgreeError::TooBig { block },
             Some(_) | None => AgreeError::Unavailable {
                 read: read.to_owned(),
             },
         }
     }
 
-    /// The answers that did not fail, of a read no value agreed on (SYNC.md 3.6), each counted as not failed (3.2).
-    pub(super) fn not_failed<'a, V: 'a>(
-        &self,
-        read: &str,
-        answers: impl IntoIterator<Item = &'a (usize, Answer<V>)>,
-    ) {
-        for (index, answer) in answers {
-            if answer.is_ok() {
-                self.answered(*index, false, read);
-            }
-        }
+    /// Whether fewer than `T` of the deployment's providers are left without the `refused` ones that refused a block in
+    /// every way (SYNC.md 3.6, "The block is too big").
+    pub(super) fn leaves_too_few(&self, refused: usize) -> bool {
+        self.slots.len().saturating_sub(refused) < self.settings.threshold.max(1)
     }
 }
 

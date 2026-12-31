@@ -3,11 +3,12 @@
 //! every pass reads for each market), and, once told to, answers them with an error SYNC.md 2.5 makes fatal (a read
 //! that fails at once, as one fails after its eight retries), or holds them until told to let them pass. Other reads,
 //! the batch's balances included, pass, unless it is told to hold every request (scenario H, ACCEPTANCE.md 7: the
-//! writer behind it then reads no new block), or the requests that name a block by number (L9, ACCEPTANCE.md 6: held,
-//! or the first answered `null` and the later ones held, until let pass). Told to, it answers the per-block fetch's
-//! requests (SYNC.md 10.4: a header by its number, logs by a block's hash, a receipt) late (H10, ACCEPTANCE.md 7), or
-//! every request, or holds the calls of a token's metadata (SYNC.md 5.3); or, as the upstream of a fork, answers the
-//! storage slots of a token's name and symbol late.
+//! writer behind it then reads no new block), the requests for a block, by its number or its logs by its hash (L9,
+//! ACCEPTANCE.md 6: held, or the first answered as a block it lacks and the later ones held, until let pass), or the
+//! batch's balances (L9 too). Told to, it
+//! answers the per-block fetch's requests (SYNC.md 10.4: a header by its number, logs by a block's hash, a receipt) late
+//! (H10, ACCEPTANCE.md 7), or every request, or holds the calls of a token's metadata (SYNC.md 5.3); or, as the upstream
+//! of a fork, answers the storage slots of a token's name and symbol late.
 
 use alloy_primitives::{U256, keccak256};
 use axum::Router;
@@ -30,12 +31,18 @@ struct Shared {
     /// Whether every request waits.
     hold_all: watch::Sender<bool>,
     reads: AtomicU32,
-    /// The block whose requests by number are held, and whether its first call is answered `null` instead.
+    /// The block whose requests are held, and whether its first call is answered as a block it lacks instead.
     block: Mutex<Option<(u64, bool)>>,
     /// Whether that block's requests wait.
     hold_block: watch::Sender<bool>,
-    /// The requests naming that block that arrived: the first answered `null`, if so, then those held.
+    /// The requests for that block that arrived: the first answered as one it lacks, if so, then those held.
     named: AtomicU32,
+    /// The hex of the book's `balanceOf(uint256,address)`'s selector.
+    balance_of: String,
+    /// Whether the batch's balance reads wait.
+    hold_balances: watch::Sender<bool>,
+    /// The batch's balance reads that arrived while they are held.
+    balances: AtomicU32,
     /// How late the per-block fetch's requests are answered, in ms.
     fetch_delay: AtomicU64,
     /// How late every request is answered, in ms.
@@ -57,11 +64,12 @@ pub(crate) struct RpcProxy {
 impl RpcProxy {
     /// A proxy of `upstream`.
     pub(crate) async fn start(upstream: &str) -> RpcProxy {
-        let selector = keccak256(b"configOf(uint32)");
+        let selector =
+            |signature: &str| alloy_primitives::hex::encode(&keccak256(signature.as_bytes())[..4]);
         let shared = Arc::new(Shared {
             upstream: upstream.to_owned(),
             client: reqwest::Client::new(),
-            config_of: alloy_primitives::hex::encode(&selector[..4]),
+            config_of: selector("configOf(uint32)"),
             fail: AtomicBool::new(false),
             hold: watch::Sender::new(false),
             hold_all: watch::Sender::new(false),
@@ -69,6 +77,9 @@ impl RpcProxy {
             block: Mutex::new(None),
             hold_block: watch::Sender::new(false),
             named: AtomicU32::new(0),
+            balance_of: selector("balanceOf(uint256,address)"),
+            hold_balances: watch::Sender::new(false),
+            balances: AtomicU32::new(0),
             fetch_delay: AtomicU64::new(0),
             delay: AtomicU64::new(0),
             hold_tokens: watch::Sender::new(false),
@@ -123,16 +134,16 @@ impl RpcProxy {
         self.shared.delay.store(delay, Ordering::SeqCst);
     }
 
-    /// From now on the requests that name block `number` (`eth_getBlockByNumber`) wait, a batch whole, until
-    /// [`Self::let_block_pass`]; with `null_first`, the first is answered `null` for its calls naming the block, the
-    /// rest of it passing, and only the later ones wait.
-    pub(crate) fn hold_block(&self, number: u64, null_first: bool) {
-        *self.shared.block.lock().unwrap() = Some((number, null_first));
+    /// From now on the requests for block `number` (`eth_getBlockByNumber`, or `eth_getLogs` by its hash) wait, a batch
+    /// whole, until [`Self::let_block_pass`]; with `lacking_first`, the first is answered as a node answers for a block it
+    /// does not have, and only the later ones wait.
+    pub(crate) fn hold_block(&self, number: u64, lacking_first: bool) {
+        *self.shared.block.lock().unwrap() = Some((number, lacking_first));
         self.shared.named.store(0, Ordering::SeqCst);
         self.shared.hold_block.send_replace(true);
     }
 
-    /// How many requests naming the held block arrived since [`Self::hold_block`].
+    /// How many requests for the held block arrived since [`Self::hold_block`].
     pub(crate) fn block_requests(&self) -> u32 {
         self.shared.named.load(Ordering::SeqCst)
     }
@@ -141,6 +152,16 @@ impl RpcProxy {
     pub(crate) fn let_block_pass(&self) {
         *self.shared.block.lock().unwrap() = None;
         self.shared.hold_block.send_replace(false);
+    }
+
+    /// From now on the batch's balance reads (SYNC.md 5.1) wait (`true`), counted on arrival; `false` lets them pass.
+    pub(crate) fn hold_balances(&self, hold: bool) {
+        self.shared.hold_balances.send_replace(hold);
+    }
+
+    /// How many of the batch's balance reads arrived while they were held.
+    pub(crate) fn balance_requests(&self) -> u32 {
+        self.shared.balances.load(Ordering::SeqCst)
     }
 
     /// From now on the per-block fetch's requests (SYNC.md 10.4) are answered `delay` late; zero answers them at once.
@@ -161,13 +182,23 @@ impl Drop for RpcProxy {
     }
 }
 
-/// Whether `request` is one of the verification's reads.
-fn is_verification(shared: &Shared, request: &Value) -> bool {
+/// Whether `request` is an `eth_call` whose calldata holds `selector`.
+fn calls(request: &Value, selector: &str) -> bool {
     request["method"] == "eth_call"
         && request["params"][0]["data"]
             .as_str()
             .or(request["params"][0]["input"].as_str())
-            .is_some_and(|data| data.to_lowercase().contains(&shared.config_of))
+            .is_some_and(|data| data.to_lowercase().contains(selector))
+}
+
+/// Whether `request` is one of the verification's reads.
+fn is_verification(shared: &Shared, request: &Value) -> bool {
+    calls(request, &shared.config_of)
+}
+
+/// Whether `request` is one of the batch's balance reads (SYNC.md 5.1), not one of the verification's.
+fn is_balances(shared: &Shared, request: &Value) -> bool {
+    calls(request, &shared.balance_of) && !is_verification(shared, request)
 }
 
 /// Whether `request` is a token's `symbol()`, `name()` or `decimals()` (SYNC.md 5.3).
@@ -188,36 +219,56 @@ fn is_text_slot(request: &Value) -> bool {
             .is_some_and(|slot| slot < U256::from(2))
 }
 
-/// Whether `request` names block `number` by number.
-fn names_block(request: &Value, number: u64) -> bool {
-    request["method"] == "eth_getBlockByNumber" && request["params"][0] == format!("{number:#x}")
+/// Whether `request` is for block `number`: its header by number, or its logs by its hash, as the upstream has it.
+async fn is_for_block(shared: &Shared, request: &Value, number: u64) -> bool {
+    let tag = json!(format!("{number:#x}"));
+    match request["method"].as_str() {
+        Some("eth_getBlockByNumber") => request["params"][0] == tag,
+        Some("eth_getLogs") if request["params"][0]["blockHash"].is_string() => {
+            let header = json!({ "jsonrpc": "2.0", "id": 1, "method": "eth_getBlockByNumber", "params": [tag, false] });
+            let header = upstream(shared, &header.to_string()).await;
+            header["result"]["hash"] == request["params"][0]["blockHash"]
+        }
+        _ => false,
+    }
 }
 
-/// The held block's rule for a request whose calls are `requests`: its answer when it is the first and answered
-/// `null`, the calls naming the block `null` and the others the upstream's; otherwise none, once it may pass.
+/// The held block's rule for a request whose calls are `requests`: the answer of a node without the block when it is the
+/// first and answered so, `null` for a header and an error for logs; otherwise none, once it may pass.
 async fn held_block(shared: &Shared, request: &Value, requests: &[Value]) -> Option<String> {
     let block = *shared.block.lock().unwrap();
-    let (number, null_first) = block?;
-    if !requests.iter().any(|one| names_block(one, number)) {
+    let (number, lacking_first) = block?;
+    let first = requests.first()?;
+    if !is_for_block(shared, first, number).await {
         return None;
     }
-    if shared.named.fetch_add(1, Ordering::SeqCst) == 0 && null_first {
-        let mut answers = Vec::new();
-        for one in requests {
-            answers.push(if names_block(one, number) {
-                json!({ "jsonrpc": "2.0", "id": one["id"], "result": null })
+    if shared.named.fetch_add(1, Ordering::SeqCst) == 0 && lacking_first {
+        let answer = |one: &Value| {
+            let mut answer = json!({ "jsonrpc": "2.0", "id": one["id"] });
+            if one["method"] == "eth_getLogs" {
+                answer["error"] = json!({ "code": -32000, "message": "unknown block" });
             } else {
-                upstream(shared, &one.to_string()).await
-            });
-        }
+                answer["result"] = Value::Null;
+            }
+            answer
+        };
         return Some(match request {
-            Value::Array(_) => Value::Array(answers).to_string(),
-            _ => answers.remove(0).to_string(),
+            Value::Array(calls) => calls.iter().map(answer).collect::<Value>().to_string(),
+            single => answer(single).to_string(),
         });
     }
     let mut held = shared.hold_block.subscribe();
     held.wait_for(|hold| !*hold).await.unwrap();
     None
+}
+
+/// Waits while the batch's balance reads are held, when one of `requests` is one, counted on arrival.
+async fn held_balances(shared: &Shared, requests: &[Value]) {
+    let mut held = shared.hold_balances.subscribe();
+    if *held.borrow() && requests.iter().any(|one| is_balances(shared, one)) {
+        shared.balances.fetch_add(1, Ordering::SeqCst);
+        held.wait_for(|hold| !*hold).await.unwrap();
+    }
 }
 
 /// Whether `request` is one of the per-block fetch's (SYNC.md 10.4): a header by its number, logs by a block's hash,
@@ -272,6 +323,7 @@ async fn forward(State(shared): State<Arc<Shared>>, body: String) -> String {
         let mut held = shared.hold_tokens.subscribe();
         held.wait_for(|hold| !*hold).await.unwrap();
     }
+    held_balances(&shared, &requests).await;
     let verifying = (requests.iter())
         .filter(|one| is_verification(&shared, one))
         .count();

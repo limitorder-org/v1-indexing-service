@@ -13,7 +13,8 @@
 //!   grid), that the run's orders rest around, where its holders are searched for, and whether its processes start
 //!   from the store's published snapshot of it (`from_snapshot`) or replay from the start blocks;
 //! - `[probe.<name>]`: a deployment the provider probe reads (`tools/probe/run.sh <name>`): its chain, its contracts,
-//!   how long it waits for the WebSocket's heads, and how far below a provider's head it reads the state.
+//!   how long it waits for the WebSocket's heads, how far below a provider's head it reads the state, and how long it
+//!   watches the providers' pushed headers side by side.
 //!
 //! Every key is required but `from_snapshot`, and none other is known.
 
@@ -88,13 +89,14 @@ pub(crate) struct ForkDeployment {
     pub(crate) snapshot: Option<Snapshot>,
 }
 
-/// A deployment of the provider probe: its chain and sources, how long it waits for the WebSocket's heads, and how
-/// far below a provider's head it reads the state.
+/// A deployment of the provider probe: its chain and book, how long it waits for the WebSocket's heads, how far below a
+/// provider's head it reads the state, and how long it watches the pushed headers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ProbeDeployment {
     pub(crate) config: DeploymentConfig,
     pub(crate) wait: Duration,
     pub(crate) state_depth: u64,
+    pub(crate) watch: Duration,
 }
 
 /// The `[snapshots]` table.
@@ -135,6 +137,7 @@ struct ProbeEntry {
     contracts: String,
     wait_secs: u64,
     state_depth: u64,
+    watch_secs: u64,
 }
 
 /// The file's tables.
@@ -263,12 +266,10 @@ impl Deployments {
             config: DeploymentConfig {
                 chain_id: entry.chain_id,
                 book: contracts.book,
-                router: Some(contracts.router),
-                broker_factory: Some(contracts.broker_factory),
-                flip_factory: Some(contracts.flip_strategy_factory),
             },
             wait: Duration::from_secs(entry.wait_secs),
             state_depth: entry.state_depth,
+            watch: Duration::from_secs(entry.watch_secs),
         })
     }
 }

@@ -88,7 +88,17 @@ pub(crate) async fn delete_above(
     earliest: u64,
 ) -> Result<(), StoreError> {
     let to = big(to, "block_number")?;
-    let earliest = big(earliest, "block_time")?;
+    delete_partitioned_above(conn, dep, to, big(earliest, "block_time")?).await?;
+    delete_unpartitioned_above(conn, dep, to).await
+}
+
+/// The rows above `to` of the four tables partitioned by time, bounded below by `earliest` (SCHEMA.md 6, "The time bound").
+async fn delete_partitioned_above(
+    conn: &mut PgConnection,
+    dep: i16,
+    to: i64,
+    earliest: i64,
+) -> Result<(), StoreError> {
     sqlx::query!(
         "DELETE FROM takes WHERE dep = $1 AND block_number > $2 AND block_time >= to_timestamp($3::bigint)",
         dep,
@@ -121,6 +131,15 @@ pub(crate) async fn delete_above(
     )
     .execute(&mut *conn)
     .await?;
+    Ok(())
+}
+
+/// The rows above `to` of the other history tables and of the tail.
+async fn delete_unpartitioned_above(
+    conn: &mut PgConnection,
+    dep: i16,
+    to: i64,
+) -> Result<(), StoreError> {
     sqlx::query!(
         "DELETE FROM broker_transfers WHERE dep = $1 AND block_number > $2",
         dep,
@@ -137,6 +156,13 @@ pub(crate) async fn delete_above(
     .await?;
     sqlx::query!(
         "DELETE FROM flip_pair_events WHERE dep = $1 AND block_number > $2",
+        dep,
+        to
+    )
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query!(
+        "DELETE FROM swaps WHERE dep = $1 AND block_number > $2",
         dep,
         to
     )

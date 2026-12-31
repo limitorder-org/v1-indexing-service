@@ -3,19 +3,20 @@
 
 use alloy_primitives::B256;
 use futures_util::future::join_all;
+use std::sync::PoisonError;
 
 use super::{AgreeError, Pool, Quarantine};
-use crate::config::{Finality, FinalityTag};
+use crate::config::FinalityTag;
 use crate::rpc::calls::{BlockTag, Header};
 use crate::rpc::classify::with_retries;
 use crate::rpc::transport::RpcTransport;
 
 impl<T: RpcTransport> Pool<T> {
     /// The head poll (SYNC.md 10.3, "No WebSocket"): the latest header of the first `T` healthy providers, asked at
-    /// once, checked as a round's head read is (3.2): one older than `max_head_age_secs`, or more than
-    /// `max_head_lag_blocks` below the highest among those asked, quarantines its provider; one that failed or was
-    /// quarantined gives way to the next healthy provider (3.3 step 4). Each remaining provider's header, in the order
-    /// asked; errs when the healthy providers run out before `T` remain.
+    /// once: one more than `max_head_lag_blocks` below the highest among those asked quarantines its provider (3.2);
+    /// one that failed or was quarantined gives way to the next healthy provider (3.3 step 4). Its age says nothing: a
+    /// chain that gives no block for a while is not its providers' doing. Each remaining provider's header, in the
+    /// order asked; errs when the healthy providers run out before `T` remain.
     pub async fn latest(&self) -> Result<Vec<(usize, Header)>, AgreeError> {
         let threshold = self.settings.threshold.max(1);
         let mut order = self.healthy().into_iter();
@@ -50,8 +51,40 @@ impl<T: RpcTransport> Pool<T> {
         Ok(fresh)
     }
 
-    /// Provider `index`'s latest header, its health judged as its answer arrives (SYNC.md 3.2); none when it fails or
-    /// its block is stale, which quarantines it.
+    /// SYNC.md 3.2 ("A provider nothing else asks"): the healthy providers none of whose answers was judged since the
+    /// last call, this one's own aside, are asked for their latest block, at once; one that fails gave a failed answer,
+    /// and one more than `max_head_lag_blocks` below `cursor`, the deployment's, is quarantined, whatever the block's
+    /// age.
+    pub async fn ask_the_quiet(&self, cursor: u64) {
+        let healthy = self.healthy();
+        let quiet: Vec<usize> = (self.slots.iter().enumerate())
+            .filter(|(index, slot)| {
+                let mut health = slot.health.lock().unwrap_or_else(PoisonError::into_inner);
+                !std::mem::take(&mut health.heard) && healthy.contains(index)
+            })
+            .map(|(index, _)| index)
+            .collect();
+        let asks = quiet.iter().map(|&index| async move {
+            let slot = self.slots.get(index)?;
+            // one try: the next look, a minute on, is the next
+            let latest = slot.provider.header(BlockTag::Latest).await.ok().flatten();
+            let number = latest.map(|header| header.number.to::<u64>());
+            let behind = number.map(|number| cursor.saturating_sub(number));
+            if behind.is_some_and(|behind| behind > self.settings.max_head_lag) {
+                self.quarantine(index, Quarantine::HeadLag, "latest");
+            } else {
+                self.answered(index, number.is_none(), "latest");
+            }
+            Some(())
+        });
+        join_all(asks).await;
+        for slot in quiet.iter().filter_map(|&index| self.slots.get(index)) {
+            let mut health = slot.health.lock().unwrap_or_else(PoisonError::into_inner);
+            health.heard = false;
+        }
+    }
+
+    /// Provider `index`'s latest header, an answer that failed counted as it arrives (SYNC.md 3.2); none when it fails.
     async fn latest_of(&self, index: usize) -> Option<Header> {
         let slot = self.slots.get(index)?;
         let header = with_retries("eth_getBlockByNumber", || {
@@ -60,42 +93,47 @@ impl<T: RpcTransport> Pool<T> {
         .await
         .ok()
         .flatten();
-        let Some(header) = header else {
-            self.answered(index, true, "latest");
-            return None;
-        };
-        if self.stale(header.timestamp.to::<u64>()) {
-            self.quarantine(index, Quarantine::HeadAge, "latest");
-            return None;
-        }
-        self.answered(index, false, "latest");
-        Some(header)
+        self.answered(index, header.is_none(), "latest");
+        header
     }
 
-    /// The live mode's `Fz` (SYNC.md 3.4, "In the live mode"): by tag, from the first `T` healthy providers asked at
-    /// once and agreed as a round's; with `finality` a depth, the known head `known` less it. A provider whose
-    /// finalized block is more than `max_head_lag_blocks` below the highest among them is quarantined (3.2: it would
-    /// hold `Fz`, and `fc` with it, back). Never below the last `Fz` agreed.
-    pub async fn finalized_live(&self, known: Option<u64>) -> Result<(u64, B256), AgreeError> {
-        let candidate = match self.settings.finality {
-            Finality::Depth(depth) => {
-                let head = known.ok_or_else(|| AgreeError::Unavailable {
-                    read: "finalized".to_owned(),
-                })?;
-                // a head below the depth (a young chain) reads as block 0, which `Fz` never moves back to
-                let number = head.saturating_sub(u64::from(depth));
-                (number, self.agree_finalized_hash(number).await?)
+    /// The live mode's `Fz` by `tag` (SYNC.md 3.4, "In the live mode"): the block of the first `T` healthy providers asked
+    /// at once, those that lag by more than `max_head_lag_blocks` left out and quarantined (3.2: such a provider would hold
+    /// `Fz`, and `fc` with it, back). When each named the block `held` has at its number, the lowest of them is an ancestor
+    /// of the others, and nothing more is asked; otherwise the lowest one's hash is agreed as a block's. Never below the
+    /// last `Fz` agreed.
+    pub async fn finalized_live(
+        &self,
+        tag: FinalityTag,
+        held: impl Fn(u64) -> Option<B256>,
+    ) -> Result<(u64, B256), AgreeError> {
+        let blocks = self.finalized_at_once(tag).await?;
+        let lowest = (blocks.iter().map(|(_, (number, _))| *number))
+            .min()
+            .unwrap_or(0);
+        let on_chain = |(number, hash): (u64, Option<B256>)| hash.is_some() && held(number) == hash;
+        let hash = match held(lowest) {
+            Some(hash) if blocks.iter().all(|(_, block)| on_chain(*block)) => {
+                for (index, _) in &blocks {
+                    self.answered(*index, false, "finalized");
+                }
+                hash
             }
-            Finality::Tag(tag) => self.finalized_at_once(tag).await?,
+            // SYNC.md 3.4: its hash agreed as a block's, one provider that fails giving way to the next healthy one (3.3
+            // step 4)
+            Some(_) | None => self.agree_finalized_hash(lowest).await?,
         };
-        Ok(self.never_back(candidate))
+        Ok(self.never_back((lowest, hash)))
     }
 
-    /// `Fz` by tag from the first `T` healthy providers, asked at once (SYNC.md 3.4), the lagging ones quarantined.
-    async fn finalized_at_once(&self, tag: FinalityTag) -> Result<(u64, B256), AgreeError> {
+    /// The finalized blocks of the first `T` healthy providers, asked at once (SYNC.md 3.4), the lagging ones quarantined.
+    async fn finalized_at_once(
+        &self,
+        tag: FinalityTag,
+    ) -> Result<Vec<(usize, (u64, Option<B256>))>, AgreeError> {
         let threshold = self.settings.threshold.max(1);
         let mut order = self.healthy().into_iter();
-        let mut kept: Vec<(usize, u64)> = Vec::new();
+        let mut kept: Vec<(usize, (u64, Option<B256>))> = Vec::new();
         while kept.len() < threshold {
             // SYNC.md 3.3 step 4: one that failed or lags gives way to the next healthy provider; fewer than threshold
             // kept, so a positive count
@@ -108,34 +146,31 @@ impl<T: RpcTransport> Pool<T> {
                     read: "finalized".to_owned(),
                 });
             }
-            let numbers =
+            let blocks =
                 join_all(asked.iter().map(|&index| async move {
                     Some((index, self.finalized_of(index, tag).await?))
                 }))
                 .await;
-            kept.extend(numbers.into_iter().flatten());
+            kept.extend(blocks.into_iter().flatten());
             // the lag among the providers asked for this read (3.2)
             kept = self
                 .without_lagging(
                     "finalized",
                     kept,
-                    |number| *number,
+                    |(number, _)| *number,
                     |index| self.finalized_of(index, tag),
                 )
                 .await;
         }
-        let lowest = kept.iter().map(|(_, number)| *number).min().unwrap_or(0);
-        // SYNC.md 3.4: its hash agreed as a block's, one provider that fails giving way to the next healthy one (3.3
-        // step 4)
-        Ok((lowest, self.agree_finalized_hash(lowest).await?))
+        Ok(kept)
     }
 
-    /// Provider `index`'s finalized block number; none when it fails, which counts as it arrives (SYNC.md 3.2).
-    async fn finalized_of(&self, index: usize, tag: FinalityTag) -> Option<u64> {
-        let number = self.tag_number(index, tag).await;
-        if number.is_none() {
+    /// Provider `index`'s finalized block; none when it fails, which counts as it arrives (SYNC.md 3.2).
+    async fn finalized_of(&self, index: usize, tag: FinalityTag) -> Option<(u64, Option<B256>)> {
+        let block = self.tag_block(index, tag).await;
+        if block.is_none() {
             self.answered(index, true, "finalized");
         }
-        number
+        block
     }
 }

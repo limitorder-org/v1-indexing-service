@@ -16,7 +16,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use tokio::sync::broadcast;
 
-pub use message::{BlockMessage, FinalizedMessage, MessageLog, MessageToken, RollbackMessage};
+pub use message::{
+    BlockMessage, FinalizedMessage, MessageFlipFactory, MessageLog, MessageSources, MessageToken,
+    RollbackMessage,
+};
 pub use served::{Served, ServedError};
 
 use crate::store::cursor::CursorStatus;
@@ -612,9 +615,6 @@ mod tests {
         let config = DeploymentConfig {
             chain_id: 31_337,
             book: Address::repeat_byte(0xb0),
-            router: None,
-            broker_factory: None,
-            flip_factory: None,
         };
         let cursor = Cursor {
             block,
@@ -632,7 +632,15 @@ mod tests {
             status: CursorStatus::Live,
             chain_head: block,
         };
-        (view, DeploymentState::new(config, Address::ZERO, cursor))
+        (
+            view,
+            DeploymentState::new(
+                config,
+                olobook_core::state::Sources::default(),
+                Address::ZERO,
+                cursor,
+            ),
+        )
     }
 
     /// Spec: SYNC 7.8 (the successor's step 2: at a `rollback` message, every input above the new cursor, a rollback

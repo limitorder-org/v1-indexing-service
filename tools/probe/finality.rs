@@ -20,7 +20,7 @@ use super::mask::Mask;
 use super::report::{Finding, Verdict};
 
 /// The block of the control read of the state check, this far below the provider's head: a node keeps its state.
-const RECENT: u64 = 5;
+pub(crate) const RECENT: u64 = 5;
 
 /// SYNC.md 3.4: the `safe` and `finalized` blocks, read before the latest one so that neither is above it, each with
 /// how many blocks and seconds it is behind the latest. A pass when both answer a header at or below the head; else a

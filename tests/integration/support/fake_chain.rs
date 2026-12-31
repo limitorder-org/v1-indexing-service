@@ -4,10 +4,15 @@
 //! read: SYNC.md 5.3 stores null). The block before the stream's first, which a first start rests on (SYNC.md 2.4), is
 //! not in the stream: its header is the first block's parent hash, with a time one second before the first block's.
 
+use alloy_primitives::Address;
 use olobook_indexer::rpc::{RpcTransport, TransportError};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
+
+use super::multicall;
+use crate::api::acceptance_chain;
+use crate::sample_batch::devnet_sources;
 
 /// One block of the stream.
 #[derive(Clone, Debug)]
@@ -61,7 +66,12 @@ impl FakeChain {
         }
     }
 
-    fn answer(&self, request: &Value) -> Value {
+    /// Whether the stream has the block `hash`.
+    pub(crate) fn has(&self, hash: &str) -> bool {
+        (self.blocks.values()).any(|block| block.hash.eq_ignore_ascii_case(hash))
+    }
+
+    pub(crate) fn answer(&self, request: &Value) -> Value {
         let method = request["method"].as_str().unwrap();
         *self
             .calls
@@ -71,17 +81,55 @@ impl FakeChain {
             .or_default() += 1;
         let params = &request["params"];
         let result = match method {
+            "eth_blockNumber" => {
+                let head = self.blocks.keys().next_back();
+                Ok(json!(format!("{:#x}", head.unwrap())))
+            }
             "eth_getLogs" => self.logs(&params[0]),
             "eth_getBlockByNumber" => Ok(self.header(&params[0])),
             "eth_getTransactionByHash" => Ok(self.sender(params[0].as_str().unwrap())),
             "eth_getTransactionReceipt" => Ok(self.receipt(params[0].as_str().unwrap())),
-            "eth_call" => Err(json!({ "code": 3, "message": "execution reverted" })),
+            "eth_call" => (self.roles(&params[0]))
+                .ok_or_else(|| json!({ "code": 3, "message": "execution reverted" })),
             other => Err(json!({ "code": -32601, "message": format!("method {other} not found") })),
         };
         match result {
             Ok(value) => json!({ "jsonrpc": "2.0", "id": request["id"], "result": value }),
             Err(error) => json!({ "jsonrpc": "2.0", "id": request["id"], "error": error }),
         }
+    }
+
+    /// What `aggregate3` answers a call that asks the routers and factories for their roles (SYNC.md 7.9): `book()` the
+    /// emitter of the stream's first log, `weth()` one address of every router's, `brokerFactory()` the BrokerFactory
+    /// that the devnet's or the acceptance deployment's FlipStrategyFactory serves. None for any other call.
+    fn roles(&self, call: &Value) -> Option<Value> {
+        let data = call["data"]
+            .as_str()
+            .filter(|data| data.starts_with("0x82ad56cb"))?;
+        let factories = [devnet_sources(), acceptance_chain().sources()].map(|s| s.flip_factories);
+        let answers: Option<Vec<_>> = (multicall::calls(data).into_iter())
+            .map(|(to, question)| {
+                let answer = match question.as_slice() {
+                    [0x05, 0xa8, 0xda, 0x72] => {
+                        self.blocks.values().next()?.logs.first()?["address"]
+                            .as_str()?
+                            .parse()
+                            .ok()?
+                    }
+                    [0x3f, 0xc8, 0xce, 0xf3] => Address::repeat_byte(0xee),
+                    [0xc7, 0x2c, 0x4c, 0x23] => {
+                        let factory = factories
+                            .iter()
+                            .flatten()
+                            .find(|factory| factory.address == to);
+                        factory?.broker_factory
+                    }
+                    _ => return None,
+                };
+                Some(Some(answer.into_word().to_vec()))
+            })
+            .collect();
+        Some(json!(multicall::result(&answers?)))
     }
 
     /// The logs a node's `eth_getLogs` gives for `filter`: by `fromBlock` and `toBlock`, or by `blockHash` (EIP-234; a

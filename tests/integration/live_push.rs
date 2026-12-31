@@ -1,5 +1,6 @@
-//! The blocks the live mode takes from pushed headers, end to end (SYNC.md 10.4, "Pushed blocks"): the devnet chain laid
-//! on consecutive numbers and sealed, so that a push proves a block, driven block by block by a scripted head source.
+//! The blocks the live mode takes from their pushed headers, end to end (SYNC.md 10.4, "Pushed headers", "The logs
+//! bloom"): the devnet chain laid on consecutive numbers and sealed, so that a push proves a block, driven block by block
+//! by a scripted head source.
 //! Expected values: the full hashes and tables of a reference synced by catch-up rounds alone.
 
 use alloy_primitives::Bloom;
@@ -9,12 +10,12 @@ use std::collections::BTreeSet;
 
 use crate::live::{Harness, devnet_chain, harness, reference, tables, until_cursor};
 use crate::live_modes::{at, caught_up, hash_of, status, until_hash};
-use crate::support::fake_chain::StreamBlock;
+use crate::support::fake_chain::{StreamBlock, empty_after};
 use crate::support::metrics::{recorder, value_of};
 use crate::support::sealed::{bloom_of, sealed};
 
-/// `[chains.live]`'s keys of a chain whose blocks are taken from pushes.
-const PUSHED: &str = "logs_bloom = true\npush_empty_blocks = true";
+/// `[chains.live]`'s key of a chain whose blooms rule logs out; its headers are taken from pushes by default.
+const PUSHED: &str = "logs_bloom = true";
 
 /// A sealed chain: its blocks, and the header each one's push gives.
 type Sealed = (Vec<StreamBlock>, Vec<Value>);
@@ -23,18 +24,18 @@ fn devnet() -> Sealed {
     sealed(&devnet_chain(), bloom_of).into_iter().unzip()
 }
 
-/// The series `olobook_live_blocks_total{reason}`, and `olobook_push_inconsistencies_total{reason}`.
+/// The series `olobook_live_blocks_total{reason}`.
 fn taken(reason: &str) -> Option<f64> {
-    count("olobook_live_blocks_total", reason)
-}
-
-fn inconsistent(reason: &str) -> Option<f64> {
-    count("olobook_push_inconsistencies_total", reason)
-}
-
-fn count(name: &str, reason: &str) -> Option<f64> {
-    let series = format!("{name}{{chain=\"31337\",reason=\"{reason}\"}}");
+    let series = format!("olobook_live_blocks_total{{chain=\"31337\",reason=\"{reason}\"}}");
     value_of(&recorder().render(), &series)
+}
+
+/// The blooms' misses, `olobook_logs_bloom_misses_total`.
+fn misses() -> Option<f64> {
+    value_of(
+        &recorder().render(),
+        "olobook_logs_bloom_misses_total{chain=\"31337\"}",
+    )
 }
 
 /// Waits until the blocks taken from pushes and those fetched, `olobook_live_blocks_total{reason}`, are `done`, at most
@@ -70,8 +71,9 @@ async fn push(h: &Harness, (chain, heads): (&[StreamBlock], &[Value]), to: usize
     until_hash(&h.db, h.deployment.dep, hash_of(&chain[to])).await;
 }
 
-/// Spec: SYNC 10.4 ("Pushed blocks": a block whose bloom holds none of the addresses is taken from its push, with no
-/// log; every other is read as without it), 9 (`olobook_live_blocks_total{reason="pushed"}`); ACCEPTANCE 6 (L2: the
+/// Spec: SYNC 10.4 ("Pushed headers", "The logs bloom": a block's header is taken from its push, and a block whose bloom
+/// holds none of the addresses with no request; the logs of every other are read once by its hash), 9
+/// (`olobook_live_blocks_total{reason="pushed"}`); ACCEPTANCE 6 (L2: the
 /// same full hash at every block both applied, equal tables)
 #[tokio::test]
 async fn blocks_taken_from_pushes_reach_the_same_states() {
@@ -88,6 +90,8 @@ async fn blocks_taken_from_pushes_reach_the_same_states() {
             caught_up(h, chain, caught).await;
             for to in caught + 1..chain.len() {
                 push(h, (chain, heads), to).await;
+                let read = h.scripted.log_reads(&chain[to].hash);
+                assert_eq!(read, usize::from(!chain[to].logs.is_empty()));
             }
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             cancel.cancel();
@@ -102,7 +106,7 @@ async fn blocks_taken_from_pushes_reach_the_same_states() {
         (taken("pushed"), taken("fetched")),
         (len(&empty), len(&logged))
     );
-    assert_eq!(recorder().render().matches("olobook_push_inc").count(), 0);
+    assert_ne!(misses(), Some(1.0));
     let by_live = h.received.hashes.lock().unwrap().clone();
     let by_reference = reference.received.hashes.lock().unwrap().clone();
     let both: BTreeSet<u64> = (by_reference.keys().copied())
@@ -115,9 +119,9 @@ async fn blocks_taken_from_pushes_reach_the_same_states() {
     assert_eq!(tables(&h.db).await, tables(&reference.db).await);
 }
 
-/// Spec: SYNC 10.4 ("Pushed blocks": a push that gives a block's hash with a bloom that rules its logs out wrongly does
-/// not give its hash: the block is read, the chain's blocks are taken from pushes no more), 9
-/// (`olobook_push_inconsistencies_total{reason="hash"}`)
+/// Spec: SYNC 10.4 ("Pushed headers": a push that gives a block's hash with a bloom that rules its logs out wrongly does
+/// not give its hash, so it does not count: the header is read over HTTP, and the block's logs with it; the pushes after
+/// it count as before)
 #[tokio::test]
 async fn a_push_that_hides_a_blocks_logs_is_not_taken() {
     let (chain, mut heads) = devnet();
@@ -143,36 +147,35 @@ async fn a_push_that_hides_a_blocks_logs_is_not_taken() {
             }
             // each block before the lie whose bloom rules its logs out was taken from its push
             let ruled_out = blocks((caught + 1..lie).filter(|index| chain[*index].logs.is_empty()));
-            let (before, _) = until_counted(|pushed, _| pushed == ruled_out).await;
+            until_counted(|pushed, _| pushed == ruled_out).await;
             for to in lie..=empty {
                 push(h, (chain, heads), to).await;
             }
-            // every block counted, those from the lie on read over HTTP
+            // the empty block after the lie is taken from its push again
             let all = blocks(caught + 1..=empty);
             let (after, _) = until_counted(|pushed, fetched| pushed + fetched == all).await;
-            assert_eq!(after, before, "none after the lie");
+            assert_eq!(after, ruled_out + 1.0);
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             cancel.cancel();
         })
         .await;
     assert_eq!(ended.unwrap(), Ended::Cancelled);
-    assert_eq!(inconsistent("hash"), Some(1.0));
     let number = chain[lie].number;
     let by_live = h.received.hashes.lock().unwrap()[&number];
     let by_reference = reference.received.hashes.lock().unwrap()[&number];
     assert_eq!(by_live, by_reference, "the block's logs applied");
 }
 
-/// Spec: SYNC 10.4 ("Pushed blocks": a fork is not inconsistent: the rollback handler finds it, 10.5, and the new
-/// branch's blocks are taken from their pushes as any others)
+/// Spec: SYNC 10.4 (a pushed header that does not rest on the deployment's block is not taken: the rollback handler finds
+/// the fork, 10.5, and the new branch's blocks are taken from their pushes as any others)
 #[tokio::test]
 async fn a_reorg_of_pushed_blocks_rolls_back_and_goes_on() {
     let (chain, heads) = devnet();
-    // the empty block after block 20 with an empty one after it, where the chain forks
+    // the empty block after block 20 with empty ones after it, where the chain forks
     let caught = at(&chain, 20);
     let first = (caught + 1..chain.len())
         .find(|index| {
-            let run = &chain[*index..*index + 3];
+            let run = &chain[*index..*index + 4];
             run.iter().all(|block| block.logs.is_empty())
         })
         .unwrap();
@@ -200,12 +203,9 @@ async fn a_reorg_of_pushed_blocks_rolls_back_and_goes_on() {
             let ruled_out =
                 blocks((caught + 1..=first + 2).filter(|index| chain[*index].logs.is_empty()));
             let (before, _) = until_counted(|pushed, _| pushed == ruled_out).await;
-            h.scripted.serve(&fork[..=first + 2]);
-            for head in &fork_heads[first + 1..=first + 2] {
-                h.source.send_head(head.clone());
-            }
-            until_hash(&h.db, h.deployment.dep, hash_of(&fork[first + 2])).await;
-            // the new branch's first block, whose parent the deployment has, is taken from its push
+            // the new branch's head alone is pushed, and the one after it
+            push(h, (fork, fork_heads), first + 2).await;
+            push(h, (fork, fork_heads), first + 3).await;
             until_counted(|pushed, _| pushed > before).await;
             cancel.cancel();
         })
@@ -216,27 +216,27 @@ async fn a_reorg_of_pushed_blocks_rolls_back_and_goes_on() {
         (messages.iter()).any(|message| message["type"] == "rollback")
     };
     assert!(rolled);
-    assert_eq!(recorder().render().matches("olobook_push_inc").count(), 0);
+    assert_ne!(misses(), Some(1.0));
 }
 
-/// Spec: SYNC 10.4 ("Pushed blocks": a block in 100 is read over HTTP after it was taken; one with logs after all, its
-/// header's bloom leaving them out, pauses the deployment at it, 10.2, 6.4 `verify_mismatch`), 9
-/// (`olobook_push_inconsistencies_total{reason="logs"}`)
+/// Spec: SYNC 10.4 ("The logs bloom": one in 1,000 of the blocks taken with no request has its logs read all the same;
+/// one with logs after all, its header's bloom leaving them out, pauses the deployment at it, 10.2, 6.4
+/// `verify_mismatch`), 9 (`olobook_logs_bloom_misses_total`)
 #[tokio::test]
-async fn a_pushed_block_found_with_logs_pauses_the_deployment() {
+async fn a_ruled_out_block_found_with_logs_pauses_the_deployment() {
     let mut stream = devnet_chain();
-    let hundred = at(&stream, 100);
-    // block 100's logs are another's, and its header's bloom, which its hash commits to, leaves them out
-    let logs = (stream.iter().rev())
-        .find(|block| !block.logs.is_empty())
-        .unwrap()
-        .logs
-        .clone();
-    stream.truncate(hundred + 1);
-    stream[hundred].logs.clear();
+    let logged = (stream.iter())
+        .rposition(|block| !block.logs.is_empty())
+        .unwrap();
+    // block 1,000's logs are another's, and its header's bloom, which its hash commits to, leaves them out
+    let logs = stream[logged].logs.clone();
+    stream.truncate(logged);
+    let last = stream.last().unwrap().clone();
+    stream.extend(empty_after(&last, 1_000 - last.number));
     let (mut chain, heads): Sealed = sealed(&stream, bloom_of).into_iter().unzip();
-    chain[hundred].logs = logs;
-    let caught = at(&chain, 97);
+    let checked = at(&chain, 1_000);
+    chain[checked].logs = logs;
+    let caught = at(&chain, 997);
     let Some(mut h) = harness(&chain, caught, PUSHED).await else {
         return;
     };
@@ -245,7 +245,7 @@ async fn a_pushed_block_found_with_logs_pauses_the_deployment() {
     let ended = h
         .run((state, None), |cancel| async move {
             caught_up(h, chain, caught).await;
-            for to in caught + 1..=hundred {
+            for to in caught + 1..=checked {
                 push(h, (chain, heads), to).await;
             }
             let start = std::time::Instant::now();
@@ -259,7 +259,7 @@ async fn a_pushed_block_found_with_logs_pauses_the_deployment() {
     let Ended::Paused(row) = ended.unwrap() else {
         panic!("not paused");
     };
-    assert_eq!((row.reason, row.at_block), ("verify_mismatch", Some(100)));
-    until_cursor(&h.db, h.deployment.dep, 100).await;
-    assert_eq!(inconsistent("logs"), Some(1.0));
+    assert_eq!((row.reason, row.at_block), ("verify_mismatch", Some(1_000)));
+    until_cursor(&h.db, h.deployment.dep, 1_000).await;
+    assert_eq!(misses(), Some(1.0));
 }

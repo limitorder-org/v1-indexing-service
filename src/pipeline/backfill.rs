@@ -13,6 +13,7 @@ use std::sync::{Mutex, PoisonError};
 use super::batch::{self, BatchError, Mode, Plan};
 use super::round::{Pipeline, Step};
 use crate::fetch::discovery::Discovery;
+use crate::fetch::plan::Created;
 use crate::fetch::sizer::RangeSizer;
 use crate::fetch::{FinalPart, RangeError, Reader};
 use crate::rpc::RpcTransport;
@@ -29,10 +30,10 @@ impl<T: RpcTransport> Pipeline<'_, T> {
         let finalized = plan.finalized.0;
         let reader = Reader {
             pool: self.context.rpc,
-            config: &self.context.deployment.config,
+            contracts: &self.context.contracts,
             book_start: self.context.deployment.book_start,
         };
-        let discovery = Discovery::new(batch::watched(&state));
+        let discovery = Discovery::new(Created::of(&state));
         let sizer = Mutex::new(std::mem::replace(&mut self.sizer, RangeSizer::new(1, 1)));
         let mut inflight = FuturesOrdered::new();
         let mut ready: VecDeque<Result<FinalPart, RangeError>> = VecDeque::new();
@@ -72,7 +73,7 @@ impl<T: RpcTransport> Pipeline<'_, T> {
                 ..plan
             };
             let from = part.from;
-            let commit = batch::run_blocks(&self.context, state, part.blocks, range, mode);
+            let commit = batch::run_blocks(&self.context, state, part.blocks, range, (mode, None));
             tokio::pin!(commit);
             // the reads ahead go on while the range commits
             let (next_state, result) = loop {

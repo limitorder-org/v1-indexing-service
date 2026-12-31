@@ -15,41 +15,64 @@ fn row(epoch: i64, handover: Option<Option<&str>>) -> WriterRow {
     }
 }
 
+/// The lock not granted, the process not asked to stop.
+const FREE: (bool, bool) = (false, false);
+
 /// Spec: SYNC 7.8 (a follower claims a handover of the current epoch that no follower has claimed, only once it has
 /// loaded the writer's snapshot of every deployment; the successor's step 4: nothing is claimed once the lock is
 /// granted; step 5: it abandons the preparation when `instance_writer.epoch` is no longer the handover's)
 #[test]
 fn a_follower_claims_an_open_handover_once_loaded_and_abandons_it_with_its_epoch() {
     let open = row(3, Some(None));
-    assert_eq!(act(None, false, Some(&open), true), Act::Claim(3));
+    assert_eq!(act(None, FREE, Some(&open), true), Act::Claim(3));
     assert_eq!(
-        act(None, false, Some(&open), false),
+        act(None, FREE, Some(&open), false),
         Act::Nothing,
         "not loaded"
     );
     assert_eq!(
-        act(None, true, Some(&open), true),
+        act(None, (true, false), Some(&open), true),
         Act::Nothing,
         "the lock granted"
     );
     assert_eq!(
-        act(None, false, Some(&row(3, Some(Some("http://b")))), true),
+        act(None, FREE, Some(&row(3, Some(Some("http://b")))), true),
         Act::Nothing,
         "claimed by another"
     );
     assert_eq!(
-        act(None, false, Some(&row(3, None)), true),
+        act(None, FREE, Some(&row(3, None)), true),
         Act::Nothing,
         "none announced"
     );
-    assert_eq!(act(None, false, None, true), Act::Nothing, "no writer");
-    assert_eq!(act(Some(3), false, Some(&open), true), Act::Nothing);
+    assert_eq!(act(None, FREE, None, true), Act::Nothing, "no writer");
+    assert_eq!(act(Some(3), FREE, Some(&open), true), Act::Nothing);
     assert_eq!(
-        act(Some(3), false, Some(&row(4, None)), true),
+        act(Some(3), FREE, Some(&row(4, None)), true),
         Act::Abandon,
         "another writer"
     );
-    assert_eq!(act(Some(3), false, None, true), Act::Abandon, "no writer");
+    assert_eq!(act(Some(3), FREE, None, true), Act::Abandon, "no writer");
+}
+
+/// Spec: SYNC 7.6 ("Leaving": a leaving process claims no planned handover; one it claimed before its signal goes on by
+/// 7.8), 7.8 (a follower claims never once it was asked to stop; the successor's step 5)
+#[test]
+fn a_leaving_follower_claims_nothing_and_goes_on_with_what_it_claimed() {
+    let leaving = (false, true);
+    let open = row(3, Some(None));
+    assert_eq!(act(None, leaving, Some(&open), true), Act::Nothing);
+    let claimed = row(3, Some(Some("http://me")));
+    assert_eq!(
+        act(Some(3), leaving, Some(&claimed), true),
+        Act::Nothing,
+        "claimed before its signal: prepared on"
+    );
+    assert_eq!(
+        act(Some(3), leaving, Some(&row(4, None)), true),
+        Act::Abandon,
+        "another writer"
+    );
 }
 
 /// Spec: SYNC 7.8 (the successor's step 5: it abandons after `handover_wait_ms` + 60 s without the lock, past the
@@ -174,7 +197,7 @@ fn successor() -> Arc<Successor> {
         (Arc::new(config), pool),
         (Arc::default(), Arc::default()),
         "http://me".to_owned(),
-        watch::channel(false).0,
+        (watch::channel(false).0, CancellationToken::new()),
     ))
 }
 
@@ -396,6 +419,7 @@ fn deployment(ws: Option<&str>) -> Chain {
         path: "31337".to_owned(),
         chain,
         dep: 1,
+        book_start: 1,
     }
 }
 

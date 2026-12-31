@@ -5,17 +5,17 @@
 
 use alloy_primitives::Address;
 use olobook_core::state::DeploymentState;
+use olobook_indexer::fetch::plan::Contracts;
 use olobook_indexer::fetch::sizer::RangeSizer;
 use olobook_indexer::pipeline::batch::Context;
-use olobook_indexer::pipeline::first_start::from_start;
 use olobook_indexer::pipeline::round::Pipeline;
 use olobook_indexer::rpc::RpcTransport;
 use olobook_indexer::rpc::agree::Pool;
 use olobook_indexer::store::cursor::CursorStatus;
 use tokio_util::sync::CancellationToken;
 
-use crate::pipeline::{start_blocks, until_idle_tolerating, writer_of};
-use crate::reads::{config, http, pool};
+use crate::pipeline::{first_started, until_idle_tolerating, writer_of};
+use crate::reads::{http, pool};
 use crate::support::anvil::{Anvil, Fixture};
 use crate::support::pg::TestDb;
 use crate::support::recording::Shared;
@@ -39,16 +39,14 @@ async fn run<T: RpcTransport>(
     rpc: &Pool<T>,
     (size, concurrency): (u64, usize),
 ) -> (DeploymentState, Vec<String>) {
-    let starts = start_blocks(&fixture.deployment["startBlocks"]);
-    let started = from_start(&db.pool, rpc, config(fixture), &starts)
-        .await
-        .unwrap();
-    let (deployment, publisher) = writer_of(&started, &starts);
+    let started = first_started(db, rpc, fixture).await;
+    let (deployment, publisher) = writer_of(&started);
     let mut pipeline = Pipeline {
         context: Context {
             pool: &db.pool,
             rpc,
             deployment: &deployment,
+            contracts: Contracts::of(&started.state),
             publisher: &publisher,
             cancel: CancellationToken::new(),
             held: Box::leak(Box::new(olobook_indexer::store::Held::new(&db.pool))),
@@ -60,6 +58,7 @@ async fn run<T: RpcTransport>(
         reconcile_in_backfill: false,
         unavailable: false,
         concurrency,
+        configured: None,
     };
     let (state, _, errors) = until_idle_tolerating(&mut pipeline, started.state).await;
     (state, errors)
@@ -196,17 +195,15 @@ async fn the_shutdown_abandons_the_reads_in_flight() {
     // every read from block 26 on hangs: ranges below it commit, the rest wait forever
     recording.0.stall(|r| r.from >= 26);
     let rpc = pool(vec![recording.clone()], 1);
-    let starts = start_blocks(&fixture.deployment["startBlocks"]);
-    let started = from_start(&db.pool, &rpc, config(&fixture), &starts)
-        .await
-        .unwrap();
-    let (deployment, publisher) = writer_of(&started, &starts);
+    let started = first_started(&db, &rpc, &fixture).await;
+    let (deployment, publisher) = writer_of(&started);
     let cancel = CancellationToken::new();
     let mut pipeline = Pipeline {
         context: Context {
             pool: &db.pool,
             rpc: &rpc,
             deployment: &deployment,
+            contracts: Contracts::of(&started.state),
             publisher: &publisher,
             cancel: cancel.clone(),
             held: Box::leak(Box::new(olobook_indexer::store::Held::new(&db.pool))),
@@ -218,6 +215,7 @@ async fn the_shutdown_abandons_the_reads_in_flight() {
         reconcile_in_backfill: false,
         unavailable: false,
         concurrency: 4,
+        configured: None,
     };
     let stopper = {
         let (cancel, recording) = (cancel.clone(), recording.clone());

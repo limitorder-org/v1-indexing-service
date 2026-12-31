@@ -1,6 +1,6 @@
 //! A shard of the long run (VERIFICATION.md 2, "Runs"), which a scheduler may run as shards: the seeds
 //! `OLOBOOK_ATTRIBUTION_SEEDS` names (`first..last`, both included), each drawn for `OLOBOOK_ATTRIBUTION_TXS`
-//! transactions and checked as a fixed seed's run is (P1 to P6, the assumptions), one after another, each in a task of
+//! transactions and checked as a fixed seed's run is (P1 to P7, the assumptions), one after another, each in a task of
 //! its own. Every seed runs, failing or not, each within `SEED_WITHIN`: a seed that takes longer or whose run panics is
 //! a failure (named by its seed, which replays it), and the shard goes on; a failing seed's transactions are written as
 //! a corpus file, `seed-<seed>.json`, into `OLOBOOK_ATTRIBUTION_OUT`, and the shard fails at its end. The precision of

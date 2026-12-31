@@ -57,7 +57,7 @@ pub(crate) fn shares(
         share.router_takes[1] += 1;
         share.router_takes[0] += u64::from(!take.flows_known);
     }
-    for c in counted {
+    for c in (counted.iter()).filter(|c| [properties::S5, properties::S8].contains(&c.case)) {
         let share = out.entry(tag(c.block)).or_default();
         share.s5 += u64::from(c.case == properties::S5);
         share.s8 += u64::from(c.case == properties::S8);

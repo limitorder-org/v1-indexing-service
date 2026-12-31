@@ -162,7 +162,7 @@ class Reducer:
         self.strategies = {}
         self.totals = {}  # (clone, token id) -> totals
         self.rows = {name: [] for name in ("takes", "fills", "order_events", "batch_updates", "broker_transfers",
-                                           "flips", "flip_pair_events", "anomalies", "wallet_hourly")}
+                                           "flips", "flip_pair_events", "swaps", "anomalies", "wallet_hourly")}
         self.flip_paid = {}  # by a flip's block and log: API.md 3.5 `paid`
         self.windows = {}  # market -> {"takes": [WindowTake], "before": WindowTake or None} (STATE.md 4.1)
         self.pairs = {}  # (strategy, pair id) -> the live pair (EVENTS.md 5.6)
@@ -564,7 +564,7 @@ class Reducer:
         row = {"block": self.block, "logIndex": log, "time": time_of(self.block), "marketId": market,
                "version": v, "taker": taker, "owner": taker_owner, "isBuy": buy, "base": base, "quote": quote,
                "fee": fee, "fillCount": len(records), "firstTick": ticks[0], "lastTick": ticks[-1],
-               "inFrom": None, "outTo": None, "flowsKnown": None}
+               "inFrom": None, "outTo": None, "flowsKnown": None, "swapLogIndex": None}
         self.rows["takes"].append(row)
         self.rows["fills"].extend(fills)
         self.windows[market]["takes"].append({
@@ -718,9 +718,10 @@ class Reducer:
     # ------------------------------------------------------------------ periphery events (EVENTS.md 2.1, 5)
 
     def register_clone(self, owner, clone, log):
-        self.brokers[clone] = {"clone": clone, "owner": owner, "paused": False, "strategy": None,
+        self.brokers[clone] = {"clone": clone, "owner": owner, "paused": False,
                                "homeMarketId": None, "homeTick": None, "unknownTransfers": 0,
-                               "created": {"block": self.block, "logIndex": log, "time": time_of(self.block)}}
+                               "created": {"block": self.block, "logIndex": log, "time": time_of(self.block)},
+                               "factory": "brokerFactory"}
 
     def register_strategy(self, owner, broker, strategy, log):
         """EVENTS.md 2.1: a strategy of a registered clone, its policy disabled until a PolicySet."""
@@ -728,8 +729,8 @@ class Reducer:
         self.strategies[strategy] = {"strategy": strategy, "broker": broker, "owner": owner,
                                      "policy": {"enabled": False, "minEligibleFilled": 0},
                                      "retiredFlips": 0, "retiredRoundTrips": 0,
-                                     "created": {"block": self.block, "logIndex": log}}
-        self.brokers[broker]["strategy"] = strategy
+                                     "created": {"block": self.block, "logIndex": log},
+                                     "factory": "flipFactory"}
 
     def bind(self, strategy, market, version, pos, is_bid, tick, pair_id):
         """EVENTS.md 5.6: a pair log binds a position where the strategy rested a leg in this transaction: one of
@@ -771,9 +772,9 @@ class Reducer:
             "bidAmount": amounts[0], "askAmount": amounts[1]})
 
     def cancelled_leg(self, strategy, pair, is_bid):
-        """EVENTS.md 5.6, "Pair rows": a cancelled pair's leg on a side, a record this transaction's cancels ended, of
-        the clone, at the pair's position for the side, on that side, at its tick, in its version, bound to the pair;
-        its open just before that cancel (0 when none: the leg was empty)."""
+        """EVENTS.md 5.6, "Pair rows": a cancelled or moved pair's leg on a side, a record this transaction's cancels
+        ended, of the clone, at the pair's position for the side, on that side, at its tick, in its version, bound to
+        the pair; its open just before that cancel (0 when none: the leg was empty)."""
         side = "bid" if is_bid else "ask"
         key = (pair["marketId"], pair["version"], pair[side + "Pos"])
         if key not in self.cancelled_open or self.bindings.get((strategy, *key)) != pair["pairId"]:
@@ -793,6 +794,16 @@ class Reducer:
         st["retiredFlips"] += pair["bidFlips"] + pair["askFlips"]
         st["retiredRoundTrips"] += min(pair["bidFlips"], pair["askFlips"])
 
+    @staticmethod
+    def rests(pair, is_bid, own, fills):
+        """EVENTS.md 5.6, "Whose cancel it was": what a move stores of the pair's leg on a side that had `own` open,
+        with the `fills` it settled of the other leg."""
+        amount = own + fills
+        if is_bid:
+            budget = quote_down(own, pair["bidTick"]) + quote_down(fills, pair["askTick"])
+            amount = floor(budget / price(pair["bidTick"]))
+        return stored(min(amount, 2**112 - 1))
+
     def flipped(self, log, strategy, caller, pair_id, market, version, from_version, pos, is_bid, tick, amount):
         """EVENTS.md 5.6 Flipped: one leg grown; its flips row."""
         assert 1 <= from_version <= version and version == self.markets[market]["currentVersion"]
@@ -809,14 +820,22 @@ class Reducer:
         assert made or key in self.modified_open
         if made:
             self.bind(strategy, market, version, pos, is_bid, tick, pair_id)
+        # what this transaction settled of the pair's other leg so far, by its position in the pair's word as it stood
+        # before a move
+        other = "ask" if is_bid else "bid"
+        settled = [e for e in self.rows["order_events"]
+                   if e["block"] == self.block and e["logIndex"] < log and e["filledPaid"] > 0
+                   and (e["marketId"], e["version"], e.get("pos")) == (market, from_version, pair[other + "Pos"])]
+        assert len(settled) == 1 and settled[0]["maker"] == r["maker"] and settled[0]["isBidBefore"] != is_bid
         # grown_by's before: what the last Modified replaced; 0 for a Placed, unless a move, whose before is the leg's
-        # open in fromVersion just before its Cancelled (0 when that side had no live leg there)
+        # open in fromVersion just before its Cancelled, but 0 when the amount says that the cancel was the clone's own
         if from_version < version:
-            # the move left no live leg on that side in fromVersion: it cancelled it, or there was none
-            old_pos = pair[side + "Pos"]
-            old = self.live_pool((market, from_version, old_pos))
-            assert old is None or not (old["maker"] == r["maker"] and old["isBid"] == is_bid and old["tick"] == tick)
-            before = self.cancelled_open.get((market, from_version, old_pos), 0)
+            fills = settled[0]["filledPaid"]
+            before = self.cancelled_leg(strategy, pair, is_bid)
+            empty, held = (self.rests(pair, is_bid, own, fills) for own in (0, before))
+            if before >= amount or (empty == amount and held != amount):
+                before = 0
+            assert self.rests(pair, is_bid, before, fills) == amount
         elif made:
             before = 0
         else:
@@ -830,13 +849,7 @@ class Reducer:
             "fromVersion": from_version, "legPos": pos, "legIncarnation": r["incarnation"], "legTick": tick,
             "legIsBid": is_bid, "legAmount": amount, "grownBy": amount - before,
             "roundTrip": min(pair["bidFlips"], pair["askFlips"]) > low})
-        # API.md 3.5 `paid`: the pair's other leg, by its position in the pair's word as it stood before a move, and what
-        # this transaction settled of its record there so far
-        other = "ask" if is_bid else "bid"
-        settled = [e for e in self.rows["order_events"]
-                   if e["block"] == self.block and e["logIndex"] < log and e["filledPaid"] > 0
-                   and (e["marketId"], e["version"], e.get("pos")) == (market, from_version, pair[other + "Pos"])]
-        assert len(settled) == 1 and settled[0]["maker"] == r["maker"] and settled[0]["isBidBefore"] != is_bid
+        # API.md 3.5 `paid`: the pair's other leg and what was settled of it
         self.flip_paid[(self.block, log)] = {
             "side": other, "tick": settled[0]["tickBefore"], "base": str(settled[0]["filledPaid"])}
 
@@ -975,14 +988,16 @@ class Reducer:
     def epilogue(self, sender, router):
         tx = self.tx
         book_logs = [e for e in tx if e["book"]]
-        for take in (e for e in tx if e["event"] == "Take"):
+        router_takes = [e for e in tx if e["event"] == "Take" and e["row"]["taker"] == router]
+        for take in router_takes:
             row = take["row"]
-            if row["taker"] == router:
-                row["owner"] = sender  # 7.2
-                for f in self.rows["fills"]:
-                    if (f["block"], f["logIndex"]) == (row["block"], row["logIndex"]):
-                        f["selfTrade"] = f["owner"] == sender
-                self.router_flows(take, row)
+            row["owner"] = sender  # 7.2
+            for f in self.rows["fills"]:
+                if (f["block"], f["logIndex"]) == (row["block"], row["logIndex"]):
+                    f["selfTrade"] = f["owner"] == sender
+            self.router_flows(take, row)
+        if router_takes:
+            self.rows["swaps"].append(self.swap([take["row"] for take in router_takes], sender))
         rows = []
         for t in (e for e in tx if e["event"] == "Transfer"):
             rows.extend(self.broker_transfer(t, book_logs))
@@ -1057,6 +1072,38 @@ class Reducer:
             known = len(matched) == len(window)
         row["flowsKnown"] = known
         row["inFrom"], row["outTo"] = (in_from, out_to) if known else (None, None)
+
+    def swap(self, takes, sender):
+        """The one swap of a transaction's router takes, whose router logs no event for a trade (EVENTS.md 7.3, "Without
+        one"): its row at its last take (SCHEMA.md 4.10), its two sides by its takes (ALGORITHMS.md 10.1), the tokens by
+        their addresses, here their names."""
+        known = all(t["flowsKnown"] for t in takes)
+        m = lambda t: self.markets[t["marketId"]]
+        token_in = lambda t: TOKEN_NAMES[m(t)["quoteId"] if t["isBuy"] else m(t)["baseId"]]
+        token_out = lambda t: TOKEN_NAMES[m(t)["baseId"] if t["isBuy"] else m(t)["quoteId"]]
+        paid = lambda t: t["quote"] + t["fee"] if t["isBuy"] else t["base"]
+        got = lambda t: t["base"] if t["isBuy"] else t["quote"] - t["fee"]
+        pay = [t for t in takes if t["inFrom"] is not None]
+        rec = [t for t in takes if t["outTo"] is not None]
+        last = takes[-1]
+        row = {"block": last["block"], "logIndex": last["logIndex"], "subIndex": last["fillCount"], "time": last["time"],
+               "sender": sender, "owner": self.attr(sender), "flowsKnown": known, "channel": 0, "executor": None,
+               "fillsLength": None, "fills": None, "kept": None, "markets": sorted({t["marketId"] for t in takes})}
+        if known and pay and len({(token_in(t), t["inFrom"]) for t in pay}) == 1:
+            payer = pay[0]["inFrom"]
+            row.update({"tokenIn": token_in(pay[0]), "amountIn": str(sum(map(paid, pay))),
+                        "payer": None if payer == "router" else payer, "nativeIn": payer == "router"})
+        else:
+            row.update({"tokenIn": None, "amountIn": None, "payer": None, "nativeIn": None})
+        if known and rec and len({(token_out(t), t["outTo"]) for t in rec}) == 1:
+            to = rec[0]["outTo"]
+            row.update({"tokenOut": token_out(rec[0]), "amountOut": str(sum(map(got, rec))),
+                        "recipient": None if to == "router" else to, "nativeOut": to == "router"})
+        else:
+            row.update({"tokenOut": None, "amountOut": None, "recipient": None, "nativeOut": None})
+        for t in takes:
+            t["swapLogIndex"] = row["logIndex"]
+        return row
 
     def broker_transfer(self, t, book_logs):
         """EVENTS.md 7.4: the broker_transfers rows of one fetched Transfer."""
@@ -1578,8 +1625,7 @@ def api_fill(s, f, take):
             "unclaimedAfter": str(f["unclaimedAfter"]), "taker": take["taker"], "takerOwner": take["owner"],
             "selfTrade": f["selfTrade"],
             "rebate": str(fill_rebate(version, base, f["tick"])),
-            # API.md 3.3: `legPair` the same value as `pair`
-            "pair": order_pair(s, f), "legPair": order_pair(s, f)}
+            "pair": order_pair(s, f)}
 
 
 def order_pair(s, row):
@@ -1668,7 +1714,6 @@ def history(s, owner):
                          "side": "bid" if bid else "ask", "tick": e["tickBefore"],
                          "base": None if bid else str(e["refund"]), "quote": str(e["refund"]) if bid else None,
                          "pair": order_pair(s, e)})
-    by_tx = {}
     for t in s.rows["takes"]:
         if t["owner"] != owner:
             continue
@@ -1677,12 +1722,9 @@ def history(s, owner):
                          "marketId": t["marketId"], "version": t["version"], "side": "buy" if t["isBuy"] else "sell",
                          "base": str(t["base"]), "quote": str(t["quote"]), "fee": str(t["fee"]),
                          "take": api_take(s, t)})
-        elif t["taker"] == "router":
-            by_tx.setdefault(t["block"], []).append(t)  # one transaction a block in these scenarios
-    for block, router_takes in by_tx.items():
-        last = router_takes[-1]
-        rows.append({"key": [last["block"], last["logIndex"], last["fillCount"], 0, 0], "kind": "swap",
-                     "swap": swap_row(s, router_takes)})
+    for w in s.rows["swaps"]:
+        if w["owner"] == owner:
+            rows.append({"key": [w["block"], w["logIndex"], w["subIndex"], 0, 0], "kind": "swap", "swap": api_swap(s, w)})
     for f in s.rows["flips"]:  # a flip of one of the owner's strategies: the leg grown, alone at its log
         st = s.strategies[f["strategy"]]
         if st["owner"] != owner:
@@ -1736,36 +1778,22 @@ def order_ref(e):
             "incarnation": e["incarnation"]}
 
 
-def swap_row(s, takes):
-    """ALGORITHMS.md 10.1 (no account_mismatches rows in these scenarios); tokens as addresses (API.md 6.3), here
-    their names."""
-    known = all(t["flowsKnown"] for t in takes)
-    m = lambda t: s.markets[t["marketId"]]
-    token_in = lambda t: TOKEN_NAMES[m(t)["quoteId"] if t["isBuy"] else m(t)["baseId"]]
-    token_out = lambda t: TOKEN_NAMES[m(t)["baseId"] if t["isBuy"] else m(t)["quoteId"]]
-    paid = lambda t: t["quote"] + t["fee"] if t["isBuy"] else t["base"]
-    got = lambda t: t["base"] if t["isBuy"] else t["quote"] - t["fee"]
-    pay = [t for t in takes if t["inFrom"] is not None]
-    rec = [t for t in takes if t["outTo"] is not None]
-    row = {"sender": takes[-1]["owner"], "flowsKnown": known}
-    if known and pay and len({(token_in(t), t["inFrom"]) for t in pay}) == 1:
-        payer = pay[0]["inFrom"]
-        row.update({"tokenIn": token_in(pay[0]), "amountIn": str(sum(map(paid, pay))),
-                    "payer": None if payer == "router" else payer, "nativeIn": payer == "router"})
-    else:
-        row.update({"tokenIn": None, "amountIn": None, "payer": None, "nativeIn": None})
-    if known and rec and len({(token_out(t), t["outTo"]) for t in rec}) == 1:
-        to = rec[0]["outTo"]
-        row.update({"tokenOut": token_out(rec[0]), "amountOut": str(sum(map(got, rec))),
-                    "recipient": None if to == "router" else to, "nativeOut": to == "router"})
-    else:
-        row.update({"tokenOut": None, "amountOut": None, "recipient": None, "nativeOut": None})
-    row["takes"] = [api_take(s, t) for t in takes]
-    return row
+def api_swap(s, w):
+    """API.md 6.3's `swap` of a swaps row (no account_mismatches rows in these scenarios, and no executor)."""
+    fields = ("sender", "flowsKnown", "tokenIn", "amountIn", "payer", "nativeIn", "tokenOut", "amountOut", "recipient",
+              "nativeOut", "kept", "channel", "executor")
+    takes = [t for t in s.rows["takes"] if (t["block"], t["swapLogIndex"]) == (w["block"], w["logIndex"])]
+    return {**{field: w[field] for field in fields}, "takes": [api_take(s, t) for t in takes]}
+
+
+def pair_columns(s, row):
+    """SCHEMA.md 3.5: the pair the order was placed for (EVENTS.md 5.6, "An order's pair"), null for none."""
+    pair = s.order_pairs.get((row["marketId"], row["version"], row["pos"], row["incarnation"]))
+    return {"pairStrategy": pair["strategy"], "pairId": pair["pairId"]} if pair else {"pairStrategy": None, "pairId": None}
 
 
 def state_tables(s):
-    pool = [pool_row(r) for key in sorted(s.pool) for r in s.pool[key]]
+    pool = [{**pool_row(r), **pair_columns(s, r)} for key in sorted(s.pool) for r in s.pool[key]]
     batch = [batch_row(r) for key in sorted(s.batch) for r in s.batch[key]]
     return {
         "book_settings": amounts_as_strings(s.settings, AMOUNT_KEYS),
@@ -1788,6 +1816,10 @@ def state_tables(s):
         "flip_pairs": [v for _, v in sorted(s.pairs.items())],
         "flip_leg_bindings": [{"strategy": st, "marketId": m, "version": v, "pos": pos, "pairId": pair}
                               for (st, m, v, pos), pair in sorted(s.bindings.items())],
+        # the lists the deployment is configured with, one contract each (SCHEMA.md 3.11; roles: 1.3)
+        "sources": [{"role": 0, "place": 0, "address": "router", "brokerFactory": None},
+                    {"role": 1, "place": 0, "address": "brokerFactory", "brokerFactory": None},
+                    {"role": 2, "place": 0, "address": "flipFactory", "brokerFactory": "brokerFactory"}],
         "take_windows": [{"marketId": m, **w} for m, w in sorted(s.windows.items())],
     }
 

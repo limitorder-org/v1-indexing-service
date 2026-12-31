@@ -22,6 +22,7 @@ pub(crate) enum KeyType {
 pub(crate) const TYPED_KEYS: &[(&str, KeyType)] = &[
     ("service.events_window_secs", KeyType::Integer),
     ("service.takeover_grace_secs", KeyType::Integer),
+    ("service.stop_delay_ms", KeyType::Integer),
     ("service.handover_wait_ms", KeyType::Integer),
     ("service.max_stream_connections", KeyType::Integer),
     ("service.rate_per_sec", KeyType::Integer),
@@ -41,12 +42,6 @@ pub(crate) const TYPED_KEYS: &[(&str, KeyType)] = &[
     ("chains.*.verify_every_blocks", KeyType::Integer),
     ("chains.*.reconcile_in_backfill", KeyType::Bool),
     ("chains.*.book.start_block", KeyType::Integer),
-    ("chains.*.router.start_block", KeyType::Integer),
-    ("chains.*.broker_factory.start_block", KeyType::Integer),
-    (
-        "chains.*.flip_strategy_factory.start_block",
-        KeyType::Integer,
-    ),
     ("chains.*.fetch.range_initial", KeyType::Integer),
     ("chains.*.fetch.range_max", KeyType::Integer),
     ("chains.*.fetch.concurrency", KeyType::Integer),
@@ -57,6 +52,7 @@ pub(crate) const TYPED_KEYS: &[(&str, KeyType)] = &[
     ("chains.*.live.finalized_poll_ms", KeyType::Integer),
     ("chains.*.live.fetch_hedge_ms", KeyType::Integer),
     ("chains.*.live.logs_bloom", KeyType::Bool),
+    ("chains.*.live.push_headers", KeyType::Bool),
     ("chains.*.live.push_empty_blocks", KeyType::Bool),
 ];
 

@@ -1,12 +1,12 @@
 //! A first start from a snapshot (STATE.md 8.3; SYNC.md 7.1 with `snapshot_import` a manifest's URL). The checks of
-//! steps 1 to 4 change nothing: the manifest's signature, format, reducer version, chain, book and sources; the
+//! steps 1 to 4 change nothing: the manifest's signature, format, reducer version, chain, book and its start block; the
 //! object's size and SHA-256; the block's agreed header; the decoded state's full hash. Step 5 is the first start's
 //! one transaction under the partitions lock: the `deployments` row with coverage from the block after the snapshot's,
-//! the cursor at the snapshot's own block, the state's rows, the take window seeds and the carries. The object is the
-//! manifest's `object` key under the manifest URL's prefix before `<chainId>/<book>/` (the bucket's root, or the
-//! distribution in front of it).
+//! the cursor at the snapshot's own block, the state's rows, its lists of sources among them, the take window seeds and
+//! the carries. The object is the manifest's `object` key under the manifest URL's prefix before `<chainId>/<book>/` (the
+//! bucket's root, or the distribution in front of it).
 
-use alloy_primitives::{B256, U256};
+use alloy_primitives::{Address, B256, U256};
 use olobook_core::state::DeploymentState;
 use olobook_core::state::snapshot::Carries;
 use sha2::{Digest, Sha256};
@@ -15,9 +15,9 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use super::manifest::{FORMAT, Manifest, Source};
-use crate::config::{ChainConfig, SourceConfig};
+use crate::config::ChainConfig;
 use crate::fetch::{RangeError, reads};
-use crate::pipeline::first_start::{FIRST_EPOCH, Started, start_blocks};
+use crate::pipeline::first_start::{FIRST_EPOCH, Started};
 use crate::rpc::RpcTransport;
 use crate::rpc::agree::{AgreeError, Pool};
 use crate::store::StoreError;
@@ -71,23 +71,13 @@ pub struct Checked {
     pub carries: Carries,
 }
 
-/// The sources the config names, as a manifest writes them (STATE.md 8.5 `sources`).
-pub fn sources_of(chain: &ChainConfig) -> BTreeMap<String, Source> {
-    let source = |s: &SourceConfig| Source {
-        address: format!("{:#x}", s.address.0),
-        start_block: s.start_block,
+/// What a manifest's `sources` names: the book and its start block (STATE.md 8.5).
+pub fn sources_of(book: Address, start_block: u64) -> BTreeMap<String, Source> {
+    let book = Source {
+        address: format!("{book:#x}"),
+        start_block,
     };
-    let mut sources = BTreeMap::from([("book".to_owned(), source(&chain.book))]);
-    for (name, configured) in [
-        ("router", &chain.router),
-        ("brokerFactory", &chain.broker_factory),
-        ("flipFactory", &chain.flip_strategy_factory),
-    ] {
-        if let Some(s) = configured {
-            sources.insert(name.to_owned(), source(s));
-        }
-    }
-    sources
+    BTreeMap::from([("book".to_owned(), book)])
 }
 
 async fn download(http: &reqwest::Client, url: &str) -> Result<Vec<u8>, ImportError> {
@@ -119,7 +109,7 @@ fn object_url(manifest_url: &str, manifest: &Manifest) -> Option<String> {
     Some(format!("{base}/{}", manifest.object))
 }
 
-/// STATE.md 8.3 step 1: the manifest's signature, versions, chain, book and sources.
+/// STATE.md 8.3 step 1: the manifest's signature, versions, chain and book, with the block the book is read from.
 fn check_manifest(chain: &ChainConfig, manifest: &Manifest) -> Result<(), ImportError> {
     let pem = chain.snapshot_pubkey.as_deref().unwrap_or_default();
     manifest
@@ -140,10 +130,12 @@ fn check_manifest(chain: &ChainConfig, manifest: &Manifest) -> Result<(), Import
     if manifest.book != format!("{:#x}", chain.book.address.0) {
         return Err(refused("book", format!("book {}", manifest.book)));
     }
-    if manifest.sources != sources_of(chain) {
+    if manifest.sources.get("book")
+        != sources_of(chain.book.address.0, chain.book.start_block).get("book")
+    {
         return Err(refused(
             "sources",
-            "the snapshot's sources are not the config's",
+            "the snapshot's book does not start at the config's block",
         ));
     }
     Ok(())
@@ -238,7 +230,7 @@ pub async fn write(
     let row = deployments::insert(
         &mut *tx,
         &chain.core_config(),
-        &start_blocks(chain),
+        chain.book.start_block,
         &start,
         epoch,
     )

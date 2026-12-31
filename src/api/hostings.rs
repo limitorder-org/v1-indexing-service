@@ -1,16 +1,19 @@
-//! `GET /v1/{chain}/hostings/{clone}` (API.md 6.6; ALGORITHMS.md 11): a registered Broker clone with a FlipStrategy.
-//! Its policy, home market, totals and unknown transfers come from the served state at the response's view; its `mid`
-//! (2), `value` (11.1), `pnl` (11.3) and its strategy's flips and round trips (11.4) from the olobook-core derived
-//! layer at that state; whether its money ever failed to add up and its transfers (list 9, from `meta.historyFrom`
-//! on) from the database in the response's transaction.
+//! `GET /v1/{chain}/hostings/{clone}` (API.md 6.6; ALGORITHMS.md 11): a registered Broker clone with its
+//! FlipStrategies, one or more. Their policies, its home market, totals and unknown transfers come from the served
+//! state at the response's view; its `mid` (2), `value` (11.1), `pnl` (11.3) and its flips and round trips, each
+//! strategy's and their sums (11.4), from the olobook-core derived layer at that state; whether its money ever failed
+//! to add up and its transfers (list 9, from `meta.historyFrom` on) from the database in the response's transaction.
 
 use alloy_primitives::Address;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::Response;
-use olobook_core::derived::hosting::{flip_counts, hosting_pnl, hosting_value};
+use olobook_core::derived::hosting::{
+    flip_counts, hosting_flip_counts, hosting_pnl, hosting_value,
+};
 use olobook_core::derived::prices::market_prices;
 use olobook_core::state::DeploymentState;
+use olobook_core::state::types::FlipStrategy;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -41,6 +44,22 @@ fn store(error: crate::store::StoreError) -> ApiError {
     ApiError::internal(error.to_string())
 }
 
+/// A strategy of the Hosting: as its clone lists it, with its own flips and round trips (API.md 6.6).
+fn hosted_strategy_json(
+    state: &DeploymentState,
+    strategy: &FlipStrategy,
+) -> Result<Value, ApiError> {
+    let (flips, round_trips) = flip_counts(state, strategy.strategy)
+        .map_err(derived)?
+        .ok_or_else(|| ApiError::internal("a Hosting's strategy is not registered"))?;
+    let mut out = strategy_json(strategy);
+    if let Some(object) = out.as_object_mut() {
+        object.insert("flips".to_owned(), json!(flips));
+        object.insert("roundTrips".to_owned(), json!(round_trips));
+    }
+    Ok(out)
+}
+
 /// The Hosting's numbers from the state (API.md 6.6), `mismatched` read from the database; none for a clone that is
 /// not a registered broker with a strategy.
 fn hosting_json(
@@ -52,9 +71,12 @@ fn hosting_json(
     let Some(broker) = book.broker(clone) else {
         return Ok(None);
     };
-    let Some(strategy) = broker.strategy.and_then(|s| book.strategy(s)) else {
+    let strategies = (state.strategies_of(clone))
+        .map(|strategy| hosted_strategy_json(state, strategy))
+        .collect::<Result<Vec<Value>, _>>()?;
+    if strategies.is_empty() {
         return Ok(None);
-    };
+    }
     let mid = broker
         .home_market_id
         .map(|home| market_prices(state, home))
@@ -83,15 +105,11 @@ fn hosting_json(
             })
             .collect()
     };
-    let (flips, round_trips) = flip_counts(state, strategy.strategy)
-        .map_err(derived)?
-        .ok_or_else(|| ApiError::internal("a Hosting's strategy is not registered"))?;
-    let policy = strategy_json(strategy);
+    let (flips, round_trips) = hosting_flip_counts(state, clone).map_err(derived)?;
     Ok(Some(json!({
         "clone": hex_address(clone),
         "owner": hex_address(broker.owner),
-        "strategy": policy.get("address"),
-        "policy": policy.get("policy"),
+        "strategies": strategies,
         "homeMarketId": broker.home_market_id.map(|m| m.0),
         "mid": mid,
         "value": value.map(|v| v.to_string()),
@@ -124,10 +142,7 @@ fn transfer_json(transfer: &Transfer, cursor: String) -> Value {
 /// `404` before any read when the clone is no Hosting: no registered broker with a registered strategy (API.md 6.6).
 fn hosting_exists(served: &Served, meta: &Meta, clone: Address) -> Result<(), ApiError> {
     at_view(&served.publisher, meta, |s| {
-        let book = s.book();
-        book.broker(clone)
-            .and_then(|b| b.strategy)
-            .is_some_and(|strategy| book.strategy(strategy).is_some())
+        s.strategies_of(clone).next().is_some()
     })?
     .then_some(())
     .ok_or_else(|| ApiError::not_found("no Hosting of this clone"))

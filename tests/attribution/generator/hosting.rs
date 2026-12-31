@@ -1,20 +1,23 @@
-//! The draws of Hosting (VERIFICATION.md 2, "Generator"): Flip to Make pairs hosted, amended and cancelled through a
-//! clone's FlipStrategy by its owner or its delegate, flipped by anyone, moved into a newer version by the book owner's
-//! fee change and a flip; a bulk's Flip operation before a take, naming a strategy of another clone, one of the same
-//! clone, or a contract that is no strategy; and a clone made with `createAt`, its first calls in the same transaction.
+//! The draws of Hosting (VERIFICATION.md 2, "Generator"): Flip to Make pairs hosted, amended and cancelled through one
+//! of a clone's FlipStrategies by its owner or its delegate, flipped by anyone, moved into a newer version by the book
+//! owner's fee change and a flip; legs that name a position another pair names; orders the clone places itself at such
+//! positions, right before a strategy's call among them; a bulk's Flip operation before a take, naming a strategy of
+//! another clone, one of the same clone, or a contract that is no strategy; and a clone made with `createAt`, its
+//! first calls in the same transaction.
 
 use alloy_primitives::{Address, U256};
-use olobook_core::protocol::Pos;
 use olobook_core::protocol::config_word::ConfigWord;
 use olobook_core::protocol::market_op::MarketOp;
 use olobook_core::protocol::params::{Tag, TakeParams, mode};
 use olobook_core::protocol::take_list::{PoolEntry, TakeList};
+use olobook_core::protocol::{Pos, Tick};
 
 use super::{Action, Effect, Generator, Order, Pair};
 use crate::chain::Clone;
 use crate::support::actions::{self, Abi, Tx, abi_call};
 use olobook_core::protocol::broker_ops::encode_bulk;
 use olobook_core::protocol::calls::BrokerCall;
+use olobook_core::protocol::params::PlaceParams;
 
 /// A bulk's Flip operation's header byte: OpKind.Flip (v1-periphery IBroker), its bit 7 clear.
 const FLIP_OP: u8 = 8;
@@ -78,34 +81,63 @@ impl Generator {
         }
     }
 
-    /// A clone that has a FlipStrategy, and who acts on it: its owner, or its delegate when it has one.
+    /// A clone that has a FlipStrategy, who acts on it (its owner, or its delegate when it has one) and one of its
+    /// strategies.
     fn hosted_clone(&mut self) -> Option<(Clone, Address, Address)> {
-        let hosted: Vec<Clone> = self
-            .d
-            .clones
-            .iter()
-            .filter(|c| c.strategy.is_some())
-            .copied()
-            .collect();
-        let clone = self.pick(&hosted)?;
+        let strategies = self.d.strategies.clone();
+        let (strategy, clone) = self.pick(&strategies)?;
         let actor = match clone.delegate {
             Some(delegate) if self.rng.bool() => delegate,
             _ => clone.owner,
         };
-        Some((clone, actor, clone.strategy.unwrap()))
+        Some((clone, actor, strategy))
     }
 
-    /// One to four pairs hosted in a market's current version, paid from the clone's account and the owner's wallet.
+    /// Whether no order the model holds rests at `pos` of the version `c`.
+    fn free(&self, c: U256, pos: Pos) -> bool {
+        !(self.orders.iter().flatten()).any(|o| o.c == c && o.pos == pos)
+    }
+
+    fn fresh_pos(&mut self) -> Pos {
+        self.next_pos += 1;
+        Pos(self.next_pos - 1)
+    }
+
+    /// A leg's position: a fresh one, or now and then one of `named`, not `other` (the pair's other leg): for a leg
+    /// that rests an order, one that holds none and that no leg of this call rests at (`resting`).
+    fn leg_pos(
+        &mut self,
+        (c, rests): (U256, bool),
+        (named, resting): (&[Pos], &[Pos]),
+        other: Option<Pos>,
+    ) -> Pos {
+        if self.rng.u32(..4) == 0 {
+            let open: Vec<Pos> = (named.iter().copied())
+                .filter(|p| {
+                    Some(*p) != other && (!rests || (self.free(c, *p) && !resting.contains(p)))
+                })
+                .collect();
+            if let Some(pos) = self.pick(&open) {
+                return pos;
+            }
+        }
+        self.fresh_pos()
+    }
+
+    /// One to four pairs hosted in a market's current version, paid from the clone's account and the owner's wallet. A
+    /// leg may name a position that a pair of the call, or of one of the clone's strategies, names already.
     pub(super) fn host(&mut self) -> Option<Action> {
         let (clone, actor, strategy) = self.hosted_clone()?;
         let market = self.market();
         let m = self.d.markets[market].clone();
-        let mut bytes = Vec::new();
+        let mut named: Vec<Pos> = (self.pairs.iter())
+            .filter(|p| p.clone == clone && p.c == m.c)
+            .flat_map(|p| [p.bid.0, p.ask.0])
+            .collect();
+        let mut resting = Vec::new();
         let mut pairs = Vec::new();
         for _ in 0..self.rng.usize(1..=4) {
             let (bid_tick, ask_tick) = (self.tick(&m, true), self.tick(&m, false));
-            let (bid_pos, ask_pos) = (Pos(self.next_pos), Pos(self.next_pos + 1));
-            self.next_pos += 2;
             let empty = self.rng.u32(..6);
             let bid_amount = if empty == 0 {
                 U256::ZERO
@@ -117,14 +149,14 @@ impl Generator {
             } else {
                 self.base_amount(&m)
             };
-            for (pos, tick, amount) in [
-                (bid_pos, bid_tick, bid_amount),
-                (ask_pos, ask_tick, ask_amount),
-            ] {
-                bytes.extend(pos.0.to_be_bytes());
-                bytes.extend(tick.0.to_be_bytes());
-                bytes.extend(&amount.to_be_bytes::<32>()[18..]);
-            }
+            let bid_rests = !bid_amount.is_zero();
+            let bid_pos = self.leg_pos((m.c, bid_rests), (&named, &resting), None);
+            named.push(bid_pos);
+            resting.extend(bid_rests.then_some(bid_pos));
+            let ask_rests = !ask_amount.is_zero();
+            let ask_pos = self.leg_pos((m.c, ask_rests), (&named, &resting), Some(bid_pos));
+            named.push(ask_pos);
+            resting.extend(ask_rests.then_some(ask_pos));
             pairs.push(Pair {
                 strategy,
                 clone,
@@ -136,6 +168,18 @@ impl Generator {
                 live: true,
             });
         }
+        Some(self.hosting(actor, pairs))
+    }
+
+    /// The call that hosts `pairs`, of one strategy and version, sent by `actor`.
+    fn hosting(&self, actor: Address, pairs: Vec<Pair>) -> Action {
+        let (strategy, m) = (pairs[0].strategy, &self.d.markets[pairs[0].market]);
+        let mut bytes = Vec::new();
+        for (pos, tick, amount) in pairs.iter().flat_map(|p| [p.bid, p.ask]) {
+            bytes.extend(pos.0.to_be_bytes());
+            bytes.extend(tick.0.to_be_bytes());
+            bytes.extend(&amount.to_be_bytes::<32>()[18..]);
+        }
         let data = abi_call(
             "hostPairs(uint256,bytes,uint8)",
             vec![Abi::Word(m.c), Abi::Bytes(bytes), Abi::uint(AUTO)],
@@ -145,7 +189,7 @@ impl Generator {
             pairs.len(),
             m.id
         );
-        Some(Action::of(
+        Action::of(
             Tx {
                 from: actor,
                 to: Some(strategy),
@@ -154,7 +198,110 @@ impl Generator {
             },
             what,
             Effect::Hosted(pairs),
-        ))
+        )
+    }
+
+    /// The clone's own order at `pos`, on the side `bid` and at `tick`, placed by its owner or delegate and paid from
+    /// its account and the owner's wallet.
+    fn own_order(
+        &mut self,
+        clone: Clone,
+        market: usize,
+        (pos, tick, bid): (Pos, Tick, bool),
+    ) -> Action {
+        let actor = match clone.delegate {
+            Some(delegate) if self.rng.bool() => delegate,
+            _ => clone.owner,
+        };
+        let m = self.d.markets[market].clone();
+        let amount = self.base_amount(&m);
+        let p = PlaceParams {
+            is_bid: bid,
+            tick,
+            amount,
+            pos,
+            flags: mode::AUTO,
+        };
+        let order = Order {
+            maker: clone.clone,
+            owner: clone.owner,
+            delegate: clone.delegate,
+            by_clone: true,
+            market,
+            c: m.c,
+            pos,
+            tick,
+            bid,
+            amount,
+        };
+        let what = format!(
+            "{actor:#x} places at {pos:?}, which a pair names, in market {} through clone {:#x}",
+            m.id, clone.clone
+        );
+        let call = BrokerCall::Op {
+            op: MarketOp::Place { k: m.k, p },
+            settlement: None,
+        };
+        self.clone_action(actor, clone.clone, call, what, Effect::Place(order))
+    }
+
+    /// The clone's own order where a leg of the pair at `index` would rest, when the leg's position holds none and
+    /// the pair is of its market's current version.
+    fn own_at(&mut self, index: usize) -> Option<Action> {
+        let pair = self.pairs[index].clone();
+        if pair.c != self.d.markets[pair.market].c {
+            return None;
+        }
+        let legs: Vec<(Pos, Tick, bool)> = [
+            (pair.bid.0, pair.bid.1, true),
+            (pair.ask.0, pair.ask.1, false),
+        ]
+        .into_iter()
+        .filter(|(pos, ..)| self.free(pair.c, *pos))
+        .collect();
+        let leg = self.pick(&legs)?;
+        Some(self.own_order(pair.clone, pair.market, leg))
+    }
+
+    /// The clone's own order where a leg of some live pair would rest.
+    pub(super) fn own_at_leg(&mut self) -> Option<Action> {
+        let index = self.live_pair()?;
+        self.own_at(index)
+    }
+
+    /// The clone's own order at a position a pair names, on that leg's side and at its tick, right before the
+    /// strategy's call: a flip or an amend of that pair, or a hosting of a pair whose leg there is empty (EVENTS.md
+    /// 5.6, "What the logs do not tell": the first shape).
+    pub(super) fn own_before_strategy(&mut self) -> Option<Vec<Action>> {
+        if self.rng.bool() {
+            let index = self.live_pair()?;
+            let own = self.own_at(index)?;
+            let call = if self.rng.bool() {
+                self.flip_pair(index)
+            } else {
+                self.amend_pair_at(index)
+            };
+            return Some(vec![own, call]);
+        }
+        let (clone, actor, strategy) = self.hosted_clone()?;
+        let market = self.market();
+        let m = self.d.markets[market].clone();
+        let bid = self.rng.bool();
+        let empty = (self.fresh_pos(), self.tick(&m, bid), U256::ZERO);
+        let own = self.own_order(clone, market, (empty.0, empty.1, bid));
+        let other = (self.fresh_pos(), self.tick(&m, !bid), self.base_amount(&m));
+        let (bid_leg, ask_leg) = if bid { (empty, other) } else { (other, empty) };
+        let pair = Pair {
+            strategy,
+            clone,
+            market,
+            c: m.c,
+            id: 0,
+            bid: bid_leg,
+            ask: ask_leg,
+            live: true,
+        };
+        Some(vec![own, self.hosting(actor, vec![pair])])
     }
 
     /// A live pair, by its index in the model.
@@ -215,6 +362,11 @@ impl Generator {
     /// A live pair's legs set to new ticks and amounts by the owner or the delegate, paid as a host is.
     pub(super) fn amend_pair(&mut self) -> Option<Action> {
         let index = self.live_pair()?;
+        Some(self.amend_pair_at(index))
+    }
+
+    /// The amend of the pair at `index` (above).
+    fn amend_pair_at(&mut self, index: usize) -> Action {
         let pair = self.pairs[index].clone();
         let actor = match pair.clone.delegate {
             Some(delegate) if self.rng.bool() => delegate,
@@ -239,7 +391,7 @@ impl Generator {
             "{actor:#x} amends pair {} of strategy {:#x}",
             pair.id, pair.strategy
         );
-        Some(Action::of(
+        Action::of(
             Tx {
                 from: actor,
                 to: Some(pair.strategy),
@@ -247,8 +399,12 @@ impl Generator {
                 what: "amend pair",
             },
             what,
-            Effect::None,
-        ))
+            Effect::Amended {
+                pair: index,
+                bid: (bid_tick, bid_amount),
+                ask: (ask_tick, ask_amount),
+            },
+        )
     }
 
     /// One to three live pairs of one strategy and version cancelled by the owner or the delegate, settled in the
@@ -443,7 +599,6 @@ impl Generator {
         let clone = Clone {
             clone: address,
             owner,
-            strategy: None,
             delegate: None,
         };
         let factory = self.d.broker_factory;

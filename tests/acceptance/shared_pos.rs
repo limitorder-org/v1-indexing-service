@@ -62,7 +62,7 @@ fn legs_at(pairs: &Value, pos: u64) -> Vec<(&Value, &Value)> {
 }
 
 /// Spec: EVENTS 5.6 (an order's pair is the pair whose log bound it), API 3.1 (`pair`), 6.7 (a live pair's legs), STATE
-/// 8.6 (a record created up to an import has the live pair whose leg it is)
+/// 8.6 (the pair an order was placed for is state: an import has it without the pair's logs)
 #[tokio::test]
 async fn an_order_at_a_position_two_pairs_name_is_of_the_pair_that_lists_it() {
     let fixture = Fixture::load();
@@ -97,7 +97,7 @@ async fn an_order_at_a_position_two_pairs_name_is_of_the_pair_that_lists_it() {
     assert_eq!(order["pair"]["pairId"], **pair_id, "{order}");
     assert_eq!(order["pair"], leg["pair"]);
 
-    // as after an import at `block`: no pair log from before it is held, and the live legs answer alike
+    // as after an import at `block`: no pair log from before it is held, and the orders' own rows answer alike
     for sql in [
         format!("UPDATE deployments SET imported_block = {block}"),
         "DELETE FROM flip_pair_events".to_owned(),

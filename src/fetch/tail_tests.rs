@@ -3,11 +3,12 @@
 
 use super::*;
 use crate::config::Finality;
+use crate::fetch::plan::Contracts;
 use crate::rpc::agree::{Pool, Settings};
 use crate::rpc::{Provider, TransportError};
 use crate::test_support::ManualClock;
 use alloy_primitives::U256;
-use olobook_core::state::DeploymentConfig;
+use olobook_core::state::{FlipFactory, Sources};
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -248,13 +249,17 @@ fn pool(chains: &[Arc<Chain>], threshold: usize) -> Pool<Arc<Chain>> {
 }
 
 /// Every source configured: Q1 to Q4 are each sent.
-fn config() -> DeploymentConfig {
-    DeploymentConfig {
-        chain_id: 8453,
+fn contracts() -> Contracts {
+    Contracts {
         book: BOOK,
-        router: Some(ROUTER),
-        broker_factory: Some(BROKERS),
-        flip_factory: Some(FLIPS),
+        sources: Sources {
+            routers: vec![ROUTER],
+            broker_factories: vec![BROKERS],
+            flip_factories: vec![FlipFactory {
+                address: FLIPS,
+                broker_factory: BROKERS,
+            }],
+        },
     }
 }
 
@@ -266,10 +271,10 @@ async fn read(
     book_start: u64,
 ) -> Result<TailPart, RangeError> {
     let pool = pool(chains, threshold);
-    let config = config();
+    let contracts = contracts();
     let reader = Reader {
         pool: &pool,
-        config: &config,
+        contracts: &contracts,
         book_start,
     };
     let parent = Parent {
@@ -277,7 +282,7 @@ async fn read(
         hash: hash(from - 1),
         is_cursor: true,
     };
-    reader.tail_part(&[], parent, to).await
+    reader.tail_part(&Created::default(), parent, to).await
 }
 
 /// The tail `[from, to]` as the chain has it: every block with its book log.
@@ -343,10 +348,10 @@ async fn a_disagreement_on_one_block_asks_the_next_provider_that_read_alone() {
         Chain::new(Quirks::default()),
     ];
     let pool = pool(&chains, 2);
-    let config = config();
+    let contracts = contracts();
     let reader = Reader {
         pool: &pool,
-        config: &config,
+        contracts: &contracts,
         book_start: 1,
     };
     let parent = Parent {
@@ -354,7 +359,10 @@ async fn a_disagreement_on_one_block_asks_the_next_provider_that_read_alone() {
         hash: hash(100),
         is_cursor: true,
     };
-    let part = reader.tail_part(&[], parent, 110).await.unwrap();
+    let part = reader
+        .tail_part(&Created::default(), parent, 110)
+        .await
+        .unwrap();
     assert_eq!(blocks(&part), expected(101, 110));
     assert_eq!(
         asked(&chains[2], "eth_getBlockByNumber"),

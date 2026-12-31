@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use super::ConfigError;
 use super::env::Environment;
-use super::keys::{ChainConfig, Config, ExportConfig, Finality, ServiceConfig, SourceConfig};
+use super::keys::{ChainConfig, Config, ExportConfig, Finality, ServiceConfig};
 
 /// Checks every rule of CONFIG.md 3 over a parsed document.
 pub(crate) fn check(config: &Config, env: &dyn Environment) -> Result<(), ConfigError> {
@@ -87,6 +87,7 @@ fn service(service: &ServiceConfig) -> Result<(), ConfigError> {
         60,
         86_400,
     )?;
+    range("service.stop_delay_ms", service.stop_delay_ms, 0, 60_000)?;
     range(
         "service.handover_wait_ms",
         service.handover_wait_ms,
@@ -221,12 +222,6 @@ fn live(chain: &ChainConfig, path: &str) -> Result<(), ConfigError> {
         600_000,
     )?;
     range(&at("live.fetch_hedge_ms"), live.fetch_hedge_ms, 0, 60_000)?;
-    if live.push_empty_blocks && !live.logs_bloom {
-        return Err(refuse(
-            &at("live.push_empty_blocks"),
-            "needs live.logs_bloom",
-        ));
-    }
     Ok(())
 }
 
@@ -280,31 +275,36 @@ fn snapshot_url_allowed(url: &str) -> bool {
     cfg!(feature = "fault-injection") && url.starts_with("http://127.0.0.1:")
 }
 
+/// The book's start block, and the lists of routers and factories (CONFIG.md 3.4): no address twice, the book's among
+/// them, and each FlipStrategyFactory's BrokerFactory listed.
 fn sources(chain: &ChainConfig, path: &str) -> Result<(), ConfigError> {
     if chain.book.start_block == 0 {
         // SYNC.md 7.1: the cursor starts at the block before the book's.
         return Err(refuse(&format!("{path}.book.start_block"), "at least 1"));
     }
-    let optional: [(&str, &Option<SourceConfig>); 3] = [
-        ("router", &chain.router),
-        ("broker_factory", &chain.broker_factory),
-        ("flip_strategy_factory", &chain.flip_strategy_factory),
+    let mut named = BTreeSet::from([chain.book.address]);
+    let factories = &chain.flip_strategy_factories;
+    let lists = [
+        ("routers", chain.routers.clone()),
+        ("broker_factories", chain.broker_factories.clone()),
+        (
+            "flip_strategy_factories",
+            factories.iter().map(|factory| factory.address).collect(),
+        ),
     ];
-    for (key, source) in optional {
-        if let Some(source) = source
-            && source.start_block < chain.book.start_block
-        {
-            return Err(refuse(
-                &format!("{path}.{key}.start_block"),
-                "before book.start_block",
-            ));
+    for (key, list) in lists {
+        for (place, address) in list.into_iter().enumerate() {
+            if !named.insert(address) {
+                let at = format!("{path}.{key}[{place}]");
+                return Err(refuse(&at, "an address named twice"));
+            }
         }
     }
-    if chain.flip_strategy_factory.is_some() && chain.broker_factory.is_none() {
-        return Err(refuse(
-            &format!("{path}.flip_strategy_factory"),
-            "requires broker_factory",
-        ));
+    for (place, factory) in factories.iter().enumerate() {
+        if !chain.broker_factories.contains(&factory.broker_factory) {
+            let at = format!("{path}.flip_strategy_factories[{place}].broker_factory");
+            return Err(refuse(&at, "not in broker_factories"));
+        }
     }
     Ok(())
 }

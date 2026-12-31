@@ -14,6 +14,7 @@ mod corpus;
 mod generator;
 mod invariance;
 mod nightly;
+mod pairs;
 mod precision;
 mod properties;
 mod report;
@@ -53,49 +54,49 @@ async fn fixed(seed: u64) {
     run::run(&format!("fixed_seed_{seed}/{count}"), plan).await;
 }
 
-/// Spec: VERIFICATION 2 (P1 to P6 and the precision baseline: a fixed seed's run); EVENTS 7.3, 7.4; SYNC 5.4; ALGORITHMS 10.1, 11.4
+/// Spec: VERIFICATION 2 (P1 to P7 and the precision baseline: a fixed seed's run); EVENTS 5.6, 7.3, 7.4; SYNC 5.4; ALGORITHMS 10.1, 11.4
 #[tokio::test]
 async fn fixed_seed_1() {
     fixed(1).await;
 }
 
-/// Spec: VERIFICATION 2 (P1 to P6 and the precision baseline: a fixed seed's run); EVENTS 7.3, 7.4; SYNC 5.4; ALGORITHMS 10.1, 11.4
+/// Spec: VERIFICATION 2 (P1 to P7 and the precision baseline: a fixed seed's run); EVENTS 5.6, 7.3, 7.4; SYNC 5.4; ALGORITHMS 10.1, 11.4
 #[tokio::test]
 async fn fixed_seed_2() {
     fixed(2).await;
 }
 
-/// Spec: VERIFICATION 2 (P1 to P6 and the precision baseline: a fixed seed's run); EVENTS 7.3, 7.4; SYNC 5.4; ALGORITHMS 10.1, 11.4
+/// Spec: VERIFICATION 2 (P1 to P7 and the precision baseline: a fixed seed's run); EVENTS 5.6, 7.3, 7.4; SYNC 5.4; ALGORITHMS 10.1, 11.4
 #[tokio::test]
 async fn fixed_seed_3() {
     fixed(3).await;
 }
 
-/// Spec: VERIFICATION 2 (P1 to P6 and the precision baseline: a fixed seed's run); EVENTS 7.3, 7.4; SYNC 5.4; ALGORITHMS 10.1, 11.4
+/// Spec: VERIFICATION 2 (P1 to P7 and the precision baseline: a fixed seed's run); EVENTS 5.6, 7.3, 7.4; SYNC 5.4; ALGORITHMS 10.1, 11.4
 #[tokio::test]
 async fn fixed_seed_4() {
     fixed(4).await;
 }
 
-/// Spec: VERIFICATION 2 (P1 to P6 and the precision baseline: a fixed seed's run); EVENTS 7.3, 7.4; SYNC 5.4; ALGORITHMS 10.1, 11.4
+/// Spec: VERIFICATION 2 (P1 to P7 and the precision baseline: a fixed seed's run); EVENTS 5.6, 7.3, 7.4; SYNC 5.4; ALGORITHMS 10.1, 11.4
 #[tokio::test]
 async fn fixed_seed_5() {
     fixed(5).await;
 }
 
-/// Spec: VERIFICATION 2 (P1 to P6 and the precision baseline: a fixed seed's run); EVENTS 7.3, 7.4; SYNC 5.4; ALGORITHMS 10.1, 11.4
+/// Spec: VERIFICATION 2 (P1 to P7 and the precision baseline: a fixed seed's run); EVENTS 5.6, 7.3, 7.4; SYNC 5.4; ALGORITHMS 10.1, 11.4
 #[tokio::test]
 async fn fixed_seed_6() {
     fixed(6).await;
 }
 
-/// Spec: VERIFICATION 2 (P1 to P6 and the precision baseline: a fixed seed's run); EVENTS 7.3, 7.4; SYNC 5.4; ALGORITHMS 10.1, 11.4
+/// Spec: VERIFICATION 2 (P1 to P7 and the precision baseline: a fixed seed's run); EVENTS 5.6, 7.3, 7.4; SYNC 5.4; ALGORITHMS 10.1, 11.4
 #[tokio::test]
 async fn fixed_seed_7() {
     fixed(7).await;
 }
 
-/// Spec: VERIFICATION 2 (P1 to P6 and the precision baseline: a fixed seed's run); EVENTS 7.3, 7.4; SYNC 5.4; ALGORITHMS 10.1, 11.4
+/// Spec: VERIFICATION 2 (P1 to P7 and the precision baseline: a fixed seed's run); EVENTS 5.6, 7.3, 7.4; SYNC 5.4; ALGORITHMS 10.1, 11.4
 #[tokio::test]
 async fn fixed_seed_8() {
     fixed(8).await;
@@ -104,7 +105,7 @@ async fn fixed_seed_8() {
 /// Every run of the corpus replayed as written, each checked as a drawn run is; with `OLOBOOK_ATTRIBUTION_CORPUS=write`,
 /// the scenarios' run made instead (corpus.rs).
 ///
-/// Spec: VERIFICATION 2 ("Corpus"; P1 to P6 and the precision baseline; "Scenarios": S1 to S6, S8); EVENTS 7.3, 7.4
+/// Spec: VERIFICATION 2 ("Corpus"; P1 to P7 and the precision baseline; "Scenarios": S1 to S6, S8); EVENTS 7.3, 7.4
 #[tokio::test]
 async fn corpus() {
     if std::env::var("OLOBOOK_ATTRIBUTION_CORPUS").as_deref() == Ok("write") {
@@ -125,7 +126,7 @@ async fn corpus() {
 /// A shard of the long run: the seeds `OLOBOOK_ATTRIBUTION_SEEDS` names, each of `OLOBOOK_ATTRIBUTION_TXS`
 /// transactions (nightly.rs); nothing without them, as in the gate.
 ///
-/// Spec: VERIFICATION 2 ("Runs": the long run; P1 to P6)
+/// Spec: VERIFICATION 2 ("Runs": the long run; P1 to P7)
 #[tokio::test]
 async fn nightly() {
     nightly::shard().await;

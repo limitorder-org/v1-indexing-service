@@ -4,6 +4,7 @@
 pub(crate) mod actions;
 pub(crate) mod anvil;
 pub(crate) mod client;
+pub(crate) mod contracts;
 pub(crate) mod dump;
 pub(crate) mod expected;
 pub(crate) mod generator;
@@ -17,5 +18,6 @@ pub(crate) mod recorder;
 pub(crate) mod recording;
 pub(crate) mod rpc_proxy;
 pub(crate) mod service;
+pub(crate) mod strategy;
 pub(crate) mod tcp_hold;
 pub(crate) mod ws_proxy;

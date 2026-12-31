@@ -1,0 +1,77 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT dep, generation, chain_id, book, book_start_block FROM deployments WHERE chain_id = $1 AND book = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "dep",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "deployments",
+            "name": "dep"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "generation",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "deployments",
+            "name": "generation"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "chain_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "deployments",
+            "name": "chain_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "book",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "deployments",
+            "name": "book"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "book_start_block",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "deployments",
+            "name": "book_start_block"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Bytea"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "a57086516a63ed7ef727f5debe6f2dac4cee76a2f62c53d5f0ba06527f20251c"
+}

@@ -20,6 +20,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_util::sync::CancellationToken;
 
 use crate::round_trip::scenario_a;
+use crate::support::contracts;
 use crate::support::pg::TestDb;
 
 pub(crate) const ACCEPTANCE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/acceptance");
@@ -30,20 +31,10 @@ pub(crate) fn acceptance_chain() -> ChainConfig {
         &std::fs::read_to_string(format!("{ACCEPTANCE}/fixtures/deployment.json")).unwrap(),
     )
     .unwrap();
-    let source = |name: &str, key: &str| {
-        format!(
-            "  [chains.{name}]\n  address = \"{}\"\n  start_block = {}\n",
-            d[key].as_str().unwrap(),
-            d["startBlocks"][key]
-        )
-    };
     let text = format!(
         "[service]\n[database]\nurl = \"postgres://localhost/unused\"\n[[chains]]\nchain_id = 31337\nname = \"anvil\"\n\
-         rpc_http = [\"http://127.0.0.1:1\"]\n{}{}{}{}",
-        source("book", "book"),
-        source("router", "router"),
-        source("broker_factory", "brokerFactory"),
-        source("flip_strategy_factory", "flipFactory"),
+         rpc_http = [\"http://127.0.0.1:1\"]\n{}",
+        contracts::toml(&d),
     );
     config::parse(&text, &BTreeMap::<String, String>::new())
         .unwrap()
@@ -100,6 +91,7 @@ pub(crate) async fn serving(
             dep: deployment.dep,
             chain_id: 31_337,
             book: deployment.config.book,
+            book_start: deployment.book_start,
         },
         path: "31337".to_owned(),
         chain: acceptance_chain(),
@@ -420,7 +412,7 @@ async fn the_snapshot_imports_to_the_served_state() {
 /// Spec: API 6.1 (`{ meta, balances }`; `book` the sum over the owner and its clones, null unless every row is current;
 /// `internal` = `book + claimable`; each account row's `current` = `readBlock ≥ touchedBlock`, its balance null when
 /// not current; each account's `claimable` A.json's `api.claimable`, adding up to the token's), 6.5 (the owner's clones
-/// with their strategy and their delegates' fields); SCHEMA 3.7; ALGORITHMS 7, 7.1
+/// with their factory, their strategies and their delegates' fields); SCHEMA 3.7; ALGORITHMS 7, 7.1
 #[tokio::test]
 async fn an_owners_balances_and_brokers_answer_from_the_view() {
     let Some(db) = TestDb::new().await else {
@@ -440,10 +432,12 @@ async fn an_owners_balances_and_brokers_answer_from_the_view() {
         clone["clone"].as_str(),
         d["clone"].as_str().map(str::to_lowercase).as_deref()
     );
-    assert_eq!(
-        clone["strategy"]["address"].as_str(),
-        d["strategy"].as_str().map(str::to_lowercase).as_deref()
-    );
+    let lower = |key: &str| d[key].as_str().unwrap().to_lowercase();
+    assert_eq!(clone["factory"], lower("brokerFactory"));
+    assert_eq!(clone["strategies"].as_array().unwrap().len(), 1);
+    let strategy = &clone["strategies"][0];
+    assert_eq!(strategy["address"], lower("strategy"));
+    assert_eq!(strategy["factory"], lower("flipFactory"));
 
     let of_a_delegate = [
         "actions",

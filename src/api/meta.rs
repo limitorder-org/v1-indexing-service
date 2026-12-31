@@ -109,6 +109,8 @@ pub struct Target {
     pub chain_id: u64,
     /// The book.
     pub book: Address,
+    /// The book's deployment block as its `deployments` row has it (SCHEMA.md 2.1), whatever a later configuration says.
+    pub book_start: u64,
 }
 
 /// What the read requires of the chain's life (API.md 1.5).

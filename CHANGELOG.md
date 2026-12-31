@@ -2,9 +2,109 @@
 
 What each release of the indexing service changes for an operator and for a client of its API (`docs/API.md` 1.8),
 newest first. Each release is the commit its tag names: `vX.Y.Z` for a release, and `vX.Y.Z+N` for the same release
-published again with only its `v1-sdk` pin or its public text changed. A new reducer version
+published again with only its `v1-sdk` pin or its public text changed. A version without a tag was not published by
+itself: its changes are in the next one that has a tag. A new reducer version
 (`olobook.reducer_version`, the image's label) means an existing database is built again from the chains
 (`docs/SYNC.md` 7.7).
+
+## v0.19.1
+
+- Documents and comments alone: no code changes, the same reducer (version 7) and no migration, so an existing database
+  of v0.19.0 is kept and the release is rolling (`docs/SYNC.md` 7.7).
+- The fork test says which router it can run against, an earlier build with `swapRoute` (`docs/VERIFICATION.md` 6).
+
+## v0.19.0
+
+- Reducer version 7 (`olobook-core` from `v1-sdk` v0.10.0), so an existing database, one of v0.18.0 too, is built again
+  from the chains (`docs/SYNC.md` 7.7). No migration.
+- A flip that moves its pair into a newer version of the market counts also when the clone itself cancelled the leg it
+  grows earlier in the same transaction: it has its row in the owner's History and in the fill feed with `flips=true`,
+  and the flips and round trips of the pair, its strategy and its Hosting count it (`docs/EVENTS.md` 5.6). The leg grew
+  by all of its amount then, `grownBy`: the amount says whether the move found the cancelled order in the leg. Nothing
+  else that the reducer makes of the logs changes.
+
+## v0.18.0
+
+- Reducer version 6, and the migration `0009_sources.sql`, of kind `rebuild`: an existing database is built again from
+  the chains (`docs/SYNC.md` 7.7).
+- A deployment reads several routers, BrokerFactories and FlipStrategyFactories at once, old and new, and a clone can
+  have several strategies. The keys `routers`, `broker_factories` and `flip_strategy_factories`, lists whose last entry
+  is the current one, replace the tables `router`, `broker_factory` and `flip_strategy_factory`, and no contract but the
+  book has a start block any more (`docs/CONFIG.md` 3.4, 5).
+- A contract is added by configuration alone, with no replay, when it is listed before it is deployed. An address that
+  has code already is refused, which the log says and the new gauge `olobook_sources_missing` counts, and the chain runs
+  on without it (`docs/CONFIG.md` 5.1, `docs/SYNC.md` 7.9). The pause reason `config_changed` is gone.
+- `sources` of `GET /v1/info` is what the state lists: `routers`, `brokerFactories` and `flipFactories` beside the
+  current `router`, `brokerFactory` and `flipFactory`, which are addresses as before. A block's message on the stream
+  has a new field, `sources`, the lists in a block that changes them and null in any other: a client that applies blocks
+  sets them before the block's logs (`docs/API.md` 2.1, 4.3).
+- A clone of an owner's brokers has `strategies`, a list, where it had `strategy`, and it and each strategy have the
+  `factory` that made them (6.5). A Hosting has `strategies`, each with its policy, flips and round trips, where it had
+  `strategy` and `policy` (6.6). An owner's pairs go by clone, strategy address and pair id (6.7).
+- The `pair` of an order is the pair it was placed for, in a deployment imported from a snapshot too (3.1). Which orders
+  a pair's log binds is told by the clone's book logs directly before it (`docs/EVENTS.md` 5.6).
+- A trade through a router that logs an event for it, `TradedOnBook` or `Traded`, is one row of its sender's History,
+  whoever sent the transaction. A swap gains `channel`, `executor`, the contract that a trade called for its part over
+  other venues with what it answered, and `kept`, what of the output stayed with the router. The takes of a router
+  without such an event are one swap a transaction, as before (`docs/API.md` 6.3, `docs/ALGORITHMS.md` 10.1).
+- `flowsKnown` of a take says what the logs tell alone, whatever the reconciliation found since (3.4). A History
+  filtered by a pair of tokens has the swaps of those two tokens that took nothing from the book, too (6.3).
+- With `live.logs_bloom`, a block's logs are asked for only when its bloom may hold a contract that is read and an event
+  of that contract's kind (`docs/SYNC.md` 10.4).
+- `sources` of a snapshot's manifest names the book alone, and an import compares nothing else of it with the
+  configuration: the other contracts are in the snapshot's state (`docs/STATE.md` 8.3, 8.5).
+- A first start without a snapshot fails when the configuration's current router, BrokerFactory or FlipStrategyFactory
+  does not answer as one (`docs/SYNC.md` 7.1).
+- The provider probe has a new check, code by hash, which adding a contract rests on (`docs/VERIFICATION.md` 7).
+
+## v0.17.0
+
+- The live mode takes a block's header from the providers' `newHeads` notifications, `rpc_threshold` of them alike and
+  each proven by its hash, and reads it over HTTP only without them. A block then costs no request but its logs, and
+  none when `live.logs_bloom` rules those out (`docs/SYNC.md` 10.4).
+- `live.push_headers`, on by default, replaces `live.push_empty_blocks`, whose name is still read and which needed
+  `live.logs_bloom`. Set it to `false` for a chain whose providers notify blocks that the chain may not keep, such as
+  preconfirmations (`docs/CONFIG.md` 3.4). `olobook_push_inconsistencies_total` is gone.
+- With `finality` a depth, the finalized block of the live mode is the one that far below the cursor, taken without a
+  request; with a tag it is read as before (`docs/SYNC.md` 3.4).
+- A provider that nothing else asks is asked for its latest block once a minute, so that an HTTP side that is down is
+  seen before a block needs it. In the live mode a latest block is held against other blocks and no longer against the
+  clock, so a chain that gives no block for a while has no provider quarantined (3.2, 10.3).
+- Until a WebSocket has named a head, the head is read over HTTP every `fetch.poll_ms` (10.3).
+- After a reorg, providers that name different blocks at the head for a moment pause the deployment only once
+  `max_disagreement_secs` have passed, and a read ends as soon as the answers still to come can change nothing (3.3,
+  3.6).
+- The provider probe has three new checks, an unknown hash, pushed headers and logs at a push: whether a provider can
+  serve the live mode so (`docs/VERIFICATION.md` 7).
+- The same reducer (version 5) and no migration, so an existing database is kept and the release is rolling
+  (`docs/SYNC.md` 7.7).
+
+## v0.16.1
+
+- The balances read before a commit of the live mode have the hedged asks of the per-block fetch: once a provider has
+  held its answer for `live.fetch_hedge_ms`, 1,000 by default, or says that it lacks the block, another provider that
+  has named the block is asked too, so that one slow provider does not hold the block. A balance still needs
+  `rpc_threshold` providers that agree, and catch-up reads as before (`docs/SYNC.md` 5.1, 10.4; `docs/CONFIG.md` 3.4).
+- `olobook_fetch_hedges_total` counts these asks beside the fetch's: a block can count more than once, and one taken
+  from a pushed header can count (`docs/SYNC.md` 9). An alert on its share of the fetched blocks may need another
+  threshold.
+- The same reducer (version 5) and no migration, so an existing database is kept and the release is rolling
+  (`docs/SYNC.md` 7.7).
+
+## v0.16.0
+
+- A Fill no longer has `legPair`: read `pair`, which has had the same value since v0.15.0 (`docs/API.md` 3.3).
+- A process asked to stop (`SIGTERM`, `SIGINT`) goes on as before for `service.stop_delay_ms`, a new key, 20,000 by
+  default, before it stops: a load balancer or a service proxy goes on sending it requests for a while after the signal,
+  and they are answered. Meanwhile it claims no planned handover, so that when several processes are stopped one after
+  another, the writer hands over to one that stays. A second signal stops it at once, as before, and 0 stops it at the
+  signal, as every release before did (`docs/SYNC.md` 7.6, 7.8; `docs/CONFIG.md` 3.1).
+- A stop thus takes up to `stop_delay_ms` + `handover_wait_ms` and a few seconds, about 30 s with the defaults: set the
+  stop timeout of whatever runs the process far above it.
+- The log says when a process was asked to stop, `leaving`; `shutting down` now comes once the delay has passed
+  (`docs/SYNC.md` 9).
+- The same reducer (version 5) and no migration, so an existing database is kept and the release is rolling
+  (`docs/SYNC.md` 7.7).
 
 ## v0.15.0
 

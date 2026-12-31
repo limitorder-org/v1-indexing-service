@@ -375,10 +375,9 @@ impl<T: RpcTransport> Provider<T> {
         &self,
         calls: &[(&str, Value)],
         missing: &(dyn Fn(usize, &Value) -> bool + Sync),
-        absent: u32,
         lacks: &(dyn Fn() + Sync),
     ) -> Result<Vec<Value>, Attempt> {
-        let (mut attempt, mut absent, mut apart) = (0_u32, absent, false);
+        let (mut attempt, mut absent, mut apart) = (0_u32, 0_u32, false);
         loop {
             let failed = match self.sent(calls, missing, apart).await {
                 Ok(answers) => match settled(calls, answers, missing) {

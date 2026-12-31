@@ -1,6 +1,5 @@
 //! A writer's start of a deployment (SYNC.md 7.2 step 1, 7.3, 7.7): first start without a row; otherwise the epoch's
-//! raise, the reducer version's check, the state loaded; `resyncing` not loaded; changed sources paused with
-//! `config_changed`, and that pause lifted when the sources are set back.
+//! raise, the reducer version's check, the state loaded; `resyncing` not loaded.
 
 use alloy_primitives::B256;
 use olobook_core::state::DeploymentState;
@@ -10,15 +9,14 @@ use olobook_indexer::store::cursor::CursorStatus;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use crate::sample_batch::{FIXTURE, pool_of};
+use crate::sample_batch::{FIXTURE, devnet, devnet_sources, pool_of};
+use crate::support::contracts;
 use crate::support::fake_chain::read_stream;
 use crate::support::pg::TestDb;
 
-/// The devnet's chain in the config (tests/fixtures/devnet-head/meta.json), every source from block 2, the book's
-/// deployment block; `router_start` the router's start block.
-fn devnet_chain(router_start: u64) -> ChainConfig {
-    let text = format!(
-        r#"
+/// The devnet's chain in the config, its book from block 2, its deployment block.
+fn devnet_chain() -> ChainConfig {
+    let text = r#"
 [service]
 [database]
 url = "postgres://localhost/unused"
@@ -26,21 +24,10 @@ url = "postgres://localhost/unused"
 chain_id = 31337
 name = "devnet"
 rpc_http = ["http://127.0.0.1:1"]
-  [chains.book]
-  address = "0xe7f1725e7734ce288f8367e1bb143e90bb3f0512"
-  start_block = 2
-  [chains.router]
-  address = "0x610178da211fef7d417bc0e6fed39f05609ad788"
-  start_block = {router_start}
-  [chains.broker_factory]
-  address = "0xa513e6e4b8f2a923d98304ec87f64353c4d5c853"
-  start_block = 2
-  [chains.flip_strategy_factory]
-  address = "0x2279b7a0a67db372996a5fab50d91eaa73d2ebe6"
-  start_block = 2
-"#
-    );
-    let mut config = config::parse(&text, &BTreeMap::<String, String>::new()).unwrap();
+"#;
+    let book = contracts::toml_of((devnet().book, 2), &devnet_sources());
+    let mut config =
+        config::parse(&format!("{text}{book}"), &BTreeMap::<String, String>::new()).unwrap();
     config.chains.remove(0)
 }
 
@@ -62,8 +49,7 @@ fn expect_running(start: Start) -> (i64, CursorStatus) {
 }
 
 /// Spec: SYNC 7.1 (no row: a first start, epoch 1), 7.2 step 1 (a start raises the epoch), 7.3 (the state loaded;
-/// changed sources pause with `config_changed`; set back, the pause is lifted; `resyncing` is not loaded), 7.7 (another
-/// reducer version: `reducer_mismatch`); SCHEMA 2.1
+/// `resyncing` is not loaded), 7.7 (another reducer version: `reducer_mismatch`)
 #[tokio::test]
 async fn a_writer_starts_a_deployment_as_its_row_and_config_say() {
     let Some(db) = TestDb::new().await else {
@@ -71,7 +57,7 @@ async fn a_writer_starts_a_deployment_as_its_row_and_config_say() {
     };
     let stream = read_stream(&format!("{FIXTURE}/blocks.jsonl"));
     let rpc = pool_of(&stream);
-    let chain = devnet_chain(2);
+    let chain = devnet_chain();
     assert_eq!(
         expect_running(start(&db.pool, &rpc, &chain, &not_held).await.unwrap()),
         (1, CursorStatus::Backfill)
@@ -79,24 +65,6 @@ async fn a_writer_starts_a_deployment_as_its_row_and_config_say() {
     assert_eq!(
         expect_running(start(&db.pool, &rpc, &chain, &not_held).await.unwrap()),
         (2, CursorStatus::Backfill)
-    );
-
-    let changed = devnet_chain(3);
-    match start(&db.pool, &rpc, &changed, &not_held).await.unwrap() {
-        Start::Paused {
-            reason, deployment, ..
-        } => assert_eq!((reason.as_str(), deployment.epoch), ("config_changed", 3)),
-        other => panic!("not paused: {other:?}"),
-    }
-    let status: i16 = sqlx::query_scalar("SELECT status FROM chain_cursor")
-        .fetch_one(&db.pool)
-        .await
-        .unwrap();
-    assert_eq!(status, 2);
-    assert_eq!(
-        expect_running(start(&db.pool, &rpc, &chain, &not_held).await.unwrap()),
-        (4, CursorStatus::Backfill),
-        "set back"
     );
 
     sqlx::query("UPDATE chain_cursor SET status = 3")
@@ -126,7 +94,7 @@ async fn a_followers_state_at_the_cursor_is_kept_at_a_takeover() {
     };
     let stream = read_stream(&format!("{FIXTURE}/blocks.jsonl"));
     let rpc = pool_of(&stream);
-    let chain = devnet_chain(2);
+    let chain = devnet_chain();
     let Start::Running {
         state, deployment, ..
     } = start(&db.pool, &rpc, &chain, &not_held).await.unwrap()
@@ -166,7 +134,7 @@ async fn a_followers_state_of_another_generation_is_not_kept() {
     };
     let stream = read_stream(&format!("{FIXTURE}/blocks.jsonl"));
     let rpc = pool_of(&stream);
-    let chain = devnet_chain(2);
+    let chain = devnet_chain();
     let Start::Running {
         state, deployment, ..
     } = start(&db.pool, &rpc, &chain, &not_held).await.unwrap()
@@ -195,7 +163,7 @@ async fn a_first_start_has_no_cursor_to_catch_up_to() {
         return;
     };
     let stream = read_stream(&format!("{FIXTURE}/blocks.jsonl"));
-    let chain = devnet_chain(2);
+    let chain = devnet_chain();
     let told: Mutex<Vec<At>> = Mutex::default();
     let catch_up = |at: At| -> futures_util::future::BoxFuture<'_, ()> {
         told.lock().unwrap().push(at);

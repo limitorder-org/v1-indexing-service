@@ -6,6 +6,7 @@
 
 use alloy_primitives::{Address, Bytes, U256};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use crate::book_logs::Moves;
@@ -192,7 +193,8 @@ pub(crate) async fn write_scenarios() {
 /// take's flows unknown; an S8 counted (two for S8a, P1's and P2's); S2's and S4's flip; R1's recipient's hook and H1's
 /// and H2's token's hook sending to the book; B4's clone's pull right after the router take's log; ST's clone's pull
 /// after the transaction's last book log (a stream's deferred settle, A10); CB's wallet paying itself in its pay
-/// callback; CT's take by a clone, TR's by a clone or a wallet.
+/// callback; CT's take by a clone, TR's by a clone or a wallet; EV's trades of two senders with an event, and an earlier
+/// router's swap that took too.
 fn effective(ran: &Ran, tag: &str) -> bool {
     (ran.chain.sent.iter().enumerate())
         .filter(|(_, s)| s.tag == tag && s.ok.iter().all(|ok| *ok))
@@ -231,11 +233,18 @@ fn happened(ran: &Ran, tag: &str, (tx, block): (usize, u64)) -> bool {
         }
         "CB" => (ran.chain.truth.iter())
             .any(|t| t.tx == tx && t.inbound(d.book) && t.callback && t.caller == Some(t.from)),
+        "EV" => {
+            let moved =
+                (ran.chain.routers.iter()).filter(|(at, c)| *at == tx && !c.charged.is_zero());
+            let (trades, swaps): (Vec<_>, Vec<_>) = moved.partition(|(_, c)| c.trade.is_some());
+            let senders: BTreeSet<Address> = trades.iter().map(|(_, c)| c.caller).collect();
+            senders.len() == 2 && !swaps.is_empty()
+        }
         "CT" | "TR" => (ran.chain.book_logs.iter()).any(|l| {
             let clone = l.caller.is_some_and(|c| d.clone_at(c).is_some());
             l.tx == tx
                 && matches!(l.moves, Moves::Take { .. })
-                && (clone || (tag == "TR" && l.caller.is_some() && l.caller != Some(d.router)))
+                && (clone || (tag == "TR" && l.caller.is_some() && !d.is_router(l.caller)))
         }),
         "B4" => (ran.chain.truth.iter()).any(|t| {
             let clone = t.caller.is_some_and(|c| d.clone_at(c).is_some());
@@ -245,9 +254,8 @@ fn happened(ran: &Ran, tag: &str, (tx, block): (usize, u64)) -> bool {
             t.tx == tx
                 && clone
                 && t.inbound(d.book)
-                && before.is_some_and(|l| {
-                    l.caller == Some(d.router) && matches!(l.moves, Moves::Take { .. })
-                })
+                && before
+                    .is_some_and(|l| d.is_router(l.caller) && matches!(l.moves, Moves::Take { .. }))
         }),
         _ => true,
     }

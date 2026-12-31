@@ -302,6 +302,7 @@ async fn list_market_4(db: &TestDb, state: &mut DeploymentState) {
             number,
             hash,
             time: cursor.time + 12,
+            sources: None,
             logs: &[log],
             senders: &BTreeMap::new(),
         })

@@ -24,7 +24,6 @@ pub async fn upsert_brokers(
     let clone: Vec<Vec<u8>> = rows.iter().map(|r| address(r.clone)).collect();
     let owner: Vec<Vec<u8>> = rows.iter().map(|r| address(r.owner)).collect();
     let paused: Vec<bool> = rows.iter().map(|r| r.paused).collect();
-    let strategy: Vec<Option<Vec<u8>>> = rows.iter().map(|r| r.strategy.map(address)).collect();
     let home: Vec<Option<i64>> = rows
         .iter()
         .map(|r| r.home_market_id.map(|m| i64::from(m.0)))
@@ -44,18 +43,19 @@ pub async fn upsert_brokers(
         .iter()
         .map(|r| big(r.created_time, "created_time"))
         .collect::<Result<Vec<_>, _>>()?;
+    let factory: Vec<Vec<u8>> = rows.iter().map(|r| address(r.factory)).collect();
     sqlx::query!(
-        "INSERT INTO brokers (dep, clone, owner, paused, strategy, home_market_id, home_tick, unknown_transfers,
-                              created_block, created_time)
-         SELECT $1, u.c, u.o, u.p, u.s, u.h, u.t, u.u, u.b, to_timestamp(u.ti)
-           FROM UNNEST($2::bytea[], $3::bytea[], $4::boolean[], $5::bytea[], $6::bigint[], $7::integer[],
-                       $8::integer[], $9::bigint[], $10::bigint[]) AS u(c, o, p, s, h, t, u, b, ti)
+        "INSERT INTO brokers (dep, clone, owner, paused, home_market_id, home_tick, unknown_transfers, created_block,
+                              created_time, factory)
+         SELECT $1, u.c, u.o, u.p, u.h, u.t, u.u, u.b, to_timestamp(u.ti), u.f
+           FROM UNNEST($2::bytea[], $3::bytea[], $4::boolean[], $5::bigint[], $6::integer[], $7::integer[],
+                       $8::bigint[], $9::bigint[], $10::bytea[]) AS u(c, o, p, h, t, u, b, ti, f)
          ON CONFLICT (dep, clone) DO UPDATE SET
-           (owner, paused, strategy, home_market_id, home_tick, unknown_transfers, created_block, created_time) =
-           (EXCLUDED.owner, EXCLUDED.paused, EXCLUDED.strategy, EXCLUDED.home_market_id, EXCLUDED.home_tick,
-            EXCLUDED.unknown_transfers, EXCLUDED.created_block, EXCLUDED.created_time)",
-        dep, &clone, &owner, &paused, &strategy as &[Option<Vec<u8>>], &home as &[Option<i64>],
-        &tick as &[Option<i32>], &unknown, &block, &time,
+           (owner, paused, home_market_id, home_tick, unknown_transfers, created_block, created_time, factory) =
+           (EXCLUDED.owner, EXCLUDED.paused, EXCLUDED.home_market_id, EXCLUDED.home_tick, EXCLUDED.unknown_transfers,
+            EXCLUDED.created_block, EXCLUDED.created_time, EXCLUDED.factory)",
+        dep, &clone, &owner, &paused, &home as &[Option<i64>], &tick as &[Option<i32>], &unknown, &block, &time,
+        &factory,
     )
     .execute(&mut *conn)
     .await?;
@@ -246,18 +246,19 @@ pub async fn upsert_strategies(
         .iter()
         .map(|r| big(r.created_block, "created_block"))
         .collect::<Result<Vec<_>, _>>()?;
+    let factory: Vec<Vec<u8>> = rows.iter().map(|r| address(r.factory)).collect();
     sqlx::query!(
         "INSERT INTO flip_strategies (dep, strategy, broker, owner, enabled, min_eligible_filled, retired_flips,
-                                      retired_round_trips, created_block)
-         SELECT $1, u.s, u.b, u.o, u.e, u.mf::numeric, u.rf, u.rr, u.cb
+                                      retired_round_trips, created_block, factory)
+         SELECT $1, u.s, u.b, u.o, u.e, u.mf::numeric, u.rf, u.rr, u.cb, u.f
            FROM UNNEST($2::bytea[], $3::bytea[], $4::bytea[], $5::boolean[], $6::text[], $7::bigint[],
-                       $8::bigint[], $9::bigint[])
-             AS u(s, b, o, e, mf, rf, rr, cb)
+                       $8::bigint[], $9::bigint[], $10::bytea[])
+             AS u(s, b, o, e, mf, rf, rr, cb, f)
          ON CONFLICT (dep, strategy) DO UPDATE SET
-           (broker, owner, enabled, min_eligible_filled, retired_flips, retired_round_trips, created_block) =
+           (broker, owner, enabled, min_eligible_filled, retired_flips, retired_round_trips, created_block, factory) =
            (EXCLUDED.broker, EXCLUDED.owner, EXCLUDED.enabled, EXCLUDED.min_eligible_filled, EXCLUDED.retired_flips,
-            EXCLUDED.retired_round_trips, EXCLUDED.created_block)",
-        dep, &strategy, &broker, &owner, &enabled, &min_filled, &flips, &round_trips, &block,
+            EXCLUDED.retired_round_trips, EXCLUDED.created_block, EXCLUDED.factory)",
+        dep, &strategy, &broker, &owner, &enabled, &min_filled, &flips, &round_trips, &block, &factory,
     )
     .execute(&mut *conn)
     .await?;

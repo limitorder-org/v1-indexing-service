@@ -2,6 +2,8 @@
 //! the follower holds, when it is prepared, whether its fetch has answered, and the kind of a failed read (SYNC.md 9).
 
 use super::*;
+use crate::live::heads;
+use alloy_primitives::Address;
 
 pub(crate) fn input(number: u64, hash: u8, parent: u8) -> BlockInput {
     BlockInput {
@@ -13,8 +15,8 @@ pub(crate) fn input(number: u64, hash: u8, parent: u8) -> BlockInput {
         senders: BTreeMap::new(),
         reason: Reason::Prepared,
         finalized: (0, B256::ZERO),
-        watched: BTreeSet::new(),
-        creations: Vec::new(),
+        watched: Created::default(),
+        creations: Created::default(),
     }
 }
 
@@ -59,7 +61,8 @@ fn a_rollback_drops_the_inputs_above_the_cursor() {
         block: 9,
         hash: B256::repeat_byte(9),
         finalized: (0, B256::ZERO),
-        watched: BTreeSet::new(),
+        contracts: book(),
+        watched: Created::default(),
     };
     let mut first: BTreeMap<u64, BlockInput> = [input(10, 10, 9), input(11, 11, 10)]
         .into_iter()
@@ -88,7 +91,8 @@ fn a_fetch_requested_before_a_drop_is_not_kept() {
         block: 9,
         hash: B256::repeat_byte(9),
         finalized: (0, B256::ZERO),
-        watched: BTreeSet::new(),
+        contracts: book(),
+        watched: Created::default(),
     };
     let mut seen = Seen::default();
     let mut inputs = BTreeMap::new();
@@ -135,7 +139,7 @@ fn carried_inputs_are_in_step_only_with_the_state_they_were_kept_with() {
 
 /// Spec: SYNC 7.8 (the successor's step 2: at a `rollback` message, every input above the new cursor is dropped:
 /// the writer's block and its rollback to the block below, applied by the follower between two looks of the
-/// preparation, included)
+/// preparation, included; and no header pushed for a block above it stands, 10.4)
 #[tokio::test]
 async fn a_look_drops_the_inputs_after_a_rollback_it_did_not_see() {
     drop(rustls::crypto::ring::default_provider().install_default());
@@ -153,6 +157,7 @@ async fn a_look_drops_the_inputs_after_a_rollback_it_did_not_see() {
             dep: 1,
             chain_id: chain.chain_id,
             book: chain.book.address.0,
+            book_start: chain.book.start_block,
         },
         path: "31337".to_owned(),
         chain: chain.clone(),
@@ -165,6 +170,7 @@ async fn a_look_drops_the_inputs_after_a_rollback_it_did_not_see() {
     let heads = crate::live::heads::spawn(Arc::clone(&rpc), &chain, &token);
     let preparation = Preparation {
         path: "31337".to_owned(),
+        book_start: chain.book.start_block,
         chain,
         rpc,
         heads,
@@ -179,6 +185,9 @@ async fn a_look_drops_the_inputs_after_a_rollback_it_did_not_see() {
     let at = |held: Option<Held>| held.map(|held| held.block);
     assert_eq!(at(preparation.follow(&mut seen)), Some(9));
     seen.fetched((seen.era, input(10, 10, 9)), &mut preparation.lock());
+    heads::tests::push(&preparation.heads, 8..=10).await;
+    assert_eq!(at(preparation.follow(&mut seen)), Some(9));
+    assert_eq!(heads::tests::stand(&preparation.heads), [8, 9, 10]);
     // the writer's block 10 and its rollback to 9: the follower is at 9 again
     let view = (*publisher.view()).clone();
     let rollback = crate::view::RollbackMessage {
@@ -192,7 +201,16 @@ async fn a_look_drops_the_inputs_after_a_rollback_it_did_not_see() {
         preparation.lock().is_empty(),
         "10 rests on 9, but is the branch the writer left"
     );
+    assert_eq!(heads::tests::stand(&preparation.heads), [8, 9]);
     token.cancel();
+}
+
+/// The publisher's book, with no source.
+fn book() -> Contracts {
+    Contracts {
+        book: Address::repeat_byte(0xb0),
+        sources: olobook_core::state::Sources::default(),
+    }
 }
 
 /// A publisher of a book with no log at block 9.
@@ -200,9 +218,6 @@ pub(crate) fn publisher() -> Arc<Publisher> {
     let config = olobook_core::state::DeploymentConfig {
         chain_id: 31_337,
         book: Address::repeat_byte(0xb0),
-        router: None,
-        broker_factory: None,
-        flip_factory: None,
     };
     let cursor = olobook_core::state::types::Cursor {
         block: 9,
@@ -220,7 +235,12 @@ pub(crate) fn publisher() -> Arc<Publisher> {
         status: crate::store::cursor::CursorStatus::Live,
         chain_head: 9,
     };
-    let state = olobook_core::state::DeploymentState::new(config, Address::ZERO, cursor);
+    let state = olobook_core::state::DeploymentState::new(
+        config,
+        olobook_core::state::Sources::default(),
+        Address::ZERO,
+        cursor,
+    );
     Arc::new(Publisher::new(view, state, 3_600))
 }
 
@@ -319,6 +339,7 @@ fn a_failures_kind_holds_none_of_its_text() {
         ),
         (
             FetchError::Agree(AgreeError::Disagreement {
+                finalized: false,
                 read: url.to_owned(),
             }),
             "disagreement",

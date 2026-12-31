@@ -48,7 +48,7 @@ olobook-indexer --config config.toml run
 The configuration is one TOML document, from `--config` or the environment variable `OLOBOOK_CONFIG`
 ([CONFIG.md](docs/CONFIG.md)). Secrets are only ever `${NAME}` references to environment variables. The database
 password comes from `PGPASSWORD`. Migrations run at start. The addresses of OloBook's contracts on each network are in
-the developer documentation, and a contract's `start_block` is the block of its creation transaction (CONFIG.md 5). The
+the developer documentation, and the book's `start_block` is the block of its creation transaction (CONFIG.md 5). The
 operators' commands (`unpause`, `resync-chain`, `drop-history-month`, `export-snapshot`, `retire-chain`) are subcommands
 of the same binary (SYNC.md 7.4).
 

@@ -1,0 +1,92 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT o.market_id, o.version, o.pos, o.incarnation, o.pair_strategy AS \"strategy!\", o.pair_id AS \"pair_id!\"\n             FROM pool_orders o\n             JOIN unnest($2::bigint[], $3::integer[], $4::bigint[], $5::integer[]) AS k(market_id, version, pos, incarnation)\n               ON (o.market_id, o.version, o.pos, o.incarnation) = (k.market_id, k.version, k.pos, k.incarnation)\n            WHERE o.dep = $1 AND o.pair_id IS NOT NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "market_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "pool_orders",
+            "name": "market_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "version",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "pool_orders",
+            "name": "version"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "pos",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "pool_orders",
+            "name": "pos"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "incarnation",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "pool_orders",
+            "name": "incarnation"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "strategy!",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "pool_orders",
+            "name": "pair_strategy"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "pair_id!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "pool_orders",
+            "name": "pair_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int8Array",
+        "Int4Array",
+        "Int8Array",
+        "Int4Array"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "a7542652ef82a8f2d23b2741ad7c8e2b530686257b3eac0d042300bd0cd3c6ab"
+}

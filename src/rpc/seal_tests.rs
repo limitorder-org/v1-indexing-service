@@ -1,4 +1,4 @@
-//! Tests of a pushed header's seal (SYNC.md 10.4, "Pushed blocks") on headers public nodes pushed to a `newHeads`
+//! Tests of a pushed header's seal (SYNC.md 10.4, "Pushed headers") on headers public nodes pushed to a `newHeads`
 //! subscription (tests/fixtures/pushed-heads): Robinhood Chain's (Arbitrum Nitro), Base's (the OP Stack) and
 //! Ethereum's. The hash each must give is the chain's own.
 
@@ -21,7 +21,7 @@ fn seal(header: &Value) -> Seal {
     )
 }
 
-/// Spec: SYNC 10.4 ("Pushed blocks": a header whose fields give the hash it states is proven); expected values: the
+/// Spec: SYNC 10.4 ("Pushed headers": a header whose fields give the hash it states is proven); expected values: the
 /// chains' own hashes, tests/fixtures/pushed-heads
 #[test]
 fn a_real_header_gives_its_own_hash() {
@@ -30,7 +30,7 @@ fn a_real_header_gives_its_own_hash() {
     }
 }
 
-/// Spec: SYNC 10.4 ("Pushed blocks": a header with a changed field, a zeroed bloom among them, does not give the hash
+/// Spec: SYNC 10.4 ("Pushed headers": a header with a changed field, a zeroed bloom among them, does not give the hash
 /// it states; one that does not state its own field's value is never proven)
 #[test]
 fn a_header_with_a_changed_field_gives_another_hash() {
@@ -54,7 +54,7 @@ fn a_header_with_a_changed_field_gives_another_hash() {
     }
 }
 
-/// Spec: SYNC 10.4 ("Pushed blocks": a header that lacks a field, or whose field does not decode, proves nothing)
+/// Spec: SYNC 10.4 ("Pushed headers": a header that lacks a field, or whose field does not decode, proves nothing)
 #[test]
 fn a_header_that_lacks_a_field_proves_nothing() {
     for header in heads() {

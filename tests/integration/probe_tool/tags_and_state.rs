@@ -117,33 +117,24 @@ fn the_example_deployments_are_probed_with_their_waits_and_depths() {
         let config = deployment.config;
         (
             config.chain_id,
-            [
-                Some(config.book),
-                config.router,
-                config.broker_factory,
-                config.flip_factory,
-            ],
+            config.book,
             deployment.wait,
             deployment.state_depth,
+            deployment.watch.as_secs(),
         )
     };
-    let example = [
-        Some(address!("0x00000000000000000000000000000000000000b0")),
-        Some(address!("0x00000000000000000000000000000000000000a0")),
-        Some(address!("0x00000000000000000000000000000000000000bf")),
-        Some(address!("0x00000000000000000000000000000000000000ff")),
-    ];
+    let example = address!("0x00000000000000000000000000000000000000b0");
     assert_eq!(
         probed("ethereum"),
-        (1, example, Duration::from_secs(90), 100)
+        (1, example, Duration::from_secs(90), 100, 300)
     );
     assert_eq!(
         probed("robinhood"),
-        (4663, example, Duration::from_secs(10), 2_000)
+        (4663, example, Duration::from_secs(10), 2_000, 180)
     );
     assert_eq!(
         probed("base"),
-        (8453, example, Duration::from_secs(20), 1_000)
+        (8453, example, Duration::from_secs(20), 1_000, 180)
     );
     assert_eq!(
         file.probe("bsc").unwrap_err(),

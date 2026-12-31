@@ -9,7 +9,8 @@
 //! version by a fee change and a flip: generator/hosting.rs), and the clones the run makes with `createAt`, whose
 //! addresses the run reads from the BrokerFactory before it starts.
 //!
-//! Besides the drawn transactions, a run has fixed ones: the fee-on-transfer token's deposit into the first clone's
+//! Besides the drawn transactions, a run has fixed ones: first, the wallets' approvals of the router that logs events and
+//! what its executor trades with (generator/trades.rs); and the fee-on-transfer token's deposit into the first clone's
 //! account, the book's owner turning that token's fee on, and the clone's withdrawal of that deposit alone, whose
 //! account must then show S6's mismatch (P4).
 
@@ -22,6 +23,7 @@ mod hosting;
 mod owners;
 mod routes;
 mod s5;
+mod trades;
 
 pub(crate) use biased::TEMPLATES;
 
@@ -76,6 +78,12 @@ pub(crate) enum Effect {
     Hosted(Vec<Pair>),
     /// Pairs cancelled, by their index in the model.
     Ended(Vec<usize>),
+    /// A pair's legs set to new ticks and amounts, by its index in the model.
+    Amended {
+        pair: usize,
+        bid: (Tick, U256),
+        ask: (Tick, U256),
+    },
     /// A market's fee changed: a new version, whose C the run reads back.
     Version(usize),
     /// A clone made with `createAt`.
@@ -177,8 +185,8 @@ pub(crate) struct Generator {
     batches: Vec<batches::Batch>,
     /// Each clone's last batch slot.
     next_slots: BTreeMap<Address, u16>,
-    /// S5's route while it awaits its second take's `paid`: the payer and the hops (generator/s5.rs).
-    s5_route: Option<(Address, Vec<Hop>, s5::S5Kind)>,
+    /// S5's route while it awaits its second take's `paid`: the payer, the router and the hops (generator/s5.rs).
+    s5_route: Option<(Address, Address, Vec<Hop>, s5::S5Kind)>,
     /// When forcing (above), the index of the next biased sequence or scenario in `biased::TEMPLATES`.
     forced: Option<usize>,
 }
@@ -222,6 +230,9 @@ impl Generator {
 
     /// The run's transaction `index`: a fixed one, or one to eight drawn actions.
     pub(crate) fn next(&mut self, index: usize) -> Drawn {
+        if index == 0 {
+            return self.sequenced(self.allow_the_event_router());
+        }
         let fixed = match index {
             i if i + 1 == self.fee_on => Some(self.fee_clone_call(true)),
             i if i == self.fee_on => {
@@ -245,14 +256,9 @@ impl Generator {
             None if self.rng.u32(..40) == 0 && !self.future.is_empty() => {
                 ("random", self.create_at())
             }
-            None => self.biased(index).unwrap_or_else(|| {
-                let size = if self.rng.bool() {
-                    1
-                } else {
-                    self.rng.usize(2..=8)
-                };
-                ("random", (0..size).map(|_| self.action()).collect())
-            }),
+            None => self
+                .biased(index)
+                .unwrap_or_else(|| ("random", self.random())),
         };
         let mut drawn = self.sequenced(actions);
         drawn.tag = tag;
@@ -262,6 +268,26 @@ impl Generator {
             _ => None,
         };
         drawn
+    }
+
+    /// One to eight drawn actions; now and then the clone's own order right before a strategy's call.
+    fn random(&mut self) -> Vec<Action> {
+        if self.rng.u32(..25) == 0
+            && let Some(actions) = self.own_before_strategy()
+        {
+            return actions;
+        }
+        let size = if self.rng.bool() {
+            1
+        } else {
+            self.rng.usize(2..=8)
+        };
+        (0..size).map(|_| self.action()).collect()
+    }
+
+    /// One of the routers of the fixture, which log no event for a trade.
+    fn router(&mut self) -> Address {
+        self.d.routers[self.rng.usize(..self.d.routers.len())]
     }
 
     /// A biased sequence or a scenario: one transaction in five drawn, or when forcing the next in turn at every
@@ -345,6 +371,11 @@ impl Generator {
                 Effect::Close(order) => self.orders[order] = None,
                 Effect::Hosted(pairs) => self.hosted(pairs),
                 Effect::Ended(pairs) => self.ended(&pairs),
+                Effect::Amended { pair, bid, ask } => {
+                    let pair = &mut self.pairs[pair];
+                    (pair.bid.1, pair.bid.2) = bid;
+                    (pair.ask.1, pair.ask.2) = ask;
+                }
                 Effect::Created(clone) => self.d.clones.push(clone),
                 Effect::Batch(batch) => self.batches.push(batch),
                 Effect::Unbatched(index) => self.batches[index].live = false,

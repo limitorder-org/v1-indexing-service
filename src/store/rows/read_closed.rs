@@ -77,7 +77,8 @@ async fn closed_pool(
                   svt_walk_quote_exp, created_block, created_log_index, created_sub_index, created_tx,
                   extract(epoch FROM created_time)::bigint AS "created_time!", closed_block, closed_log_index,
                   extract(epoch FROM closed_time)::bigint AS closed_time, last_fill_block, last_fill_log_index,
-                  last_fill_sub_index, extract(epoch FROM last_fill_time)::bigint AS last_fill_time, last_fill_tx
+                  last_fill_sub_index, extract(epoch FROM last_fill_time)::bigint AS last_fill_time, last_fill_tx,
+                  pair_strategy, pair_id
              FROM pool_orders
             WHERE dep = $1 AND owner = $2 AND status IN (3, 4)
               AND ($3::bigint[] IS NULL OR market_id = ANY($3))
@@ -234,7 +235,7 @@ pub async fn pool_records_at(
                   extract(epoch FROM o.created_time)::bigint AS "created_time!", o.closed_block, o.closed_log_index,
                   extract(epoch FROM o.closed_time)::bigint AS closed_time, o.last_fill_block, o.last_fill_log_index,
                   o.last_fill_sub_index, extract(epoch FROM o.last_fill_time)::bigint AS last_fill_time,
-                  o.last_fill_tx
+                  o.last_fill_tx, o.pair_strategy, o.pair_id
              FROM pool_orders o
              JOIN unnest($2::bigint[], $3::integer[], $4::bigint[], $5::integer[]) AS k(market_id, version, pos, incarnation)
                ON o.market_id = k.market_id AND o.version = k.version AND o.pos = k.pos

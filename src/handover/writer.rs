@@ -1,4 +1,4 @@
-//! A planned handover, the writer's side (SYNC.md 7.8, the writer's steps 1 to 4): on `SIGTERM` it announces the
+//! A planned handover, the writer's side (SYNC.md 7.8, the writer's steps 1 to 4): at its planned stop it announces the
 //! handover in its row, fenced by its epoch, closes its streams with 1012 (it goes on serving those opened after), and
 //! stops its executor's claims; it goes on writing and reads the row every 100 ms, for a claim within 1 s and the
 //! successor's readiness within `service.handover_wait_ms`, each read bounded by what is left of the wait it serves.

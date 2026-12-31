@@ -463,9 +463,6 @@ mod tests {
                 let config = DeploymentConfig {
                     chain_id: 1,
                     book: chain.book.address.0,
-                    router: None,
-                    broker_factory: None,
-                    flip_factory: None,
                 };
                 let view = PublishedView {
                     generation: 1,
@@ -476,7 +473,12 @@ mod tests {
                     status: CursorStatus::Live,
                     chain_head: 1,
                 };
-                let state = DeploymentState::new(config, Address::ZERO, cursor);
+                let state = DeploymentState::new(
+                    config,
+                    olobook_core::state::Sources::default(),
+                    Address::ZERO,
+                    cursor,
+                );
                 Arc::new(Publisher::new(view, state, 3_600))
             },
             Arc::clone,
@@ -486,6 +488,7 @@ mod tests {
                 dep: 1,
                 chain_id: 1,
                 book: chain.book.address.0,
+                book_start: chain.book.start_block,
             },
             path: "1".to_owned(),
             chain,

@@ -7,6 +7,8 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use olobook_core::state::Sources;
+
 use super::chain::{Deployment, Fork};
 use super::pg::TestDb;
 use super::recorder::Recorder;
@@ -15,6 +17,7 @@ use super::runs::{
     outcome, snapshot_block, tokens_pending, verify, wait_for_block, wait_for_finalized,
 };
 use super::scenario::Scenario;
+use super::second::SecondSet;
 
 /// The fork's finality lag: `2 × SLOTS` blocks, as the acceptance chain's (tests/acceptance/fixtures/params.json).
 const SLOTS: u64 = 2;
@@ -42,11 +45,17 @@ struct Run {
 }
 
 impl Run {
-    /// A process of `binary` on a new database, following `fork` the `way` it says, its output in `log`.
-    async fn start(dep: &Deployment, (fork, way): (&Fork, Way), binary: &Path, log: &Path) -> Run {
+    /// A process of `binary` on a new database, listing `sources` and following `fork` the `way` it says, its output in
+    /// `log`.
+    async fn start(
+        (dep, sources): (&Deployment, &Sources),
+        (fork, way): (&Fork, Way),
+        binary: &Path,
+        log: &Path,
+    ) -> Run {
         let db = (TestDb::new().await)
             .unwrap_or_else(|| panic!("no PostgreSQL server (OLOBOOK_TEST_PG_URL)"));
-        let (config, base, metrics) = config(dep, &fork.url, &db, way);
+        let (config, base, metrics) = config(dep, sources, &fork.url, &db, way);
         let service = Service::start(binary, &config, &base, log);
         Run {
             service,
@@ -70,16 +79,19 @@ pub(crate) async fn run(
     binary: &Path,
 ) -> Report {
     let snapshot = started_at(dep, block).await;
+    let second = SecondSet::of(upstream, dep).await;
+    let listed = second.sources(dep);
+    let added = second.addresses();
     let fork = Fork::start(upstream, block, SLOTS, &dir.join("anvil.log")).await;
     let mut follower = Run::start(
-        dep,
+        (dep, &listed),
         (&fork, Way::PerBlock),
         binary,
         &dir.join("follower.log"),
     )
     .await;
     let mut reference = Run::start(
-        dep,
+        (dep, &listed),
         (&fork, Way::CatchUp),
         binary,
         &dir.join("reference.log"),
@@ -100,7 +112,7 @@ pub(crate) async fn run(
     ];
     // the reference syncs the scenario's blocks only once they are mined, by catch-up rounds
     reference.service.pause();
-    let (record, after) = mine(&fork, dep, &[&follower]).await;
+    let (record, after) = mine(&fork, (dep, second), &[&follower]).await;
     std::fs::write(dir.join("run.txt"), &record).unwrap();
     reference.service.resume();
     let head = fork.head().await;
@@ -118,7 +130,13 @@ pub(crate) async fn run(
     for run in [&mut follower, &mut reference] {
         run.service.terminate().await;
     }
-    check_outcomes(dep, [&follower, &reference]).await;
+    let sources = check_outcomes(dep, [&follower, &reference]).await;
+    for address in added {
+        assert!(
+            sources.kind(address).is_some(),
+            "the second set's {address:#x} is not among the state's routers and factories"
+        );
+    }
     assert!(
         verified,
         "the follower's state differs from the fork's: {verdict}"
@@ -154,20 +172,26 @@ async fn check_history(base: &str, dep: &Deployment, snapshot: Option<u64>) -> u
 }
 
 /// The follower and the reference (`runs`, in that order, stopped) end with the same state and tables (ACCEPTANCE.md
-/// 1).
-async fn check_outcomes(dep: &Deployment, [follower, reference]: [&Run; 2]) {
+/// 1); the routers and factories that state lists.
+async fn check_outcomes(dep: &Deployment, [follower, reference]: [&Run; 2]) -> Sources {
     let config = deployment_config(dep);
+    let followed = outcome(&follower.db, config).await;
     assert_equal(
-        &outcome(&follower.db, config).await,
+        &followed,
         &outcome(&reference.db, config).await,
         "the follower against the reference",
     );
+    followed.sources
 }
 
 /// Mines the scenario, each block once the `live` processes serve the one before, then empty blocks while one of them
 /// has a token pending (`settle`), then the finality lag's empty blocks. Its record, and how many `settle` mined.
-async fn mine(fork: &Fork, dep: &Deployment, live: &[&Run]) -> (String, u64) {
-    let mut scenario = Scenario::new(fork, dep).await;
+async fn mine(
+    fork: &Fork,
+    (dep, second): (&Deployment, SecondSet),
+    live: &[&Run],
+) -> (String, u64) {
+    let mut scenario = Scenario::new(fork, dep, second).await;
     let mut record = String::new();
     while let Some(step) = scenario.next(fork).await {
         let ok = fork.mine(&step.txs).await;

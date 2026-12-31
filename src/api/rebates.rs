@@ -603,7 +603,7 @@ fn answer(
     let coverage = Coverage {
         history_from_block: meta.history_from.block,
         history_from_time: meta.history_from.time,
-        start_block: served.chain.book.start_block,
+        start_block: served.target.book_start,
     };
     at_view(&served.publisher, meta, |state| {
         let mut body = window(state, scope_of, read, &coverage)?;

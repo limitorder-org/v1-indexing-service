@@ -1,10 +1,11 @@
 //! The service's rows the properties check (VERIFICATION.md 2, "Properties"): from its database, the
 //! `broker_transfers` rows (SCHEMA.md 4.4) and the `account_mismatches` rows (SCHEMA.md 4.8), each with its token's
-//! address (SCHEMA.md 3.3), and the router takes' `takes` rows (SCHEMA.md 4.1); from its API, the swap rows (API.md
-//! 6.3).
+//! address (SCHEMA.md 3.3), the router takes' `takes` rows (SCHEMA.md 4.1) and which `Flipped` logs have a `flips` row
+//! (SCHEMA.md 4.4); from its API, the swap rows (API.md 6.3).
 
 use alloy_primitives::{Address, U256};
 use sqlx::PgPool;
+use std::collections::BTreeSet;
 
 use crate::support::service::read;
 
@@ -96,14 +97,14 @@ pub(crate) struct RouterTakeRow {
     pub(crate) flows_known: bool,
 }
 
-/// Every `takes` row whose taker is `router`, in position order.
-pub(crate) async fn router_takes(pool: &PgPool, router: Address) -> Vec<RouterTakeRow> {
+/// Every `takes` row whose taker is one of `routers`, in position order.
+pub(crate) async fn router_takes(pool: &PgPool, routers: &[Address]) -> Vec<RouterTakeRow> {
     type Row = (i64, i32, Option<Vec<u8>>, Option<Vec<u8>>, Option<bool>);
     let rows: Vec<Row> = sqlx::query_as(
-        "SELECT block_number, log_index, in_from, out_to, flows_known FROM takes WHERE taker = $1
+        "SELECT block_number, log_index, in_from, out_to, flows_known FROM takes WHERE taker = ANY($1)
           ORDER BY block_number, log_index",
     )
-    .bind(router.as_slice())
+    .bind(routers.iter().map(|r| r.to_vec()).collect::<Vec<_>>())
     .fetch_all(pool)
     .await
     .unwrap();
@@ -118,18 +119,39 @@ pub(crate) async fn router_takes(pool: &PgPool, router: Address) -> Vec<RouterTa
         .collect()
 }
 
-/// A swap row of the API (API.md 6.3; ALGORITHMS.md 10.1): its transaction, and each side's fields, `None` where the
-/// row has null.
+/// The place of each `Flipped` that has a `flips` row: its block and log index.
+pub(crate) async fn flips(pool: &PgPool) -> BTreeSet<(u64, u64)> {
+    let rows: Vec<(i64, i32)> = sqlx::query_as("SELECT block_number, log_index FROM flips")
+        .fetch_all(pool)
+        .await
+        .unwrap();
+    (rows.into_iter())
+        .map(|(block, log)| (u64::try_from(block).unwrap(), u64::try_from(log).unwrap()))
+        .collect()
+}
+
+/// A swap row of the API (API.md 6.3; ALGORITHMS.md 10.1): where it stands, whose it is, what made it, and each side's
+/// fields, `None` where the row has null.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SwapRow {
     pub(crate) tx: String,
+    pub(crate) log_index: u64,
+    pub(crate) sender: Address,
+    pub(crate) channel: u64,
+    /// The routers of its takes.
+    pub(crate) routers: BTreeSet<Address>,
+    pub(crate) by_executor: bool,
     pub(crate) flows_known: bool,
+    /// Whether every take's own flows are known, whatever its event states.
+    pub(crate) takes_known: bool,
     pub(crate) amount_in: Option<U256>,
     pub(crate) payer: Option<Address>,
     pub(crate) native_in: Option<bool>,
+    pub(crate) token_out: Option<Address>,
     pub(crate) amount_out: Option<U256>,
     pub(crate) recipient: Option<Address>,
     pub(crate) native_out: Option<bool>,
+    pub(crate) kept: Option<U256>,
 }
 
 /// Every swap row in the history of each of `owners`, read page by page from the service at `base`.
@@ -149,15 +171,27 @@ pub(crate) async fn swap_rows(base: &str, chain: u64, owners: &[Address]) -> Vec
                 let amount = |field: &str| swap[field].as_str().map(|v| v.parse::<U256>().unwrap());
                 let address =
                     |field: &str| swap[field].as_str().map(|v| v.parse::<Address>().unwrap());
+                let takes = swap["takes"].as_array().unwrap();
+                assert_eq!(address("sender"), Some(*owner), "{row}");
                 out.push(SwapRow {
                     tx: row["tx"].as_str().unwrap().to_owned(),
+                    log_index: row["logIndex"].as_u64().unwrap(),
+                    sender: *owner,
+                    channel: swap["channel"].as_u64().unwrap(),
+                    routers: (takes.iter())
+                        .map(|take| take["taker"].as_str().unwrap().parse().unwrap())
+                        .collect(),
+                    by_executor: !swap["executor"].is_null(),
                     flows_known: swap["flowsKnown"].as_bool().unwrap(),
+                    takes_known: takes.iter().all(|take| take["flowsKnown"] == true),
                     amount_in: amount("amountIn"),
                     payer: address("payer"),
                     native_in: swap["nativeIn"].as_bool(),
+                    token_out: address("tokenOut"),
                     amount_out: amount("amountOut"),
                     recipient: address("recipient"),
                     native_out: swap["nativeOut"].as_bool(),
+                    kept: amount("kept"),
                 });
             }
             match page["next"].as_str() {

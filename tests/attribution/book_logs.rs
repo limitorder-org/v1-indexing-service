@@ -280,7 +280,7 @@ impl View<'_> {
             .filter(|l| l.log_index > t.log_index)
             .min_by_key(|l| l.log_index);
         let movable = |l: &BookLog| self.with_owner(l, o) && can_move(l, t, into);
-        let router = Some(self.d.router);
+        let router = |l: &BookLog| self.d.is_router(l.caller);
         let clone = |l: &BookLog| self.owner(l.caller).is_some();
         if let Some(a) = a {
             let last_before_a = !(self.truth.iter()).any(|u| {
@@ -295,22 +295,21 @@ impl View<'_> {
         }
         let mut out = Vec::new();
         if let Some(b) = b.filter(|b| {
-            (b.settle == Settle::Post || (b.deferrable() && b.caller != router))
+            (b.settle == Settle::Post || (b.deferrable() && !router(b)))
                 && movable(b)
                 && !(into && clone(b) && self.another_pull(t, (b.log_index, t.log_index), None))
         }) {
             out.push(*b);
         }
         if let Some(a) = a.filter(|a| {
-            let routers = a.caller == router;
             a.settle == Settle::Pre
                 && movable(a)
                 && !(into
-                    && (clone(a) || routers)
+                    && (clone(a) || router(a))
                     && self.another_pull(
                         t,
                         (t.log_index, a.log_index),
-                        routers.then_some(self.d.router),
+                        a.caller.filter(|_| router(a)),
                     ))
         }) {
             out.push(*a);

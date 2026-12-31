@@ -9,8 +9,8 @@
 //! `live.queue_blocks` inputs wait, or when a read of the live mode pauses the deployment (3.6); the inputs taken are
 //! then dropped and the reads in flight discarded with the creations they found.
 
-use alloy_primitives::{Address, B256};
-use olobook_core::state::{DeploymentConfig, DeploymentState};
+use alloy_primitives::B256;
+use olobook_core::state::DeploymentState;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,7 +18,7 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use super::batch::{BatchError, watched};
+use super::batch::BatchError;
 use super::blocks;
 use super::control::{self, Control, Hooks};
 use super::instructions::{
@@ -31,14 +31,13 @@ use super::round::{Pipeline, Step};
 use super::run::{self, Ended, Retries, Waits};
 use crate::clock::Clock;
 use crate::config::LiveSettings;
-use crate::fetch::RangeError;
+use crate::fetch::plan::{Contracts, Created};
 use crate::live::block_fetch::{BlockRequest, FetchError, Fetcher, Hedge};
-use crate::live::bloom::LogsBloom;
+use crate::live::bloom::{self, LogsBloom};
 use crate::live::heads::{Heads, HeadsView};
-use crate::live::push::{self, Pushes};
-use crate::live::{finality, rollbacks};
+use crate::live::{finality, quiet, rollbacks};
 use crate::rpc::RpcTransport;
-use crate::rpc::agree::Pool;
+use crate::rpc::agree::{AgreeError, Pool};
 use crate::store::StoreError;
 
 mod handling;
@@ -101,7 +100,7 @@ struct Loop<'l, T> {
     attempts: BTreeMap<u64, u32>,
     /// The fetches in flight: each sends its input on the queue, or returns why it has none.
     fetches: JoinSet<Result<u64, (u64, FetchError)>>,
-    /// The blocks taken from pushes being read over HTTP (SYNC.md 10.4, "Pushed blocks").
+    /// The excluded blocks whose logs are being read all the same (SYNC.md 10.4, "The logs bloom").
     checks: JoinSet<()>,
     queue: Instructions,
     /// When each taken input was accepted (`olobook_phase_seconds{phase="fetch"}`).
@@ -110,7 +109,7 @@ struct Loop<'l, T> {
     finalized: tokio::sync::watch::Receiver<(u64, B256)>,
     trigger: rollbacks::Trigger,
     /// The rollback handler's checks whose reads failed (SYNC.md 3.6, 10.5).
-    check_failures: tokio::sync::mpsc::Receiver<rollbacks::Failed>,
+    check_failures: tokio::sync::mpsc::Receiver<AgreeError>,
     /// A failed commit is applied again from its inputs, not before then (SYNC.md 10.6).
     commit_at: Option<Instant>,
     /// A failed commit of `fc` alone is tried again, not before then (SYNC.md 3.4).
@@ -161,7 +160,7 @@ enum Wake {
     Instruction(Instruction),
     Joined(Result<Result<u64, (u64, FetchError)>, tokio::task::JoinError>),
     Control(Control),
-    CheckFailed(rollbacks::Failed),
+    CheckFailed(AgreeError),
     Moved,
 }
 
@@ -199,13 +198,14 @@ pub async fn run<T: RpcTransport>(
     let every = Duration::from_millis(u64::from(live.settings.finalized_poll_ms));
     let finalized = finality::spawn(
         Arc::clone(&live.rpc),
-        (every, live.heads.view()),
+        (every, journaled.clone()),
         (cursor.finalized_block, cursor.finalized_hash),
         parts.clone(),
     );
+    quiet::spawn(Arc::clone(&live.rpc), journaled.clone(), parts.clone());
     let (trigger, check_failures) = rollbacks::spawn(
         Arc::clone(&live.rpc),
-        (journaled, live.heads.view(), finalized.clone()),
+        (journaled, live.heads.view()),
         queue.clone(),
         parts.clone(),
     );
@@ -307,7 +307,7 @@ impl<T: RpcTransport> Loop<'_, T> {
             if known.saturating_sub(cursor.block) > u64::from(self.live.settings.max_lag_blocks) {
                 return (state, LiveEnd::Handover(Handover::Lag));
             }
-            self.schedule(pipeline, &state, (known, now), &view.borrow());
+            self.schedule(pipeline, &state, (known, now));
             crate::metrics::writer_queue(
                 &self.label,
                 u64::try_from(self.taken.len()).unwrap_or(u64::MAX),
@@ -370,8 +370,8 @@ impl<T: RpcTransport> Loop<'_, T> {
             }
             Wake::Joined(joined) => self.joined(pipeline, joined, (clock, waits)).await,
             // SYNC.md 3.6: the rollback handler tries the check again itself; the task counts and pauses
-            Wake::CheckFailed(failed) => {
-                let error = failed.into_error();
+            Wake::CheckFailed(error) => {
+                let error = BatchError::Read(error);
                 self.failed(pipeline, error, (clock, waits)).await.err()
             }
             Wake::Control(control) => {
@@ -490,17 +490,14 @@ async fn sleep_until(deadline: Option<Instant>) {
 /// What a block's fetch needs of its deployment.
 struct Parts<T> {
     rpc: Arc<Pool<T>>,
-    config: DeploymentConfig,
+    contracts: Contracts,
     book_start: u64,
     hedge: Hedge,
     logs_bloom: Option<LogsBloom>,
-    /// The chain's pushed blocks, and the `Fz` one rests on (SYNC.md 10.4, "Pushed blocks"; 4.1).
-    pushes: Option<(Pushes, (u64, B256))>,
+    push_headers: bool,
 }
 
-/// Block `request.number` taken from its pushed headers (SYNC.md 10.4, "Pushed blocks"), or else fetched on its own, with
-/// hedged asks, resting on `finalized`, the `Fz` agreed before its request was sent (10.4, 4.1); its input goes on
-/// `queue`.
+/// The block of `request` (SYNC.md 10.4), resting on `finalized` (4.1); its input goes on `queue`.
 async fn fetch<T: RpcTransport>(
     parts: Parts<T>,
     (request, finalized): (BlockRequest, (u64, B256)),
@@ -509,59 +506,49 @@ async fn fetch<T: RpcTransport>(
     let number = request.number;
     let fetcher = Fetcher {
         pool: &parts.rpc,
-        config: &parts.config,
+        contracts: &parts.contracts,
         book_start: parts.book_start,
         logs_bloom: parts.logs_bloom,
+        push_headers: parts.push_headers,
     };
-    let pushed = match parts.pushes {
-        Some((pushes, ancestor)) => {
-            push::taken(
-                pushes,
-                &fetcher,
-                &request,
-                (ancestor, parts.hedge.view.clone()),
-            )
-            .await
-        }
-        None => None,
-    };
-    let input = match pushed {
-        Some(input) => input,
-        None => fetcher
-            .hedged(&request, finalized, Reason::Fetched, &parts.hedge)
-            .await
-            .map_err(|error| (number, error))?,
-    };
+    let input = fetcher
+        .block(&request, finalized, &parts.hedge)
+        .await
+        .map_err(|error| (number, error))?;
     // a closed queue: the live mode ended, and its inputs with it
     queue.send(Instruction::Apply(Box::new(input))).await.ok();
     Ok(number)
 }
 
 impl<T: RpcTransport> Loop<'_, T> {
+    /// The hedged asks of the live mode's reads, the blocks' and their commits' balances (SYNC.md 10.4).
+    fn hedge(&self) -> Hedge {
+        Hedge::new(self.live.heads.view(), self.live.settings.fetch_hedge_ms)
+    }
+
     /// SYNC.md 10.3, "Blocks to take": every block from the cursor + 1 to the known head that is not taken, being taken
     /// or waiting out a failure is fetched on its own, at once (10.4): with the hash its parent must have when the
-    /// block before it is the cursor or taken, the hash a provider named, the clones and strategies registered below
-    /// it as far as they are known, and the `Fz` agreed before its request is sent (4.1).
+    /// block before it is the cursor or taken, the clones and strategies registered below it as far as they are known,
+    /// and the `Fz` it rests on (4.1).
     fn schedule(
         &mut self,
         pipeline: &Pipeline<'_, T>,
         state: &DeploymentState,
         (known, now): (u64, Instant),
-        view: &HeadsView,
     ) {
         let cursor = state.book().cursor();
-        let mut below: BTreeSet<Address> = watched(state).into_iter().collect();
+        let mut below = Created::of(state);
         let finalized = *self.finalized.borrow();
-        let ancestor = finality::ancestor(
+        let finalized = finality::ancestor(
             finalized,
             (cursor.block, self.journal.borrow().hash_at(finalized.0)),
             (cursor.finalized_block, cursor.finalized_hash),
         );
-        let deployment = pipeline.context.deployment;
+        let (deployment, settings) = (pipeline.context.deployment, self.live.settings);
         // block numbers stay far below u64::MAX
         for number in cursor.block.saturating_add(1)..=known {
             if let Some(input) = self.taken.get(number) {
-                below.extend(input.creations.iter().copied());
+                below.extend(&input.creations);
                 continue;
             }
             let waits = self.waiting.get(&number).is_some_and(|until| *until > now);
@@ -579,19 +566,15 @@ impl<T: RpcTransport> Loop<'_, T> {
             let request = BlockRequest {
                 number,
                 parent,
-                hash: view.hash_of(number),
-                bloom: view.bloom_of(number),
                 watched: below.clone(),
             };
-            let config = deployment.config;
-            let pushes = Pushes::of(config.chain_id, self.live.settings.push_empty_blocks);
             let parts = Parts {
                 rpc: Arc::clone(&self.live.rpc),
-                config,
+                contracts: pipeline.context.contracts.clone(),
                 book_start: deployment.book_start,
-                hedge: Hedge::new(self.live.heads.view(), self.live.settings.fetch_hedge_ms),
-                logs_bloom: LogsBloom::of(config.chain_id, self.live.settings.logs_bloom),
-                pushes: pushes.map(|pushes| (pushes, ancestor)),
+                hedge: self.hedge(),
+                logs_bloom: LogsBloom::of(deployment.config.chain_id, settings.logs_bloom),
+                push_headers: settings.push_headers,
             };
             self.fetching.insert(number);
             let queue = self.queue.clone();
@@ -608,7 +591,7 @@ impl<T: RpcTransport> Loop<'_, T> {
     fn ready(&mut self, state: &DeploymentState) -> (Vec<BlockInput>, bool) {
         let cursor = state.book().cursor();
         let mut parent = cursor.hash;
-        let mut registered: BTreeSet<Address> = watched(state).into_iter().collect();
+        let mut registered = Created::of(state);
         let mut run = Vec::new();
         // a block number stays far below u64::MAX
         let mut number = cursor.block.saturating_add(1);
@@ -624,7 +607,7 @@ impl<T: RpcTransport> Loop<'_, T> {
                 self.taken.take(number);
                 return (run, true);
             }
-            registered.extend(input.creations.iter().copied());
+            registered.extend(&input.creations);
             parent = input.hash;
             run.extend(self.taken.take(number));
             // a block number stays far below u64::MAX
@@ -644,8 +627,9 @@ impl<T: RpcTransport> Loop<'_, T> {
         known: u64,
         (clock, waits, hooks): (&dyn Clock, Waits, &mut Hooks<'_>),
     ) -> (DeploymentState, Option<LiveEnd>) {
-        let (state, plan, result) =
-            blocks::commit(&pipeline.context, state, &run, (known, &self.accepted)).await;
+        let hedge = self.hedge();
+        let task = (known, &self.accepted, &hedge);
+        let (state, plan, result) = blocks::commit(&pipeline.context, state, &run, task).await;
         let (state, step) = pipeline.finish(state, plan, result).await;
         match step {
             Ok(Step::Committed { .. }) => {

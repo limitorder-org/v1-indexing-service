@@ -95,17 +95,3 @@ pub(crate) mod hedge_outcome {
     /// Every outcome.
     pub(crate) const ALL: [&str; 4] = [USED, ABANDONED, FAILED, OUTVOTED];
 }
-
-/// `olobook_push_inconsistencies_total{reason}`: what was inconsistent in a chain's pushed headers (SYNC.md 9, 10.4).
-pub(crate) mod push_inconsistency {
-    /// A header's fields do not give the hash it states.
-    pub(crate) const HASH: &str = "hash";
-    /// Two providers' headers of one hash differ.
-    pub(crate) const FIELDS: &str = "fields";
-    /// A block read over HTTP after it was taken has another parent or time.
-    pub(crate) const HEADER: &str = "header";
-    /// A block read over HTTP after it was taken has logs.
-    pub(crate) const LOGS: &str = "logs";
-    /// Every reason.
-    pub(crate) const ALL: [&str; 4] = [HASH, FIELDS, HEADER, LOGS];
-}

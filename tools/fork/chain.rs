@@ -82,7 +82,7 @@ pub(crate) fn acceptance(new_token: Address) -> Deployment {
 }
 
 /// A JSON-RPC request to `url`; its result, or the error's message.
-async fn request(
+pub(crate) async fn request(
     client: &reqwest::Client,
     url: &str,
     method: &str,

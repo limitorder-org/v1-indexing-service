@@ -1,13 +1,14 @@
 //! Scenario H (ACCEPTANCE.md 7): a writer stopped by `SIGTERM` hands over to a follower that prepared while it went on
 //! writing (SYNC.md 7.8). Writer `P1`, whose providers go through a JSON-RPC proxy the script can hold, and follower
 //! `P2`, on scenario A's chain, each step sent once the writer serves the block before it; a thick client `K`; a
-//! reference process on a database of its own, stopped while the chain is mined, which then syncs it by catch-up
-//! rounds alone (ACCEPTANCE.md 1). H1: `P1` held with A8 mined, so that `P2` alone reads it: `P2` takes over with no
-//! catch-up round, A8 its first commit, from the input it prepared, and `K`, moved to `P2` by the announcement's 1012,
-//! goes on without a reload. H2: `P2` cannot prepare and `P1` stops when its wait runs out; H2b: `P1` alone. H3: `P2`
-//! behind `P1`'s stream at the lock, caught up by its wait; H3b: its stream cut, so that 7.3 starts it. The runs H4 and
-//! H6 to H9 are in `scenario_h_more.rs`, on this setup, and H10 in `scenario_h_race.rs`. `P1` and `P2` are two releases
-//! (`OLOBOOK_VERSION`), and each one's `/v1/info` names its own (API.md 2.1).
+//! reference process on a database of its own, stopped while the chain is mined, which then syncs it by catch-up rounds
+//! alone (ACCEPTANCE.md 1). H1: `P1` held with A8 mined, so that `P2` alone reads it: `P2` takes over with no catch-up
+//! round, A8 its first commit, from the input it prepared, and `K`, moved to `P2` by the announcement's 1012, goes on
+//! without a reload. H2: `P2` cannot prepare and `P1` stops when its wait runs out; H2b: `P1` alone. H3: `P2` behind
+//! `P1`'s stream at the lock, caught up by its wait; H3b: its stream cut, so that 7.3 starts it. The runs H4 and H6 to
+//! H9 are in `scenario_h_more.rs`, on this setup, H10 in `scenario_h_race.rs`, H11 in `scenario_h_chains.rs`, and H12,
+//! on this setup, H13 and H14 in `scenario_h_leaving.rs`. `P1` and `P2` are two releases (`OLOBOOK_VERSION`), and each
+//! one's `/v1/info` names its own (API.md 2.1).
 
 use serde_json::Value;
 use std::time::Duration;
@@ -27,7 +28,7 @@ use crate::support::service::{
 use crate::support::tcp_hold::TcpHold;
 
 /// The releases `P1` and `P2` are, as their `OLOBOOK_VERSION` (ACCEPTANCE.md 7, H1; API.md 2.1).
-const P1_RELEASE: (&str, &str) = ("OLOBOOK_VERSION", "0.4.1");
+pub(crate) const P1_RELEASE: (&str, &str) = ("OLOBOOK_VERSION", "0.4.1");
 const P2_RELEASE: (&str, &str) = ("OLOBOOK_VERSION", "0.5.0");
 
 /// The process at `base` reports `release`'s version and `role` in its `/v1/info` (API.md 2.1).
@@ -41,6 +42,9 @@ async fn assert_release(base: &str, release: (&str, &str), role: &str) {
     );
 }
 
+/// H12's `service.stop_delay_ms` of the two processes it stops.
+pub(crate) const STOP_DELAY_MS: u32 = 10_000;
+
 /// The variants of ACCEPTANCE.md 7.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Variant {
@@ -52,6 +56,7 @@ pub(crate) enum Variant {
     H7,
     H8,
     H9,
+    H12,
 }
 
 /// A run: the chain, the tested database and the reference's, the two processes, the proxies, the client.
@@ -80,8 +85,15 @@ async fn p1_config(
     let options = Options {
         ws: Some(anvil.ws_url()),
         metrics: true,
+        stop_delay_ms: if variant == Variant::H12 {
+            STOP_DELAY_MS
+        } else {
+            0
+        },
         handover_wait_ms: match variant {
-            Variant::H3 | Variant::H3b | Variant::H4 | Variant::H7 | Variant::H9 => Some(30_000),
+            Variant::H3 | Variant::H3b | Variant::H4 | Variant::H7 | Variant::H9 | Variant::H12 => {
+                Some(30_000)
+            }
             // A8 is mined and published during the wait
             Variant::H2 | Variant::H8 => Some(10_000),
             Variant::H1 => None,
@@ -122,7 +134,7 @@ pub(crate) async fn setup(variant: Variant) -> Option<Run> {
     wait_for_synced(&p1.base, start).await;
     // H2 to H4, H7 to H9: P2's providers held, so that it prepares only once the script lets it
     let rpc2 = match variant {
-        Variant::H1 => None,
+        Variant::H1 | Variant::H12 => None,
         Variant::H2
         | Variant::H3
         | Variant::H3b
@@ -158,9 +170,13 @@ pub(crate) async fn setup(variant: Variant) -> Option<Run> {
     let k = match variant {
         // H3: K on P2's stream from the start, as scenario D's
         Variant::H3 | Variant::H3b => Client::start(&p2.base, deployment_config(&fixture)),
-        Variant::H1 | Variant::H2 | Variant::H4 | Variant::H7 | Variant::H8 | Variant::H9 => {
-            Client::moving(&p1.base, &p2.base, deployment_config(&fixture))
-        }
+        Variant::H1
+        | Variant::H2
+        | Variant::H4
+        | Variant::H7
+        | Variant::H8
+        | Variant::H9
+        | Variant::H12 => Client::moving(&p1.base, &p2.base, deployment_config(&fixture)),
     };
     k.until_at(start).await;
     let p1_epoch: i64 = sqlx::query_scalar("SELECT epoch FROM instance_writer")
@@ -218,36 +234,60 @@ pub(crate) async fn until_row(
     panic!("the handover row never showed {what}: {:?}", row(run).await);
 }
 
-/// How many times [`claimed`] makes a run whose writer read no claim in time.
-const CLAIM_RUNS: usize = 3;
+/// How many times [`in_time`] makes a run that comes too late.
+const RUNS: usize = 3;
+
+/// A run of `what`, `made` from its setup on, and made again, at most [`RUNS`] times, when it came too late for one of
+/// the service's own waits, which a loaded machine can make it (ACCEPTANCE.md 7): then `made` gives what was late. One
+/// that is late every time fails.
+pub(crate) async fn in_time<T>(
+    what: &str,
+    made: impl AsyncFn() -> Option<Result<T, String>>,
+) -> Option<T> {
+    let mut late = Vec::new();
+    for run in 1..=RUNS {
+        match made().await? {
+            Ok(done) => return Some(done),
+            Err(why) => {
+                eprintln!("{what}, run {run}: {why}");
+                late.push(why);
+            }
+        }
+    }
+    panic!("{what}: too late in {RUNS} runs: {late:?}");
+}
 
 /// A run of `variant`: [`setup`], `before`, `SIGTERM` to `P1`, then `P2`'s claim, which `P1` read within the 1 s of
 /// SYNC.md 7.8 (the writer's step 3, its `claimed` step), so that it goes on writing while `P2` prepares; and what
 /// `before` returned. A claim later than that, which a loaded machine can make (the follower's statements each taking a
-/// second), stops `P1` at once as unclaimed, H2b's end and not this run's: the run is then made again, at most
-/// [`CLAIM_RUNS`] times, and a writer that never read a claim in time fails it.
+/// second), stops `P1` at once as unclaimed, H2b's end and not this run's: the run is then made again ([`in_time`]).
 pub(crate) async fn claimed<T>(
     variant: Variant,
     before: impl AsyncFn(&Run) -> T,
 ) -> Option<(Run, T)> {
-    let mut late = Vec::new();
-    for made in 1..=CLAIM_RUNS {
-        let run = setup(variant).await?;
-        let before = before(&run).await;
+    claimed_after(variant, async |run: &Run| {
+        let before = before(run).await;
         run.p1.signal_term();
-        match claim_read(&run).await {
-            Ok(()) => return Some((run, before)),
-            Err(after) => {
-                eprintln!(
-                    "{variant:?}, run {made}: P1 read no claim within 1 s, the claim {after}"
-                );
-                late.push(after);
-            }
-        }
-    }
-    panic!(
-        "{variant:?}: P1 read no claim within 1 s of its announcement in {CLAIM_RUNS} runs: {late:?}"
-    );
+        Ok(before)
+    })
+    .await
+}
+
+/// [`claimed`] of a run whose `stopped` sends `P1` its `SIGTERM` itself, or gives what was late.
+pub(crate) async fn claimed_after<T>(
+    variant: Variant,
+    stopped: impl AsyncFn(&Run) -> Result<T, String>,
+) -> Option<(Run, T)> {
+    in_time(&format!("{variant:?}"), async || {
+        let run = setup(variant).await?;
+        let stopped = match stopped(&run).await {
+            Ok(stopped) => stopped,
+            Err(late) => return Some(Err(late)),
+        };
+        let read = claim_read(&run.db, &run.p1, run.p1_epoch).await;
+        Some(read.map(|()| (run, stopped)))
+    })
+    .await
 }
 
 /// [`claimed`]'s `before` of most runs: scenario A to A7, served by both processes.
@@ -255,30 +295,37 @@ pub(crate) async fn at_a7(run: &Run) {
     send(run, &[&run.p1.base, &run.p2.base], 0..7).await;
 }
 
-/// Waits until `P1` read `P2`'s claim, its `claimed` step, or stopped without one: then when the claim was made
-/// after the announcement, by the database's clock, or that it was not by then.
-async fn claim_read(run: &Run) -> Result<(), String> {
+/// Waits until `writer`, of `epoch`, read a follower's claim of its handover, its `claimed` step, or stopped without
+/// one: then when the claim was made after the announcement, by the database's clock, or that it was not by then.
+pub(crate) async fn claim_read(db: &TestDb, writer: &Process, epoch: i64) -> Result<(), String> {
+    // a process logs `claimed` as the successor of the handover before its own too
+    let logged = |step: &str, of: &str| {
+        (steps(writer, step).iter()).any(|fields| fields[of].as_i64() == Some(epoch))
+    };
     for _ in 0..1_200 {
-        if !steps(&run.p1, "claimed").is_empty() {
+        if logged("claimed", "handover") {
             return Ok(());
         }
-        if !steps(&run.p1, "stopping").is_empty() {
+        if logged("stopping", "epoch") {
             let after: Option<f64> = sqlx::query_scalar(
                 "SELECT EXTRACT(EPOCH FROM claimed_at - announced_at)::float8 FROM handovers WHERE epoch = $1",
             )
-            .bind(run.p1_epoch)
-            .fetch_optional(&run.db.pool)
+            .bind(epoch)
+            .fetch_optional(&db.pool)
             .await
             .unwrap()
             .flatten();
-            return Err(after.map_or_else(
+            let made = after.map_or_else(
                 || "not made by then".to_owned(),
                 |after| format!("made {after} s after the announcement"),
+            );
+            return Err(format!(
+                "the writer of epoch {epoch} read no claim within 1 s, the claim {made}"
             ));
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    panic!("P1 neither read a claim nor stopped: {:?}", row(run).await);
+    panic!("{} neither read a claim nor stopped", writer.base);
 }
 
 /// Waits until a writer of a newer epoch than `P1`'s registered: `P2` holds the lock.
@@ -624,13 +671,20 @@ async fn h2b_a_writer_alone_stops_once_no_follower_claimed() {
     assert_eq!(unclaimed, vec![None], "announced, never claimed");
 }
 
-/// H3 and H3b: `P2` claims while its providers are held; `P1` publishes A8, which the TCP proxy holds from `P2`; `P2`
-/// prepares, fetching A8 itself, and is ready; once `P2` holds the lock, the proxy lets A8 and `P1`'s close through,
-/// or cuts the stream.
+/// H3 and H3b: `P2` claims while its providers are held and resumes the stream that `P1`'s announcement closed; `P1`
+/// publishes A8, which the TCP proxy holds from `P2`; `P2` prepares, fetching A8 itself, and is ready; once `P2` holds
+/// the lock, the proxy lets A8 and `P1`'s close through, or cuts the stream.
 async fn behind(variant: Variant) -> Option<(Run, u64)> {
-    let (run, ()) = claimed(variant, at_a7).await?;
+    let (run, answered) = claimed(variant, async |run: &Run| {
+        at_a7(run).await;
+        run.hold.as_ref().unwrap().answered()
+    })
+    .await?;
     let p1_base = run.p1.base.clone();
     let hold = run.hold.as_ref().unwrap();
+    // P2 claims and resumes its stream side by side: held before its handshake's answer, the stream would stay down,
+    // and P2 not ready (SYNC.md 7.8, the successor's step 2)
+    hold.until_answered_after(answered).await;
     hold.hold();
     send(&run, &[&p1_base], 7..8).await;
     let a8_block = run.anvil.head().await;
@@ -644,8 +698,15 @@ async fn behind(variant: Variant) -> Option<(Run, u64)> {
         | Variant::H4
         | Variant::H7
         | Variant::H8
-        | Variant::H9 => hold.cut(),
+        | Variant::H9
+        | Variant::H12 => hold.cut(),
     }
+    // looked at only once the proxy let go, which P2 waits for at most 1 s
+    assert_eq!(
+        row(&run).await.map(|(_, ready, _)| ready),
+        Some(true),
+        "P2 was ready before P1 stopped"
+    );
     let mut run = run;
     assert!(
         run.p1

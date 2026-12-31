@@ -4,13 +4,16 @@
 //! sends the same transactions with the same move at the same point (P5).
 
 use alloy_primitives::{Address, U256};
+use olobook_core::protocol::config_word::ConfigWord;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use crate::book_logs::BookLog;
 use crate::chain::{self, Deployment};
 use crate::corpus::{Case, Written};
 use crate::generator::{Drawn, Effect, Generator, Step};
+use crate::pairs;
 use crate::properties::FeeToken;
 use crate::support::actions::{Abi, abi_call};
 use crate::support::anvil::{Anvil, quantity};
@@ -49,8 +52,13 @@ pub(crate) struct Chain {
     pub(crate) takes: Vec<RouterTake>,
     /// The router's calls, each with its transaction's index.
     pub(crate) routers: Vec<(usize, RouterCall)>,
+    /// What the router that logs events held in the book after each transaction with a trade through it, by the
+    /// transaction's index; nothing changes it between them.
+    pub(crate) accounts: BTreeMap<usize, BTreeMap<Address, U256>>,
     /// The strategies' flips, each a `Flipped` log.
     pub(crate) flips: Vec<Flip>,
+    /// The strategies' pairs.
+    pub(crate) pairs: pairs::Truth,
     pub(crate) broken: Vec<Broken>,
     /// The blocks the chain's time was moved at for the daily export, and that time.
     pub(crate) export: Option<(u64, u64)>,
@@ -112,6 +120,12 @@ impl Plan {
 enum Source {
     Drawn(Box<Generator>),
     Written(std::vec::IntoIter<Written>),
+}
+
+/// The market id and version of the config word `c`, with `c`.
+fn version(c: U256) -> ((u32, u16), U256) {
+    let word = ConfigWord::decode(c);
+    ((word.market_id.0, word.version.0), c)
 }
 
 /// The receipt of the transaction `hash`, reverted or not.
@@ -221,6 +235,8 @@ pub(crate) struct Sender<'a> {
     pub(crate) chain: Chain,
     pub(crate) fee: FeeToken,
     next: usize,
+    /// Each market version's C, by the market's id and the version.
+    versions: BTreeMap<(u32, u16), U256>,
 }
 
 impl<'a> Sender<'a> {
@@ -246,7 +262,9 @@ impl<'a> Sender<'a> {
             on: u64::MAX,
             withdrawal: (d.clones[0].clone, u64::MAX),
         };
+        let versions = d.markets.iter().map(|m| version(m.c)).collect();
         Sender {
+            versions,
             anvil,
             source,
             d,
@@ -268,6 +286,7 @@ impl<'a> Sender<'a> {
                     let answer = chain::read_call(self.anvil, self.d.book, &data).await;
                     let c = U256::from_be_slice(&answer);
                     self.d.markets[*market].c = c;
+                    self.versions.extend([version(c)]);
                     if let Source::Drawn(generator) = &mut self.source {
                         generator.set_version(*market, c);
                     }
@@ -319,7 +338,16 @@ impl<'a> Sender<'a> {
                 trace: &trace,
                 fee_on: block > self.fee.on,
             };
-            self.record(truth::read(&mined, &self.d), index);
+            let read = truth::read(&mined, &self.d);
+            let called = read.called.clone();
+            if read.routers.iter().any(|call| call.trade.is_some()) {
+                let account = chain::event_routers_account(self.anvil, &self.d).await;
+                self.chain.accounts.insert(index, account);
+            }
+            self.record(read, index);
+            (self.chain.pairs)
+                .read(self.anvil, index, &called, &self.versions)
+                .await;
             self.chain.sent.push(Sent {
                 tag: drawn.tag,
                 what: drawn.what(),
@@ -347,6 +375,8 @@ impl<'a> Sender<'a> {
         self.chain.takes.extend(read.takes);
         (self.chain.routers).extend(read.routers.into_iter().map(|r| (index, r)));
         self.chain.flips.extend(read.flips);
+        self.chain.pairs.logs.extend(read.pairs);
+        self.chain.pairs.under.extend(read.under);
         self.chain.broken.extend(read.broken);
     }
 

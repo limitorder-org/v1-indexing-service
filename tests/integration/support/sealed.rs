@@ -1,4 +1,4 @@
-//! A stream whose blocks are sealed (SYNC.md 10.4, "Pushed blocks"): each block's hash is that of a header of Ethereum's,
+//! A stream whose blocks are sealed (SYNC.md 10.4, "Pushed headers"): each block's hash is that of a header of Ethereum's,
 //! which a push can then give whole. The header's RLP and bloom are built here, apart from the service's code: its
 //! parent, number, time and bloom are the block's, its other fields any.
 

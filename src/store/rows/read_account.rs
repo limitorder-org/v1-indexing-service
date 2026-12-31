@@ -1,14 +1,11 @@
 //! The sources of an owner's History rows (API.md 6.3; ALGORITHMS.md 10), each read newest first at or below a key by
 //! its owner index, its market filter applied, never below the history coverage: the owner's fills (`fills_owner`, the
-//! take's transaction by `takes_pos`), its takes that did not go through the router, the last router take of each of
-//! its transactions (`takes_owner`) and a transaction's router takes (`takes_tx`), its batch calls that settled fills
-//! (`batch_updates_owner`, their sub-orders' `order_events` rows by `order_events_owner`) and its pairs'
-//! `flip_pair_events` rows (`flip_pair_events_owner`); its strategies' flips are `read_flips`'; and the router's
-//! `account_mismatches` windows (10.1).
+//! take's transaction by `takes_pos`), its takes that went through no router (`takes_owner`), its batch calls that
+//! settled fills (`batch_updates_owner`, their sub-orders' `order_events` rows by `order_events_owner`) and its pairs'
+//! `flip_pair_events` rows (`flip_pair_events_owner`). Its trades through a router are `read_swaps`', and its
+//! strategies' flips `read_flips`'.
 
 use alloy_primitives::{Address, B256};
-use olobook_core::derived::history::MismatchWindow;
-use olobook_core::protocol::ids::TokenId;
 use olobook_core::protocol::ids::{MarketId, Slot, VersionNo};
 use olobook_core::state::rows::{FillRow, FlipPairEventRow, PairEventKind, TakeRow};
 use sqlx::PgConnection;
@@ -65,26 +62,24 @@ pub async fn fills(
     records.into_iter().map(FillRecord::row).collect()
 }
 
-/// The owner's takes at or below `(block, log_index)` whose taker is none of `routed` (the router): its market orders.
+/// The owner's takes at or below `(block, log_index)` that are no router's (SCHEMA.md 4.1): its market orders.
 pub async fn market_takes(
     conn: &mut PgConnection,
     source: &Source,
-    routed: &[Address],
     at_most: (i64, i32),
 ) -> Result<Vec<TakeRow>, StoreError> {
-    let routed: Vec<Vec<u8>> = routed.iter().map(|a| a.to_vec()).collect();
     let records = sqlx::query_as!(
         TakeRecord,
         r#"SELECT block_number, log_index, extract(epoch FROM block_time)::bigint AS "block_time!", tx_hash, market_id,
                   version, taker, owner, is_buy, base::text AS "base!", quote::text AS "quote!", fee::text AS "fee!",
-                  fill_count, first_tick, last_tick, in_from, out_to, flows_known
+                  fill_count, first_tick, last_tick, in_from, out_to, flows_known,
+                  swap_log_index
              FROM takes
-            WHERE dep = $1 AND owner = $2 AND taker <> ALL($3) AND ($4::bigint[] IS NULL OR market_id = ANY($4))
-              AND (block_number, log_index) <= ($5, $6) AND block_number >= $7
-            ORDER BY block_number DESC, log_index DESC LIMIT $8"#,
+            WHERE dep = $1 AND owner = $2 AND flows_known IS NULL AND ($3::bigint[] IS NULL OR market_id = ANY($3))
+              AND (block_number, log_index) <= ($4, $5) AND block_number >= $6
+            ORDER BY block_number DESC, log_index DESC LIMIT $7"#,
         source.dep,
         source.owner.as_slice(),
-        &routed,
         source.markets.as_deref(),
         at_most.0,
         at_most.1,
@@ -94,98 +89,6 @@ pub async fn market_takes(
     .fetch_all(&mut *conn)
     .await?;
     records.into_iter().map(TakeRecord::row).collect()
-}
-
-/// The last router take of each of the owner's transactions at or below `(block, log_index)`: where its swap row
-/// stands (API.md 6.3). With markets, only the transactions with a router take of the owner in one of them.
-pub async fn swap_anchors(
-    conn: &mut PgConnection,
-    source: &Source,
-    router: Address,
-    at_most: (i64, i32),
-) -> Result<Vec<TakeRow>, StoreError> {
-    let records = sqlx::query_as!(
-        TakeRecord,
-        r#"SELECT t.block_number, t.log_index, extract(epoch FROM t.block_time)::bigint AS "block_time!", t.tx_hash,
-                  t.market_id, t.version, t.taker, t.owner, t.is_buy, t.base::text AS "base!",
-                  t.quote::text AS "quote!", t.fee::text AS "fee!", t.fill_count, t.first_tick, t.last_tick, t.in_from,
-                  t.out_to, t.flows_known
-             FROM takes t
-            WHERE t.dep = $1 AND t.owner = $2 AND t.taker = $3
-              AND (t.block_number, t.log_index) <= ($4, $5) AND t.block_number >= $6
-              AND NOT EXISTS (SELECT 1 FROM takes later
-                               WHERE later.dep = t.dep AND later.tx_hash = t.tx_hash AND later.taker = t.taker
-                                 AND later.owner = t.owner
-                                 AND (later.block_number, later.log_index) > (t.block_number, t.log_index))
-              AND ($7::bigint[] IS NULL OR EXISTS (SELECT 1 FROM takes part
-                               WHERE part.dep = t.dep AND part.tx_hash = t.tx_hash AND part.taker = t.taker
-                                 AND part.owner = t.owner AND part.market_id = ANY($7)))
-            ORDER BY t.block_number DESC, t.log_index DESC LIMIT $8"#,
-        source.dep,
-        source.owner.as_slice(),
-        router.as_slice(),
-        at_most.0,
-        at_most.1,
-        source.floor,
-        source.markets.as_deref(),
-        source.limit,
-    )
-    .fetch_all(&mut *conn)
-    .await?;
-    records.into_iter().map(TakeRecord::row).collect()
-}
-
-/// The owner's router takes of the transactions `txs`, in log order: each swap's parts (ALGORITHMS.md 10.1).
-pub async fn swap_takes(
-    conn: &mut PgConnection,
-    (dep, owner, router): (i16, Address, Address),
-    txs: &[B256],
-) -> Result<Vec<TakeRow>, StoreError> {
-    let txs: Vec<Vec<u8>> = txs.iter().map(|t| t.to_vec()).collect();
-    let records = sqlx::query_as!(
-        TakeRecord,
-        r#"SELECT block_number, log_index, extract(epoch FROM block_time)::bigint AS "block_time!", tx_hash, market_id,
-                  version, taker, owner, is_buy, base::text AS "base!", quote::text AS "quote!", fee::text AS "fee!",
-                  fill_count, first_tick, last_tick, in_from, out_to, flows_known
-             FROM takes
-            WHERE dep = $1 AND tx_hash = ANY($2) AND owner = $3 AND taker = $4
-            ORDER BY block_number, log_index"#,
-        dep,
-        &txs,
-        owner.as_slice(),
-        router.as_slice(),
-    )
-    .fetch_all(&mut *conn)
-    .await?;
-    records.into_iter().map(TakeRecord::row).collect()
-}
-
-/// `account`'s `account_mismatches` windows that end at or after `from_block` (SCHEMA.md 4.8; ALGORITHMS.md 10.1).
-pub async fn mismatch_windows(
-    conn: &mut PgConnection,
-    dep: i16,
-    account: Address,
-    from_block: i64,
-) -> Result<Vec<MismatchWindow>, StoreError> {
-    let rows = sqlx::query!(
-        r#"SELECT account, token_id, batch_from, block_number FROM account_mismatches
-            WHERE dep = $1 AND account = $2 AND block_number >= $3"#,
-        dep,
-        account.as_slice(),
-        from_block,
-    )
-    .fetch_all(&mut *conn)
-    .await?;
-    rows.into_iter()
-        .map(|r| {
-            Ok(MismatchWindow {
-                account: parse_address(&r.account, "account")?,
-                token: TokenId(narrow(r.token_id, "token_id")?),
-                batch_from: unsigned(r.batch_from, "batch_from")?,
-                block: unsigned(r.block_number, "block_number")?,
-            })
-        })
-        .collect()
 }
 
 /// The owner's fills in its markets with `block_time` after `since` (unix seconds), newest first: a 24-hour window's

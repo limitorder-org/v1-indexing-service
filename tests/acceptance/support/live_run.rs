@@ -23,22 +23,22 @@ pub(crate) fn catch_up_only(config: &mut service::Config) {
 }
 
 /// How a live mode takes a block that cannot hold the deployment's logs (SYNC.md 10.4; CONFIG.md 3.4).
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Empty {
-    /// As any other.
+    /// As any other, every header read over HTTP.
     Read,
-    /// Without asking for its logs ("The logs bloom").
+    /// Every header read over HTTP, its logs not asked for ("The logs bloom").
     Bloom,
-    /// From the providers' pushed headers ("Pushed blocks").
+    /// With no request: from its pushed header ("Pushed headers"), its logs not asked for.
     Pushed,
 }
 
 /// A config whose live mode takes a block that cannot hold the deployment's logs as `empty` says.
 pub(crate) fn taking(config: &mut service::Config, empty: Empty) {
     let keys = match empty {
-        Empty::Read => return,
-        Empty::Bloom => "  logs_bloom = true\n",
-        Empty::Pushed => "  logs_bloom = true\n  push_empty_blocks = true\n",
+        Empty::Read => "  push_headers = false\n",
+        Empty::Bloom => "  logs_bloom = true\n  push_headers = false\n",
+        Empty::Pushed => "  logs_bloom = true\n",
     };
     let table = "  [chains.live]\n";
     assert_eq!(config.text.matches(table).count(), 1, "{}", config.text);

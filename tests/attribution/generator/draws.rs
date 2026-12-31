@@ -28,7 +28,8 @@ impl Generator {
     /// One action, drawn with its weight; a clone's place when the drawn one has nothing to act on.
     pub(super) fn action(&mut self) -> Action {
         let drawn = match self.rng.u32(..100) {
-            0..14 => None,
+            0..11 => None,
+            11..14 => self.own_at_leg(),
             14..18 => self.amend(),
             18..23 => self.close(true),
             23..27 => self.close(false),
@@ -51,7 +52,8 @@ impl Generator {
                 let either = self.rng.bool();
                 self.callback(either)
             }
-            54..64 => self.swap(),
+            54..60 => self.swap(),
+            60..64 => self.trade(),
             64..68 => Some(self.third_party_withdraw_to()),
             68..72 => Some(self.plain_transfer()),
             72..77 => Some(self.zero()),

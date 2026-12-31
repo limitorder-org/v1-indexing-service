@@ -369,10 +369,10 @@ fn two_providers() -> (Vec<StreamBlock>, Vec<StreamBlock>, [Scripted; 2]) {
 
 /// Spec: SYNC 3.6 (a read that touches a finalized block and does not agree pauses the deployment at once with
 /// `rpc_disagreement_finalized`; the pause ends the live mode, 10.1), 10.5 (a check of the rollback handler goes by
-/// 3.6: its read of headers from at or below the latest `Fz` touches a finalized block, though `fc` is below them),
-/// 10.3 (the head poll's hashes compared as notifications: a hint)
+/// 3.6: its read of headers at or below the latest `Fz` touches a finalized block, though `fc` is below them), 10.3
+/// (the head poll's hashes compared as notifications: a hint)
 #[tokio::test]
-async fn a_check_whose_headers_from_fz_do_not_agree_pauses_at_once() {
+async fn a_check_whose_headers_up_to_fz_do_not_agree_pauses_at_once() {
     let Some(db) = TestDb::new().await else {
         return;
     };
@@ -384,7 +384,7 @@ async fn a_check_whose_headers_from_fz_do_not_agree_pauses_at_once() {
     let driver = async |dep: i16| {
         until(&db, dep, "the head", |(_, cursor)| *cursor == 126).await;
         until_live_mode().await;
-        // fc stays at 124, a commit of fc alone failing, while the live mode's Fz moves to 125
+        // fc stays at 124, a commit of fc alone failing, while the live mode's Fz moves to 126, the cursor
         execute(
             &db,
             &[
@@ -397,11 +397,11 @@ async fn a_check_whose_headers_from_fz_do_not_agree_pauses_at_once() {
         )
         .await;
         for provider in &providers {
-            provider.set_finality_lag(1);
+            provider.set_finality_lag(0);
         }
         until_at_least(&db, "SELECT last_value, is_called FROM fc_alone_tries", 1).await;
-        // the second provider's chain from 126 on is another: its head is a hint, and the check's headers, from 125,
-        // the latest Fz, to the cursor, do not agree
+        // the second provider's chain from 126 on is another: its head is a hint, and the check's headers, 125 and 126,
+        // do not agree
         providers[1].serve(&forked(&upto, 126));
     };
     let (after, ended) = run_with(

@@ -6,15 +6,15 @@ pragma solidity 0.8.38;
 // 8ae05c4: the contracts of VERIFICATION.md 1), copied to script/attribution/:
 //
 // - the deployment as on mainnet, from the shipping artifacts: the book's extension and the book (the book's owner D its
-//   fee recipient), the global maker share, WETH (WETH9, its events included), the router, the BrokerFactory and the
-//   FlipStrategyFactory;
+//   fee recipient), the global maker share, WETH (WETH9, its events included), two routers over it, the BrokerFactory
+//   and three FlipStrategyFactories that serve it;
 // - the harness's contracts: two standard tokens, the fee-on-transfer token (no fee yet), the callback token, the
 //   hostile token, the token with recipients' hooks (with its hooked recipient) and the token with holders' hooks, a
 //   strategy that is no FlipStrategy, the Sequencer and the actors' `Actor` code (each actor's EOA delegates to it:
 //   generate.sh sets the delegation);
 // - eight markets over those tokens and WETH;
-// - each actor's tokens and allowances, and the owners' clones: some with a FlipStrategy (its flips enabled), some
-//   with delegates.
+// - each actor's tokens and allowances, and the owners' clones: some with one to three FlipStrategies, each of another
+//   factory (their flips enabled), some with delegates.
 //
 // Every actor is one of anvil's default accounts (the mnemonic below). It writes every address the harness reads to
 // deployments/attribution/deployment.json.
@@ -77,9 +77,9 @@ contract Setup is Script {
     address internal ext;
     IOloBook internal book;
     address internal weth;
-    address internal router;
+    address[2] internal routers;
     address internal brokerFactory;
-    address internal flipFactory;
+    address[3] internal flipFactories;
     address internal sequencer;
     address internal actorCode;
     HarnessToken internal tka;
@@ -132,9 +132,13 @@ contract Setup is Script {
         _list(address(host), address(tkb));
         _list(address(rcpt), address(tkb));
         _list(address(shk), address(tkb));
-        router = vm.deployCode(Artifacts.ROUTER_ART, abi.encode(address(book), weth));
+        for (uint256 i; i < routers.length; ++i) {
+            routers[i] = vm.deployCode(Artifacts.ROUTER_ART, abi.encode(address(book), weth));
+        }
         brokerFactory = vm.deployCode(Artifacts.BROKER_FACTORY_ART, abi.encode(address(book)));
-        flipFactory = vm.deployCode(Artifacts.FLIP_FACTORY_ART, abi.encode(address(book), brokerFactory));
+        for (uint256 i; i < flipFactories.length; ++i) {
+            flipFactories[i] = vm.deployCode(Artifacts.FLIP_FACTORY_ART, abi.encode(address(book), brokerFactory));
+        }
         sequencer = address(new Sequencer());
         actorCode = address(new Actor(sequencer, address(book)));
         for (uint256 i = O1; i <= T; ++i) {
@@ -145,7 +149,8 @@ contract Setup is Script {
         for (uint256 i = O1; i <= T; ++i) {
             vm.startBroadcast(keys[i]);
             HarnessWETH(payable(weth)).deposit{value: WRAPPED}();
-            _approveAll(router);
+            _approveAll(routers[0]);
+            _approveAll(routers[1]);
             _approveAll(address(book));
             // the hooks of the tokens that call holders and recipients: each actor's `Actor` code runs them, doing
             // nothing until the actor sets its hooks (Sequencer.sol); the owners are paid by swaps they pay (S8)
@@ -187,47 +192,64 @@ contract Setup is Script {
         HarnessWETH(payable(weth)).approve(spender, type(uint256).max);
     }
 
-    /// The owners' clones: O1 one plain clone; O2 one with a FlipStrategy and W1 as delegate, and a plain one; O3 one
-    /// with a FlipStrategy and W2 as delegate, one with T as delegate, and one with a FlipStrategy alone. Each owner
-    /// allows its clones every token.
+    /// The owners' clones: O1 one plain clone; O2 one with two FlipStrategies and W1 as delegate, and a plain one; O3
+    /// one with three FlipStrategies and W2 as delegate, one with T as delegate, and one with the third factory's
+    /// strategy alone. Each owner allows its clones every token.
     function _clones() internal {
-        _clone(O1, false, D);
-        _clone(O2, true, W1);
-        _clone(O2, false, D);
-        _clone(O3, true, W2);
-        _clone(O3, false, T);
-        _clone(O3, true, D);
+        _clone(O1, 0, 0, D);
+        _clone(O2, 0, 2, W1);
+        _clone(O2, 0, 0, D);
+        _clone(O3, 0, 3, W2);
+        _clone(O3, 0, 0, T);
+        _clone(O3, 2, 1, D);
     }
 
-    /// A clone of `owner`, with a FlipStrategy when `hosted`, and `delegate` seated with every action on every market
-    /// (none when it is D).
-    function _clone(uint256 owner, bool hosted, uint256 delegate) internal {
+    /// A clone of `owner`, with a FlipStrategy of each of `count` factories from `first`, and `delegate` seated with
+    /// every action on every market (none when it is D).
+    function _clone(uint256 owner, uint256 first, uint256 count, uint256 delegate) internal {
         DelegateInit[] memory delegates = new DelegateInit[](delegate == D ? 0 : 1);
         if (delegate != D) {
             delegates[0] = DelegateInit({who: who[delegate], expiry: FAR, allMarkets: true, actions: 0});
         }
-        ModuleSetup[] memory modules = new ModuleSetup[](hosted ? 1 : 0);
-        if (hosted) {
-            modules[0] = ModuleSetup({factory: flipFactory, init: "", value: 0, expiry: FAR, allMarkets: true, actions: 0});
+        ModuleSetup[] memory modules = new ModuleSetup[](count);
+        for (uint256 i; i < count; ++i) {
+            modules[i] = ModuleSetup({
+                factory: flipFactories[first + i],
+                init: "",
+                value: 0,
+                expiry: FAR,
+                allMarkets: true,
+                actions: 0
+            });
         }
         vm.startBroadcast(keys[owner]);
         (address clone, address[] memory made) = IBrokerFactory(brokerFactory).createWith(delegates, modules);
         _approveAll(clone);
         // flips run only under a policy that enables them (IFlipStrategy `FlipPolicy`), any fill eligible
-        if (hosted) IFlipStrategy(made[0]).setPolicy(FlipPolicy({enabled: true, minEligibleFilled: 0}));
+        for (uint256 i; i < count; ++i) {
+            IFlipStrategy(made[i]).setPolicy(FlipPolicy({enabled: true, minEligibleFilled: 0}));
+        }
         vm.stopBroadcast();
         string memory entry = string.concat(
             '{"owner":"',
             vm.toString(who[owner]),
             '","clone":"',
             vm.toString(clone),
-            '","strategy":"',
-            vm.toString(hosted ? made[0] : address(0)),
-            '","delegate":"',
+            '","strategies":',
+            _list(made),
+            ',"delegate":"',
             vm.toString(delegate == D ? address(0) : who[delegate]),
             '"}'
         );
         clonesJson = bytes(clonesJson).length == 0 ? entry : string.concat(clonesJson, ",", entry);
+    }
+
+    /// A JSON array of addresses.
+    function _list(address[] memory items) internal pure returns (string memory out) {
+        for (uint256 i; i < items.length; ++i) {
+            out = string.concat(out, i == 0 ? '"' : ',"', vm.toString(items[i]), '"');
+        }
+        out = string.concat("[", out, "]");
     }
 
     function _write() internal {
@@ -238,13 +260,13 @@ contract Setup is Script {
             vm.toString(ext),
             '","weth":"',
             vm.toString(weth),
-            '","router":"',
-            vm.toString(router),
-            '","brokerFactory":"',
+            '","routers":',
+            _list(_array(routers[0], routers[1])),
+            ',"brokerFactory":"',
             vm.toString(brokerFactory),
-            '","flipFactory":"',
-            vm.toString(flipFactory),
-            '","sequencer":"',
+            '","flipFactories":',
+            _list(_factories()),
+            ',"sequencer":"',
             vm.toString(sequencer),
             '","actorCode":"',
             vm.toString(actorCode),
@@ -278,6 +300,18 @@ contract Setup is Script {
             "]}"
         );
         vm.writeFile(DEPLOYMENT, json);
+    }
+
+    function _array(address a, address b) internal pure returns (address[] memory out) {
+        out = new address[](2);
+        (out[0], out[1]) = (a, b);
+    }
+
+    function _factories() internal view returns (address[] memory out) {
+        out = new address[](flipFactories.length);
+        for (uint256 i; i < out.length; ++i) {
+            out[i] = flipFactories[i];
+        }
     }
 
     function _markets() internal view returns (string memory out) {

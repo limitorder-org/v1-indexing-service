@@ -27,6 +27,7 @@ use crate::api::meta::Target;
 use crate::api::state::{Registry, Served, paths};
 use crate::config::{ChainConfig, Config};
 use crate::store::cursor::CursorStatus;
+use crate::store::deployments::{self, Stored};
 use crate::store::handovers::WriterRow;
 use crate::view::{PublishedView, Publisher};
 use crate::writer::Shared;
@@ -279,18 +280,17 @@ impl Follower {
         }
     }
 
-    /// The deployment's `dep`, and the status its writer last wrote with the cursor's block (`chain_cursor`, SYNC.md
+    /// The deployment's row, and the status its writer last wrote with the cursor's block (`chain_cursor`, SYNC.md
     /// 7.5 step 2); none before the writer's first start of it, or when they do not read (an unknown status, say).
-    async fn standing(&self, chain: &ChainConfig) -> Option<(i16, (CursorStatus, u64))> {
+    async fn standing(&self, chain: &ChainConfig) -> Option<(Stored, (CursorStatus, u64))> {
         let found = async {
             let mut conn = self.pool.acquire().await?;
             let (chain_id, book) = (chain.chain_id, chain.book.address.0);
-            let found = crate::store::deployments::find(&mut conn, chain_id, book).await?;
-            let Some(dep) = found.map(|found| found.row.dep) else {
+            let Some(stored) = deployments::find(&mut conn, chain_id, book).await? else {
                 return Ok(None);
             };
-            let cursor = crate::store::cursor::read(&mut conn, dep).await?;
-            Ok::<_, crate::store::StoreError>(cursor.map(|c| (dep, (c.status, c.block))))
+            let cursor = crate::store::cursor::read(&mut conn, stored.row.dep).await?;
+            Ok::<_, crate::store::StoreError>(cursor.map(|c| (stored, (c.status, c.block))))
         };
         match found.await {
             Ok(found) => found,
@@ -454,7 +454,7 @@ async fn follow_one(
             }
         };
         // read once the snapshot is in: the status as new as the snapshot, or newer
-        let Some((dep, standing)) = follower.standing(&chain).await else {
+        let Some((stored, standing)) = follower.standing(&chain).await else {
             tokio::select! { () = cancel.cancelled() => return, () = tokio::time::sleep(RETRY) => {} }
             continue;
         };
@@ -467,9 +467,10 @@ async fn follow_one(
         }
         follower.shared.registry.insert(Served {
             target: Target {
-                dep,
+                dep: stored.row.dep,
                 chain_id: chain.chain_id,
                 book: chain.book.address.0,
+                book_start: stored.book_start,
             },
             path: path.clone(),
             chain: chain.clone(),

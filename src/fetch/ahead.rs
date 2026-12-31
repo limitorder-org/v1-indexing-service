@@ -29,7 +29,7 @@ impl<T: RpcTransport> Reader<'_, T> {
         // its creations are taken with every earlier range's (EVENTS.md 2.1, "Creations of a read"), so they are
         // known once those are
         let watched = discovery.watched(from).await;
-        let q1 = q1.found(self.config, &watched)?;
+        let q1 = q1.found(self.contracts, &watched)?;
         discovery.found(from, q1.creations.clone());
         let mut merged = Part {
             from,

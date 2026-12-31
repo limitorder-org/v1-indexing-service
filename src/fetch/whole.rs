@@ -54,7 +54,7 @@ pub async fn read<T: RpcTransport>(
 ) -> Result<Whole, Attempt> {
     let lacking = |_: usize, value: &Value| value.is_null();
     let header = [header_call(BlockTag::Number(number))];
-    let answers = provider.batch_noting(&header, &lacking, 0, lacks).await?;
+    let answers = provider.batch_noting(&header, &lacking, lacks).await?;
     let block: Block = decode(answers.into_iter().next().unwrap_or(Value::Null))?;
     if block.number.to::<u64>() != number || hash.is_some_and(|hash| hash != block.hash) {
         return Err(failed(format!(
@@ -68,7 +68,7 @@ pub async fn read<T: RpcTransport>(
         .map(|transaction| receipt_call(*transaction))
         .collect();
     let answers = provider
-        .batch_noting(&calls, &lacking, 0, lacks)
+        .batch_noting(&calls, &lacking, lacks)
         .await
         .map_err(|attempt| too_big(number, attempt))?;
     let mut whole = Whole::default();
@@ -132,18 +132,14 @@ impl Whole {
             .collect()
     }
 
-    /// The logs `filter` matches, by log index, as `eth_getLogs` matches them: any emitter for an empty address list;
-    /// topics by position, a log with fewer topics than the filter's positions matching none.
+    /// The logs `filter` matches, by log index, as `eth_getLogs` matches them: any emitter for an empty address list.
     pub fn matching(&self, filter: &LogFilter) -> Vec<RpcLog> {
         let addresses: BTreeSet<Address> = filter.addresses.iter().copied().collect();
         self.logs
             .iter()
             .filter(|log| {
                 (addresses.is_empty() || addresses.contains(&log.address))
-                    && filter.topics.len() <= log.topics.len()
-                    && (filter.topics.iter().zip(&log.topics)).all(|(wanted, topic)| {
-                        wanted.as_ref().is_none_or(|any| any.contains(topic))
-                    })
+                    && filter.matches(&log.topics)
             })
             .cloned()
             .collect()

@@ -2,10 +2,9 @@
 //! balance reads (5.1) and the flows the core computed as it applied the batch. It changes no state: a mismatch is an
 //! `account_mismatches` row, a warning log and a metric.
 //!
-//! The checked accounts are the registered clones (with the Broker source) and the router (with the Router source). A
-//! pair is checked when the batch touched it, its previous read is current (`read_block ≥ touched_block` before the
-//! batch: `A0`) and the batch read it (`A1`). One outcome each, decided in this order: unread, unexpected, unknown,
-//! then the equation.
+//! The checked accounts are the registered clones and the listed routers. A pair is checked when the batch touched it,
+//! its previous read is current (`read_block ≥ touched_block` before the batch: `A0`) and the batch read it (`A1`). One
+//! outcome each, decided in this order: unread, unexpected, unknown, then the equation.
 
 use alloy_primitives::{Address, U256, U512};
 use olobook_core::state::types::Account;
@@ -66,15 +65,13 @@ pub struct Reconciled {
     pub residuals: Vec<(Pair, (U512, bool))>,
 }
 
-/// The accounts the state checks: its registered clones with the Broker source, and the router with the Router source.
+/// The accounts the state checks: its registered clones and the listed routers.
 pub fn checked_accounts(state: &DeploymentState) -> BTreeSet<Address> {
-    let config = state.config();
-    let clones: Vec<Address> = if config.broker_factory.is_some() {
-        state.book().brokers().map(|(clone, _)| *clone).collect()
-    } else {
-        Vec::new()
-    };
-    clones.into_iter().chain(config.router).collect()
+    let book = state.book();
+    let clones = book.brokers().map(|(clone, _)| *clone);
+    clones
+        .chain(book.sources().routers.iter().copied())
+        .collect()
 }
 
 /// The accounts of `owners` as they stand: taken before a batch, what its `A0` rests on.

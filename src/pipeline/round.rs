@@ -4,12 +4,13 @@
 //! rangeSize, H)]`; in backfill, its final ranges read ahead (2.1). When `c = H` the round is idle. A book log the
 //! core refuses pauses the deployment (6.4).
 
-use olobook_core::state::DeploymentState;
+use olobook_core::state::{DeploymentState, Sources};
 use std::time::Duration;
 
 use super::batch::{self, BatchError, Context, Mode, Plan};
 use super::pause::{self, PauseReason};
 use super::reorg::{self, Fork};
+use super::sources;
 use crate::fetch::RangeError;
 use crate::fetch::sizer::RangeSizer;
 use crate::rpc::RpcTransport;
@@ -53,6 +54,9 @@ pub struct Pipeline<'a, T> {
     pub unavailable: bool,
     /// `fetch.concurrency`: the ranges read ahead of the one being applied in backfill (SYNC.md 2.1).
     pub concurrency: usize,
+    /// The routers and factories the configuration lists, until it is settled what they make of the state's (SYNC.md
+    /// 7.9): once, before the pipeline's first round.
+    pub configured: Option<Sources>,
 }
 
 impl<T: RpcTransport> Pipeline<'_, T> {
@@ -61,6 +65,9 @@ impl<T: RpcTransport> Pipeline<'_, T> {
         &mut self,
         mut state: DeploymentState,
     ) -> (DeploymentState, Result<Step, BatchError>) {
+        if let Err(error) = self.settle_sources(&state).await {
+            return (state, Err(error));
+        }
         // SYNC.md 7.6: a stop abandons the round's reads, a provider's that does not answer included
         let planned = batch::unless_cancelled(&self.context.cancel, self.plan(&state)).await;
         // the round has not agreed on its head, finalized block and cursor: it failed, or the stop ended it
@@ -94,6 +101,21 @@ impl<T: RpcTransport> Pipeline<'_, T> {
         }
         let (state, result) = batch::run(&self.context, &mut self.sizer, state, plan, mode).await;
         self.finish(state, plan, result).await
+    }
+
+    /// SYNC.md 7.9: settles the routers and factories the pipeline's blocks are read by, unless it has.
+    pub(super) async fn settle_sources(
+        &mut self,
+        state: &DeploymentState,
+    ) -> Result<(), BatchError> {
+        let Some(configured) = &self.configured else {
+            return Ok(());
+        };
+        let settling = sources::settle(self.context.rpc, state, configured);
+        self.context.contracts.sources =
+            batch::unless_cancelled(&self.context.cancel, settling).await?;
+        self.configured = None;
+        Ok(())
     }
 
     /// A batch's outcome as the round's step.
@@ -145,13 +167,7 @@ impl<T: RpcTransport> Pipeline<'_, T> {
         // SYNC.md 9: the agreed `Fz`, in catch-up mode as in the live mode
         crate::metrics::chain_finalized(rpc.label(), finalized.0);
         let cursor = state.book().cursor();
-        let hash = rpc.agree_hash(cursor.block).await.map_err(|error| {
-            if cursor.block <= finalized.0 {
-                BatchError::FinalRead(error.into())
-            } else {
-                BatchError::Read(error)
-            }
-        })?;
+        let hash = rpc.agree_hash(cursor.block).await?;
         if hash != cursor.hash {
             return Err(BatchError::Range(RangeError::Reorged {
                 block: cursor.block,

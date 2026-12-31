@@ -6,11 +6,11 @@
 //! which carries them, follow the batches' ends. P6: a deployment imported from the
 //! daily export the run makes and synced on to the chain's end gives every strategy the `flips` and `roundTrips` of the
 //! replay from the start (API.md 6.6; ALGORITHMS.md 11.4), and the same full hash; both equal the counts of the
-//! strategies' own `Flipped` logs.
+//! strategies' own `Flipped` logs, each of which has its `flips` row.
 
 use alloy_primitives::{Address, B256};
 use olobook_core::state::DeploymentConfig;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::chain::Deployment;
 use crate::properties::Failure;
@@ -37,19 +37,13 @@ pub(crate) struct Outcome {
 
 /// The deployment's config, from the fixture.
 fn config(fixture: &Fixture) -> DeploymentConfig {
-    let address = |name: &str| {
-        fixture.deployment[name]
-            .as_str()
-            .unwrap()
-            .parse::<Address>()
-            .unwrap()
-    };
     DeploymentConfig {
         chain_id: fixture.deployment["chainId"].as_u64().unwrap(),
-        book: address("book"),
-        router: Some(address("router")),
-        broker_factory: Some(address("brokerFactory")),
-        flip_factory: Some(address("flipFactory")),
+        book: fixture.deployment["book"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap(),
     }
 }
 
@@ -110,25 +104,27 @@ pub(crate) fn p5(ours: &Outcome, reference: &Outcome, what: &str, out: &mut Vec<
 /// Flips and round trips by strategy.
 pub(crate) type FlipCounts = BTreeMap<Address, (u64, u64)>;
 
-/// Each hosted clone's `flips` and `roundTrips` as the process at `base` serves them (API.md 6.6), by its strategy.
+/// Each strategy's `flips` and `roundTrips` as the process at `base` serves them in its clone's hosting (API.md 6.6).
 pub(crate) async fn hostings(
     base: &str,
     chain: u64,
     d: &Deployment,
 ) -> BTreeMap<Address, (u64, u64)> {
     let mut out = BTreeMap::new();
-    for clone in d.clones.iter().filter(|c| c.strategy.is_some()) {
-        let answer = read(&format!("{base}/v1/{chain}/hostings/{:#x}", clone.clone))
+    let clones: BTreeSet<Address> = d.strategies.iter().map(|(_, c)| c.clone).collect();
+    for clone in clones {
+        let answer = read(&format!("{base}/v1/{chain}/hostings/{clone:#x}"))
             .await
             .unwrap_or_else(|why| panic!("{why}"));
-        let hosting = &answer["hosting"];
-        out.insert(
-            clone.strategy.unwrap(),
-            (
-                hosting["flips"].as_u64().unwrap(),
-                hosting["roundTrips"].as_u64().unwrap(),
-            ),
-        );
+        for strategy in answer["hosting"]["strategies"].as_array().unwrap() {
+            out.insert(
+                strategy["address"].as_str().unwrap().parse().unwrap(),
+                (
+                    strategy["flips"].as_u64().unwrap(),
+                    strategy["roundTrips"].as_u64().unwrap(),
+                ),
+            );
+        }
     }
     out
 }
@@ -145,16 +141,36 @@ pub(crate) fn counted(flips: &[Flip], d: &Deployment) -> FlipCounts {
             leg.1 += 1;
         }
     }
-    let mut out: FlipCounts = (d.clones.iter())
-        .filter_map(|c| c.strategy)
-        .map(|s| (s, (0, 0)))
-        .collect();
+    let mut out: FlipCounts = d.strategies.iter().map(|(s, _)| (*s, (0, 0))).collect();
     for ((strategy, _), (bid, ask)) in legs {
         let counts = out.entry(strategy).or_default();
         counts.0 += bid + ask;
         counts.1 += bid.min(ask);
     }
     out
+}
+
+/// P6: every `Flipped` of the strategies has its `flips` row, by the rows' places, `rows`, and no other row stands.
+pub(crate) fn p6_rows(flips: &[Flip], rows: &BTreeSet<(u64, u64)>, out: &mut Vec<Failure>) {
+    let mut fail = |tx: Option<usize>, why: String| {
+        out.push(Failure {
+            property: "P6",
+            tx,
+            why,
+        });
+    };
+    let logged: BTreeSet<(u64, u64)> = flips.iter().map(|f| (f.block, f.log_index)).collect();
+    for at in rows.difference(&logged) {
+        fail(
+            None,
+            format!("a flips row at {at:?}, where no strategy logged a Flipped"),
+        );
+    }
+    for flip in flips {
+        if !rows.contains(&(flip.block, flip.log_index)) {
+            fail(Some(flip.tx), format!("{flip:?} has no flips row"));
+        }
+    }
 }
 
 /// P6: the imported deployment's flips and round trips, and its full hash, equal the replay's from the start, and both

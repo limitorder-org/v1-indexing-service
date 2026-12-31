@@ -63,7 +63,7 @@ impl Generator {
             },
             list: TakeList::pool([PoolEntry { pos, tick: tick.0 }]).ok()?,
         });
-        let tx = actions::router_call(o.owner, self.d.router, swap, "swap");
+        let tx = actions::router_call(o.owner, self.router(), swap, "swap");
         let swap = Action::of(
             tx,
             format!("{:#x} swaps into the hooked recipient", o.owner),
@@ -136,7 +136,7 @@ impl Generator {
             },
             list: TakeList::pool([PoolEntry { pos, tick: tick.0 }]).ok()?,
         });
-        let tx = actions::router_call(payer, self.d.router, swap, "swap");
+        let tx = actions::router_call(payer, self.router(), swap, "swap");
         Some(Action::of(
             tx,
             format!("{payer:#x} swaps the hostile token into {pos:?}"),

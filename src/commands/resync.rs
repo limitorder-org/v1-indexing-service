@@ -17,7 +17,6 @@
 //! step 1 again, recording the deployment's current generation.
 
 use olobook_core::state::DeploymentState;
-use olobook_core::state::types::Cursor;
 use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::sync::oneshot;
@@ -25,9 +24,8 @@ use tokio::sync::oneshot;
 use super::executor::Run;
 use super::{Done, Failure, Outcome, Stop};
 use crate::config::ChainConfig;
-use crate::fetch::once;
 use crate::pipeline::control::Control;
-use crate::pipeline::first_start::start_blocks;
+use crate::pipeline::first_start;
 use crate::snapshot::import::{self, Checked, ImportError};
 use crate::store::deployments::{self, Start};
 use crate::store::rows::state;
@@ -36,7 +34,7 @@ use crate::store::{StoreError, commands, partitions};
 /// SYNC.md 7.4 step 3: at most 50,000 rows a chunk.
 const CHUNK: i64 = 50_000;
 /// The deployment's tables, history first, each child before what it references (SCHEMA.md 3, 4).
-const TABLES: [&str; 30] = [
+const TABLES: [&str; 32] = [
     "takes",
     "fills",
     "order_events",
@@ -44,6 +42,7 @@ const TABLES: [&str; 30] = [
     "broker_transfers",
     "flips",
     "flip_pair_events",
+    "swaps",
     "anomalies",
     "account_mismatches",
     "wallet_hourly",
@@ -64,6 +63,7 @@ const TABLES: [&str; 30] = [
     "tokens",
     "pair_defaults",
     "book_settings",
+    "sources",
     "tail_blocks",
     "take_window_seeds",
     "mismatch_carry",
@@ -101,11 +101,11 @@ fn import_failure(error: ImportError) -> Failure {
 async fn check(chain: &ChainConfig, from: &From) -> Result<Checks, Failure> {
     let client = reqwest::Client::new();
     let rpc = crate::writer::providers(chain, &client).map_err(|e| Failure::new("rpc_error", e))?;
-    rpc.check_chain_id(chain.chain_id)
-        .await
-        .map_err(|e| Failure::new("rpc_error", e.to_string()))?;
     match from {
         From::Snapshot(url) => {
+            rpc.check_chain_id(chain.chain_id)
+                .await
+                .map_err(|e| Failure::new("rpc_error", e.to_string()))?;
             let mut with_url = chain.clone();
             with_url.snapshot_import = url.clone();
             let checked = import::check(&rpc, &with_url, &client)
@@ -114,29 +114,10 @@ async fn check(chain: &ChainConfig, from: &From) -> Result<Checks, Failure> {
             Ok(Checks::Snapshot(Box::new(checked)))
         }
         From::Start => {
-            let starts = start_blocks(chain);
-            let rpc_error = |e: &dyn std::fmt::Display| Failure::new("rpc_error", e.to_string());
-            let (block, hash, time) = once::start_parent(&rpc, starts.book)
+            let deployment = (chain.core_config(), chain.sources());
+            let (state, start) = first_start::read(&rpc, deployment, chain.book.start_block)
                 .await
-                .map_err(|e| rpc_error(&e))?;
-            let deployer = once::deployer(&rpc, chain.book.address.0, starts.book)
-                .await
-                .map_err(|e| rpc_error(&e))?;
-            let cursor = Cursor {
-                block,
-                hash,
-                time,
-                finalized_block: block,
-                finalized_hash: hash,
-            };
-            let state = DeploymentState::new(chain.core_config(), deployer, cursor);
-            let start = Start {
-                block,
-                hash,
-                time,
-                history_from_block: starts.book,
-                history_from_time: time,
-            };
+                .map_err(|e| Failure::new("rpc_error", e.to_string()))?;
             Ok(Checks::Start(Box::new(state), start))
         }
     }
@@ -341,7 +322,7 @@ async fn start_again(
             let row = deployments::insert(
                 &mut tx,
                 &chain.core_config(),
-                &start_blocks(chain),
+                chain.book.start_block,
                 &start,
                 epoch,
             )

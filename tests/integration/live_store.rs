@@ -3,6 +3,7 @@
 //! commits on the task's own connection.
 
 use alloy_primitives::B256;
+use olobook_indexer::fetch::plan::Contracts;
 use olobook_indexer::fetch::sizer::RangeSizer;
 use olobook_indexer::pipeline::batch::{self, Context, Mode, Plan};
 use olobook_indexer::pipeline::pending::Pending;
@@ -93,6 +94,7 @@ async fn tail_rows_are_deleted_only_when_fc_moves() {
         pool: &db.pool,
         rpc: &rpc,
         deployment: &deployment,
+        contracts: Contracts::of(&state),
         publisher: &publisher,
         cancel: CancellationToken::new(),
         held: &held,

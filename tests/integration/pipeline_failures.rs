@@ -5,6 +5,7 @@
 //! 1.3); an `rpc_unavailable` pause is lifted by the first round that agrees, and the task syncs on.
 
 use olobook_indexer::config::{Finality, FinalityTag};
+use olobook_indexer::fetch::plan::Contracts;
 use olobook_indexer::fetch::sizer::RangeSizer;
 use olobook_indexer::pipeline::batch::{Context, Deployment};
 use olobook_indexer::pipeline::control::{Control, Hooks};
@@ -110,6 +111,7 @@ pub(crate) fn pipeline<'a>(
             pool: &db.pool,
             rpc,
             deployment,
+            contracts: publisher.with_served(|served| Contracts::of(served.state())),
             publisher,
             cancel: cancel.clone(),
             held: Box::leak(Box::new(olobook_indexer::store::Held::new(&db.pool))),
@@ -121,6 +123,7 @@ pub(crate) fn pipeline<'a>(
         reconcile_in_backfill: false,
         unavailable: false,
         concurrency: 1,
+        configured: None,
     }
 }
 
@@ -615,9 +618,12 @@ async fn a_disagreement_on_a_finalized_block_in_the_live_mode_pauses_at_once() {
     let Some(db) = TestDb::new().await else {
         return;
     };
-    // the live mode from 125; then the chain grows to 130, finality 2 deep: 127, which the providers disagree on, is
-    // finalized once Fz reaches 128
+    // the live mode from 125; then the chain grows to 130, its finalized block 2 below its head: 127, which the providers
+    // disagree on, is finalized once Fz reaches 128
     let (chain, providers) = disagreeing(125, 127);
+    for provider in &providers {
+        provider.set_finality_lag(2);
+    }
     let clock = Arc::new(ManualClock::new_for_test(chain[0].time));
     let driver = async |dep: i16| {
         until(&db, dep, "the head", |(_, cursor)| *cursor == 125).await;
@@ -627,7 +633,7 @@ async fn a_disagreement_on_a_finalized_block_in_the_live_mode_pauses_at_once() {
     let (after, ended) = run_with(
         &db,
         &chain,
-        ((&providers, 2, Finality::Depth(2)), true),
+        ((&providers, 2, Finality::Tag(FinalityTag::Finalized)), true),
         &clock,
         driver,
     )

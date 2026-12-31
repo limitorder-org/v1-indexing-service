@@ -344,7 +344,9 @@
      "logIndex": 0,
      "subIndex": 0,
      "time": 1800000372
-    }
+    },
+    "pairStrategy": null,
+    "pairId": null
    },
    {
     "marketId": 3,
@@ -388,7 +390,9 @@
      "logIndex": 0,
      "subIndex": 0,
      "time": 1800000636
-    }
+    },
+    "pairStrategy": null,
+    "pairId": null
    },
    {
     "marketId": 3,
@@ -441,7 +445,9 @@
      "logIndex": 0,
      "subIndex": 0,
      "time": 1800000492
-    }
+    },
+    "pairStrategy": "S",
+    "pairId": 0
    },
    {
     "marketId": 3,
@@ -494,7 +500,9 @@
      "logIndex": 0,
      "subIndex": 0,
      "time": 1800000588
-    }
+    },
+    "pairStrategy": "S",
+    "pairId": 0
    },
    {
     "marketId": 3,
@@ -542,7 +550,9 @@
      "logIndex": 5,
      "subIndex": 0,
      "time": 1800000504
-    }
+    },
+    "pairStrategy": "S",
+    "pairId": 0
    },
    {
     "marketId": 3,
@@ -590,7 +600,9 @@
      "logIndex": 0,
      "time": 1800000612
     },
-    "lastFill": null
+    "lastFill": null,
+    "pairStrategy": "S",
+    "pairId": 0
    },
    {
     "marketId": 3,
@@ -638,7 +650,9 @@
      "logIndex": 1,
      "time": 1800000612
     },
-    "lastFill": null
+    "lastFill": null,
+    "pairStrategy": "S",
+    "pairId": 0
    },
    {
     "marketId": 3,
@@ -682,7 +696,9 @@
      "time": 1800000636
     },
     "closed": null,
-    "lastFill": null
+    "lastFill": null,
+    "pairStrategy": null,
+    "pairId": null
    },
    {
     "marketId": 3,
@@ -731,7 +747,9 @@
      "logIndex": 0,
      "subIndex": 0,
      "time": 1800000648
-    }
+    },
+    "pairStrategy": null,
+    "pairId": null
    },
    {
     "marketId": 3,
@@ -775,7 +793,9 @@
      "logIndex": 0,
      "subIndex": 0,
      "time": 1800000696
-    }
+    },
+    "pairStrategy": null,
+    "pairId": null
    },
    {
     "marketId": 3,
@@ -819,7 +839,9 @@
      "logIndex": 0,
      "subIndex": 0,
      "time": 1800000708
-    }
+    },
+    "pairStrategy": null,
+    "pairId": null
    }
   ],
   "batch_slots": [
@@ -1278,7 +1300,6 @@
     "clone": "C",
     "owner": "O",
     "paused": false,
-    "strategy": "S",
     "homeMarketId": 3,
     "homeTick": 26150300,
     "unknownTransfers": 0,
@@ -1286,7 +1307,8 @@
      "block": 27,
      "logIndex": 4,
      "time": 1800000324
-    }
+    },
+    "factory": "brokerFactory"
    }
   ],
   "broker_delegates": [
@@ -1334,7 +1356,8 @@
     "created": {
      "block": 27,
      "logIndex": 1
-    }
+    },
+    "factory": "flipFactory"
    }
   ],
   "flip_pairs": [],
@@ -1366,6 +1389,26 @@
     "version": 2,
     "pos": 10,
     "pairId": 0
+   }
+  ],
+  "sources": [
+   {
+    "role": 0,
+    "place": 0,
+    "address": "router",
+    "brokerFactory": null
+   },
+   {
+    "role": 1,
+    "place": 0,
+    "address": "brokerFactory",
+    "brokerFactory": null
+   },
+   {
+    "role": 2,
+    "place": 0,
+    "address": "flipFactory",
+    "brokerFactory": "brokerFactory"
    }
   ],
   "take_windows": [
@@ -1560,7 +1603,8 @@
     "lastTick": 26212300,
     "inFrom": null,
     "outTo": null,
-    "flowsKnown": null
+    "flowsKnown": null,
+    "swapLogIndex": null
    },
    {
     "block": 31,
@@ -1579,7 +1623,8 @@
     "lastTick": 26212300,
     "inFrom": null,
     "outTo": null,
-    "flowsKnown": null
+    "flowsKnown": null,
+    "swapLogIndex": null
    },
    {
     "block": 37,
@@ -1598,7 +1643,8 @@
     "lastTick": 26190700,
     "inFrom": null,
     "outTo": null,
-    "flowsKnown": null
+    "flowsKnown": null,
+    "swapLogIndex": null
    },
    {
     "block": 41,
@@ -1617,7 +1663,8 @@
     "lastTick": 26150300,
     "inFrom": null,
     "outTo": null,
-    "flowsKnown": null
+    "flowsKnown": null,
+    "swapLogIndex": null
    },
    {
     "block": 42,
@@ -1636,7 +1683,8 @@
     "lastTick": 26151300,
     "inFrom": "W2",
     "outTo": "W2",
-    "flowsKnown": true
+    "flowsKnown": true,
+    "swapLogIndex": 5
    },
    {
     "block": 45,
@@ -1655,7 +1703,8 @@
     "lastTick": 26190100,
     "inFrom": null,
     "outTo": null,
-    "flowsKnown": null
+    "flowsKnown": null,
+    "swapLogIndex": null
    },
    {
     "block": 49,
@@ -1674,7 +1723,8 @@
     "lastTick": 26150300,
     "inFrom": null,
     "outTo": null,
-    "flowsKnown": null
+    "flowsKnown": null,
+    "swapLogIndex": null
    },
    {
     "block": 52,
@@ -1693,7 +1743,8 @@
     "lastTick": 26180300,
     "inFrom": null,
     "outTo": null,
-    "flowsKnown": null
+    "flowsKnown": null,
+    "swapLogIndex": null
    },
    {
     "block": 52,
@@ -1712,7 +1763,8 @@
     "lastTick": 26190100,
     "inFrom": null,
     "outTo": null,
-    "flowsKnown": null
+    "flowsKnown": null,
+    "swapLogIndex": null
    },
    {
     "block": 53,
@@ -1731,7 +1783,8 @@
     "lastTick": 26223900,
     "inFrom": null,
     "outTo": null,
-    "flowsKnown": null
+    "flowsKnown": null,
+    "swapLogIndex": null
    },
    {
     "block": 54,
@@ -1750,7 +1803,8 @@
     "lastTick": 26250000,
     "inFrom": null,
     "outTo": null,
-    "flowsKnown": null
+    "flowsKnown": null,
+    "swapLogIndex": null
    },
    {
     "block": 58,
@@ -1769,7 +1823,8 @@
     "lastTick": 26260000,
     "inFrom": null,
     "outTo": null,
-    "flowsKnown": null
+    "flowsKnown": null,
+    "swapLogIndex": null
    },
    {
     "block": 59,
@@ -1788,7 +1843,8 @@
     "lastTick": 26260000,
     "inFrom": null,
     "outTo": null,
-    "flowsKnown": null
+    "flowsKnown": null,
+    "swapLogIndex": null
    },
    {
     "block": 60,
@@ -1807,7 +1863,8 @@
     "lastTick": 26260000,
     "inFrom": null,
     "outTo": null,
-    "flowsKnown": null
+    "flowsKnown": null,
+    "swapLogIndex": null
    }
   ],
   "fills": [
@@ -3296,6 +3353,33 @@
     "askAmount": 100000000000000000
    }
   ],
+  "swaps": [
+   {
+    "block": 42,
+    "logIndex": 5,
+    "subIndex": 1,
+    "time": 1800000504,
+    "sender": "W2",
+    "owner": "W2",
+    "flowsKnown": true,
+    "channel": 0,
+    "executor": null,
+    "fillsLength": null,
+    "fills": null,
+    "kept": null,
+    "markets": [
+     3
+    ],
+    "tokenIn": "QUOTE",
+    "amountIn": "487952866",
+    "payer": "W2",
+    "nativeIn": false,
+    "tokenOut": "BASE",
+    "amountOut": "322345678000000000",
+    "recipient": "W2",
+    "nativeOut": false
+   }
+  ],
   "anomalies": [],
   "wallet_hourly": []
  },
@@ -3627,8 +3711,7 @@
          "takerOwner": "W1",
          "selfTrade": false,
          "rebate": "0",
-         "pair": null,
-         "legPair": null
+         "pair": null
         }
        ]
       },
@@ -3733,8 +3816,7 @@
          "takerOwner": "W1",
          "selfTrade": false,
          "rebate": "0",
-         "pair": null,
-         "legPair": null
+         "pair": null
         }
        ]
       },
@@ -4071,8 +4153,7 @@
          "takerOwner": "W2",
          "selfTrade": false,
          "rebate": "116999",
-         "pair": null,
-         "legPair": null
+         "pair": null
         }
        ]
       },
@@ -4177,8 +4258,7 @@
          "takerOwner": "W2",
          "selfTrade": false,
          "rebate": "116999",
-         "pair": null,
-         "legPair": null
+         "pair": null
         }
        ]
       },
@@ -4283,8 +4363,7 @@
          "takerOwner": "W2",
          "selfTrade": false,
          "rebate": "116999",
-         "pair": null,
-         "legPair": null
+         "pair": null
         }
        ]
       },
@@ -4435,8 +4514,7 @@
          "takerOwner": "W2",
          "selfTrade": false,
          "rebate": "829259",
-         "pair": null,
-         "legPair": null
+         "pair": null
         }
        ]
       },
@@ -4545,11 +4623,6 @@
           "strategy": "S",
           "clone": "C",
           "pairId": 0
-         },
-         "legPair": {
-          "strategy": "S",
-          "clone": "C",
-          "pairId": 0
          }
         }
        ]
@@ -4655,8 +4728,7 @@
          "takerOwner": "W2",
          "selfTrade": false,
          "rebate": "0",
-         "pair": null,
-         "legPair": null
+         "pair": null
         },
         {
          "cursor": {
@@ -4692,8 +4764,7 @@
          "takerOwner": "W2",
          "selfTrade": false,
          "rebate": "0",
-         "pair": null,
-         "legPair": null
+         "pair": null
         },
         {
          "cursor": {
@@ -4729,8 +4800,7 @@
          "takerOwner": "W2",
          "selfTrade": false,
          "rebate": "1",
-         "pair": null,
-         "legPair": null
+         "pair": null
         }
        ]
       },
@@ -4785,6 +4855,9 @@
        "amountOut": "322345678000000000",
        "recipient": "W2",
        "nativeOut": false,
+       "kept": null,
+       "channel": 0,
+       "executor": null,
        "takes": [
         {
          "cursor": {
@@ -4849,11 +4922,6 @@
            "selfTrade": false,
            "rebate": "182890",
            "pair": {
-            "strategy": "S",
-            "clone": "C",
-            "pairId": 0
-           },
-           "legPair": {
             "strategy": "S",
             "clone": "C",
             "pairId": 0
@@ -4967,11 +5035,6 @@
           "strategy": "S",
           "clone": "C",
           "pairId": 0
-         },
-         "legPair": {
-          "strategy": "S",
-          "clone": "C",
-          "pairId": 0
          }
         }
        ]
@@ -5077,8 +5140,7 @@
          "takerOwner": "W2",
          "selfTrade": false,
          "rebate": "151853",
-         "pair": null,
-         "legPair": null
+         "pair": null
         }
        ]
       },
@@ -5183,8 +5245,7 @@
          "takerOwner": "W2",
          "selfTrade": false,
          "rebate": "865908",
-         "pair": null,
-         "legPair": null
+         "pair": null
         }
        ]
       },
@@ -5289,8 +5350,7 @@
          "takerOwner": "W2",
          "selfTrade": false,
          "rebate": "328278",
-         "pair": null,
-         "legPair": null
+         "pair": null
         }
        ]
       },
@@ -5489,8 +5549,7 @@
          "takerOwner": "O",
          "selfTrade": false,
          "rebate": "3375000",
-         "pair": null,
-         "legPair": null
+         "pair": null
         }
        ]
       },
@@ -6794,8 +6853,7 @@
      "takerOwner": "W2",
      "selfTrade": false,
      "rebate": "328278",
-     "pair": null,
-     "legPair": null
+     "pair": null
     },
     {
      "cursor": {
@@ -6831,8 +6889,7 @@
      "takerOwner": "W2",
      "selfTrade": false,
      "rebate": "865908",
-     "pair": null,
-     "legPair": null
+     "pair": null
     },
     {
      "cursor": {
@@ -6868,8 +6925,7 @@
      "takerOwner": "W2",
      "selfTrade": false,
      "rebate": "151853",
-     "pair": null,
-     "legPair": null
+     "pair": null
     },
     {
      "cursor": {
@@ -6906,11 +6962,6 @@
      "selfTrade": false,
      "rebate": "176045",
      "pair": {
-      "strategy": "S",
-      "clone": "C",
-      "pairId": 0
-     },
-     "legPair": {
       "strategy": "S",
       "clone": "C",
       "pairId": 0
@@ -6954,11 +7005,6 @@
       "strategy": "S",
       "clone": "C",
       "pairId": 0
-     },
-     "legPair": {
-      "strategy": "S",
-      "clone": "C",
-      "pairId": 0
      }
     },
     {
@@ -6995,8 +7041,7 @@
      "takerOwner": "W2",
      "selfTrade": false,
      "rebate": "0",
-     "pair": null,
-     "legPair": null
+     "pair": null
     },
     {
      "cursor": {
@@ -7032,8 +7077,7 @@
      "takerOwner": "W2",
      "selfTrade": false,
      "rebate": "0",
-     "pair": null,
-     "legPair": null
+     "pair": null
     },
     {
      "cursor": {
@@ -7069,8 +7113,7 @@
      "takerOwner": "W2",
      "selfTrade": false,
      "rebate": "1",
-     "pair": null,
-     "legPair": null
+     "pair": null
     },
     {
      "cursor": {
@@ -7110,11 +7153,6 @@
       "strategy": "S",
       "clone": "C",
       "pairId": 0
-     },
-     "legPair": {
-      "strategy": "S",
-      "clone": "C",
-      "pairId": 0
      }
     },
     {
@@ -7151,8 +7189,7 @@
      "takerOwner": "W1",
      "selfTrade": false,
      "rebate": "0",
-     "pair": null,
-     "legPair": null
+     "pair": null
     },
     {
      "cursor": {
@@ -7188,8 +7225,7 @@
      "takerOwner": "W1",
      "selfTrade": false,
      "rebate": "0",
-     "pair": null,
-     "legPair": null
+     "pair": null
     },
     {
      "cursor": {
@@ -7225,8 +7261,7 @@
      "takerOwner": "W2",
      "selfTrade": false,
      "rebate": "829259",
-     "pair": null,
-     "legPair": null
+     "pair": null
     },
     {
      "cursor": {
@@ -7262,8 +7297,7 @@
      "takerOwner": "O",
      "selfTrade": false,
      "rebate": "3375000",
-     "pair": null,
-     "legPair": null
+     "pair": null
     },
     {
      "cursor": {
@@ -7299,8 +7333,7 @@
      "takerOwner": "W2",
      "selfTrade": false,
      "rebate": "116999",
-     "pair": null,
-     "legPair": null
+     "pair": null
     },
     {
      "cursor": {
@@ -7336,8 +7369,7 @@
      "takerOwner": "W2",
      "selfTrade": false,
      "rebate": "116999",
-     "pair": null,
-     "legPair": null
+     "pair": null
     },
     {
      "cursor": {
@@ -7373,8 +7405,7 @@
      "takerOwner": "W2",
      "selfTrade": false,
      "rebate": "116999",
-     "pair": null,
-     "legPair": null
+     "pair": null
     }
    ],
    "flips": [

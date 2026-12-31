@@ -43,6 +43,7 @@ async fn backfilled(db: &TestDb) -> (Target, Publisher, Vec<StreamBlock>) {
         dep: deployment.dep,
         chain_id: deployment.config.chain_id,
         book: deployment.config.book,
+        book_start: deployment.book_start,
     };
     (target, publisher, stream)
 }
@@ -244,6 +245,7 @@ impl Moving {
             dep: deployment.dep,
             chain_id: deployment.config.chain_id,
             book: deployment.config.book,
+            book_start: deployment.book_start,
         };
         Moving {
             target,

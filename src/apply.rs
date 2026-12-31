@@ -1,6 +1,6 @@
 //! Drives olobook-core over a batch's applied blocks (SYNC.md 6.1). Each block goes in as the core's `BlockInput`
-//! (its logs, its transactions' senders) and comes out as the core's `BlockOutput` (touched pairs, history rows,
-//! flows, registered tokens, hashes). No rule of EVENTS.md 4 to 8 is here: the core applies every one.
+//! (the sources it sets, its logs, its transactions' senders) and comes out as the core's `BlockOutput` (touched pairs,
+//! history rows, flows, registered tokens, hashes). No rule of EVENTS.md 4 to 8 is here: the core applies every one.
 //!
 //! The logs applied are exactly those a block message carries (API.md 4.3): a transaction whose only fetched logs are
 //! `Transfer`s is left out, since it changes nothing (EVENTS.md 6). A follower that applies the message reaches the
@@ -9,7 +9,7 @@
 use alloy_primitives::{Address, B256};
 use olobook_core::protocol::events::RawLog;
 use olobook_core::protocol::topics;
-use olobook_core::state::{ApplyError, BlockInput, BlockOutput, DeploymentState};
+use olobook_core::state::{ApplyError, BlockInput, BlockOutput, DeploymentState, Sources};
 use std::collections::BTreeMap;
 
 use crate::fetch::FetchedBlock;
@@ -29,6 +29,8 @@ pub struct AppliedBlock {
     pub logs: Vec<RawLog>,
     /// The senders read for it: its message's `senders`.
     pub senders: BTreeMap<B256, Address>,
+    /// The routers and factories it sets, when it changes the state's: its message's `sources`.
+    pub sources: Option<Sources>,
     /// What the core produced.
     pub output: BlockOutput,
 }
@@ -45,19 +47,23 @@ pub struct ApplyFailure {
     pub source: ApplyError,
 }
 
-/// Applies `blocks` in order. On a refusal the state holds the blocks before the refused one; the caller undoes the
-/// batch (`rollback_to`).
+/// Applies `blocks`, read by `sources`, in order: each sets them when the state's differ, the first one and again the
+/// first after a rollback of that one (SYNC.md 7.9, "The block that changes the lists"). On a refusal the state holds the
+/// blocks before the refused one; the caller undoes the batch (`rollback_to`).
 pub fn apply_blocks(
     state: &mut DeploymentState,
     blocks: &[FetchedBlock],
+    sources: &Sources,
 ) -> Result<Vec<AppliedBlock>, ApplyFailure> {
     let mut applied = Vec::with_capacity(blocks.len());
     for block in blocks {
         let logs = without_transfer_only_transactions(&block.logs);
+        let sets = Some(sources).filter(|sources| *sources != state.book().sources());
         let input = BlockInput {
             number: block.number,
             hash: block.hash,
             time: block.time,
+            sources: sets,
             logs: &logs,
             senders: &block.senders,
         };
@@ -73,6 +79,7 @@ pub fn apply_blocks(
             time: block.time,
             logs,
             senders: block.senders.clone(),
+            sources: sets.cloned(),
             output,
         });
         crate::fault!("applied_block");

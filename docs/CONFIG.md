@@ -36,10 +36,8 @@ wrong field or type fails at start.
   inside one. A URL that carries its own password (percent-encoded) is accepted too,
   for a deployment that prefers it. Only a URL with a password while `PGPASSWORD` is also set refuses the start: which
   of the two is meant is unknown.
-- **No live reload.** A change takes effect at the next start. Changing a deployment's sources (an address or a start
-  block) pauses that deployment with `config_changed` at the next start (unless it is paused already, for a reason other
-  than `rpc_unavailable`), the others running on, until a `resync-chain` rebuilds it from the new sources, or until the
-  change is undone: the next start, or an `unpause`, then lifts the pause (SYNC.md 6.4, 7.3, 7.4).
+- **No live reload.** A change takes effect at the next start. SYNC.md 7.9 says what a change of a deployment's
+  optional sources (3.4) does.
 - **Addresses** are checksummed or lowercase `0x` strings of 40 hex digits.
 
 ## 2. Example
@@ -53,7 +51,8 @@ api_key = "${API_KEY}"                 # optional
 log = "info"
 metrics = "0.0.0.0:9090"
 events_window_secs = 3600
-handover_wait_ms = 5000                # SIGTERM: hand over to a prepared follower (SYNC.md 7.8)
+stop_delay_ms = 20000                  # SIGTERM: go on as before this long, then stop (SYNC.md 7.6)
+handover_wait_ms = 5000                # the stop: hand over to a prepared follower (SYNC.md 7.8)
 max_stream_connections = 1000
 rate_per_sec = 0                       # 0: unlimited
 
@@ -84,20 +83,16 @@ finality = "finalized"
 health_max_lag_blocks = 40
 verify_every_blocks = 10000
 snapshot_import = "none"
+# the contracts beside the book (5): the last of a list is the current one
+routers = ["0x2222222222222222222222222222222222222222", "0x5555555555555555555555555555555555555555"]
+broker_factories = ["0x3333333333333333333333333333333333333333"]
+flip_strategy_factories = [
+  { address = "0x4444444444444444444444444444444444444444", broker_factory = "0x3333333333333333333333333333333333333333" },
+]
 
-  [chains.book]                        # the addresses and blocks of the deployment indexed (5)
+  [chains.book]                        # the book and its deployment block (5)
   address = "0x1111111111111111111111111111111111111111"
   start_block = 1000000
-
-  [chains.router]
-  address = "0x2222222222222222222222222222222222222222"
-  start_block = 1000100
-  [chains.broker_factory]
-  address = "0x3333333333333333333333333333333333333333"
-  start_block = 1000200
-  [chains.flip_strategy_factory]
-  address = "0x4444444444444444444444444444444444444444"
-  start_block = 1000300
 
   [chains.fetch]
   range_initial = 5000
@@ -120,7 +115,8 @@ snapshot_import = "none"
 | `metrics` | socket address | none | | Prometheus exporter (SYNC.md 9); none: off |
 | `events_window_secs` | integer | 3,600 | 60 to 86,400 | the events window (STATE.md 4.2) |
 | `takeover_grace_secs` | integer | 1,800 | 60 to 86,400 | how long a process taking over may load while `/v1/live` still answers `200` (SYNC.md 7.3, API.md 2.2) |
-| `handover_wait_ms` | integer | 5,000 | 0 to 60,000 | how long a writer stopped by `SIGTERM` goes on writing while a follower prepares to take over, from its announcement to the successor's readiness (SYNC.md 7.8); 0: no planned handover, `SIGTERM` stops it at once (SYNC.md 7.6). Above about 3,000 for a deployment that cannot be prepared to leave the others prepared (SYNC.md 7.8 step 3); a successor abandons `handover_wait_ms` + 60 s after its claim. Far below the time a stopping process is given before it is killed (an orchestrator's stop timeout, commonly at most 120 s) |
+| `stop_delay_ms` | integer | 20,000 | 0 to 60,000 | how long a process goes on as before after its first `SIGTERM` or `SIGINT`, writing or following and serving the API, before it stops (SYNC.md 7.6); it claims no planned handover meanwhile (SYNC.md 7.8). Above the time the load balancer or service proxy in front of it goes on sending it requests after the signal, and above the time between the signals of processes stopped together. 0: it stops at the signal. `stop_delay_ms` + `handover_wait_ms` + a few seconds must be below the time a stopping process is given before it is killed (an orchestrator's stop timeout, commonly at most 120 s): with both at 60,000 they are not. The service does not know that time, so it does not check the sum |
+| `handover_wait_ms` | integer | 5,000 | 0 to 60,000 | how long a writer that stops (`stop_delay_ms` after its `SIGTERM`) goes on writing while a follower prepares to take over, from its announcement to the successor's readiness (SYNC.md 7.8); 0: no planned handover, it stops as soon as `stop_delay_ms` has passed (SYNC.md 7.6). Above about 3,000 for a deployment that cannot be prepared to leave the others prepared (SYNC.md 7.8 step 3); a successor abandons `handover_wait_ms` + 60 s after its claim. For its sum with `stop_delay_ms`, see there |
 | `max_stream_connections` | integer | 1,000 | 1 to 100,000 | per process |
 | `rate_per_sec` | integer | 0 | 0 to 100,000 | requests per second per key or IP; 0: unlimited |
 
@@ -160,26 +156,30 @@ One table per deployment. `(chain_id, book.address)` MUST be unique in the confi
 | `max_head_lag_blocks` | integer | by chain (3.5) | 1 to 10,000 | SYNC.md 3.2 |
 | `quarantine_secs` | integer | 600 | 10 to 86,400 | SYNC.md 3.2 |
 | `max_disagreement_secs` | integer | 60 | 1 to 3,600 | SYNC.md 3.6 |
-| `rpc_ws` | array of strings | `[]` | empty, or as many entries as `rpc_http`, each a `ws` or `wss` URL or `""` | entry `i` is provider `i`'s WebSocket, `""` for a provider without one (SYNC.md 3.1). Its `newHeads` trigger the live mode (SYNC.md 10.3); no block's data comes from a WebSocket |
+| `rpc_ws` | array of strings | `[]` | empty, or as many entries as `rpc_http`, each a `ws` or `wss` URL or `""` | entry `i` is provider `i`'s WebSocket, `""` for a provider without one (SYNC.md 3.1). Its `newHeads` trigger the live mode (SYNC.md 10.3) and give a block's header (SYNC.md 10.4, "Pushed headers"); no other data comes from a WebSocket |
 | `finality` | string or integer | `"finalized"` | `"finalized"`, `"safe"`, or a depth 1 to 10,000 | SYNC.md 3.4 |
 | `health_max_lag_blocks` | integer | 40 | 1 to 1,000,000 | API.md 2.2 |
 | `verify_every_blocks` | integer | 10,000 | 0 (off) to 10,000,000 | STATE.md 9.2 |
 | `reconcile_in_backfill` | boolean | false | | read balances in backfill too and reconcile every batch (SYNC.md 5.4). Every provider of `rpc_http` MUST then serve `eth_call` at any block since `book.start_block` (archive state). For a diagnostic replay run by hand (VERIFICATION.md 3), not for production |
 | `snapshot_import` | string | `"none"` | `"none"` or an https URL of a manifest: a stack's own `latest.json`, or the published pointer (STATE.md 8.2) | how a first start begins (SYNC.md 7.1); ignored once the deployment exists |
 | `snapshot_pubkey` | string | required with a URL | a PEM `SubjectPublicKeyInfo` of a P-256 key | verifies the manifest (STATE.md 8.5) |
-| `book.address`, `book.start_block` | address, integer | required | | the book and its deployment block; a later start block is allowed only with `snapshot_import` (the state is exact only from the deployment, OI 5.7) |
-| `router`, `broker_factory`, `flip_strategy_factory` | tables of `address`, `start_block` | none | | optional sources (EVENTS.md 2); `flip_strategy_factory` requires `broker_factory`. A source's `start_block` MUST be at or after `book.start_block` and at or before its contract's deployment block |
+| `book.address`, `book.start_block` | address, integer | required | | the book and its deployment block; a later start block is allowed only with `snapshot_import` (the state is exact only from the deployment, OI 5.7). The start block counts when the deployment's row is written, at its first start and by `resync-chain`, and in the check of a snapshot's manifest before (SYNC.md 7.1, 7.4; STATE.md 8.3); from then on the stored one holds (SCHEMA.md 2.1), in `/v1/info` and in the manifests of its exports too |
+| `routers`, `broker_factories` | arrays of addresses | `[]` | | optional sources (EVENTS.md 2): the routers and the BrokerFactories the deployment serves, the current one last (5) |
+| `flip_strategy_factories` | array of tables of `address`, `broker_factory` | `[]` | | optional source: the FlipStrategyFactories, the current one last, each with the BrokerFactory whose clones it serves |
 | `fetch.range_initial` | integer | 5,000 | 1 to `range_max` | SYNC.md 2.2 |
 | `fetch.range_max` | integer | 100,000 | 1 to 1,000,000 | SYNC.md 2.2 |
 | `fetch.concurrency` | integer | 4 | 1 to 64 | ranges fetched ahead in backfill (SYNC.md 2.1) |
-| `fetch.poll_ms` | integer | by chain (3.5) | 100 to 60,000 | the head poll without a WebSocket; the live mode's head poll while no WebSocket is connected (SYNC.md 10.3) |
+| `fetch.poll_ms` | integer | by chain (3.5) | 100 to 60,000 | the head poll without a WebSocket; the live mode's head poll while no WebSocket is connected, or none has named a head since it was (SYNC.md 10.3) |
 | `live.max_lag_blocks` | integer | by chain (3.5) | 1 to 100,000 | the live mode hands over to catch-up mode when the known head is more than this many blocks above the cursor (SYNC.md 10.1) |
 | `live.queue_blocks` | integer | by chain (3.5) | 4 to 10,000 | the most block inputs that may wait to be applied; past it the live mode hands over to catch-up mode (SYNC.md 10.1, 10.2) |
 | `live.ws_silence_ms` | integer | by chain (3.5) | 500 to 600,000 | a WebSocket that sends nothing for this long is reconnected (SYNC.md 10.3) |
-| `live.finalized_poll_ms` | integer | by chain (3.5) | 500 to 600,000 | how often the live mode reads the finalized block (SYNC.md 3.4) |
-| `live.fetch_hedge_ms` | integer | 1,000 | 0 (off) to 60,000 | how long a read of the live mode's per-block fetch waits on its asks in flight before it also asks a provider that has named the block (SYNC.md 10.4, "Hedged asks"). 0 turns this trigger off, not the one an answer that lacks the block sets off. Set above the providers' usual answer time (`olobook_phase_seconds{phase="fetch"}`), so that a hedged ask is the exception (`olobook_fetch_hedges_total`) |
-| `live.logs_bloom` | boolean | false | | a block's logs are asked for in the live mode only when its header's `logsBloom` may hold one of their addresses (SYNC.md 10.4, "The logs bloom"). Set for a chain only once its blooms are known to hold every log's emitter; not worth it where blocks are full enough to fill the bloom (Ethereum) |
-| `live.push_empty_blocks` | boolean | false | needs `live.logs_bloom` | in the live mode, a block whose `logsBloom` holds none of the addresses its logs would be asked for is taken from the providers' `newHeads` notifications, `rpc_threshold` of them alike and each proven by its hash, with no request (SYNC.md 10.4, "Pushed blocks") |
+| `live.finalized_poll_ms` | integer | by chain (3.5) | 500 to 600,000 | how often the live mode takes the finalized block (SYNC.md 3.4): with a `finality` tag by a read of `rpc_threshold` providers, with a depth without a request |
+| `live.fetch_hedge_ms` | integer | 1,000 | 0 (off) to 60,000 | how long a read of the live mode's per-block fetch, or of the balances before one of its commits (SYNC.md 5.1), waits on its asks in flight before it also asks a provider that has named the block (SYNC.md 10.4, "Hedged asks"). 0 turns this trigger off, not the one an answer that lacks the block sets off. Set above the providers' usual answer time (`olobook_phase_seconds{phase="fetch"}`, and `phase="reads"` for the balances), so that a hedged ask is the exception (`olobook_fetch_hedges_total`) |
+| `live.logs_bloom` | boolean | false | | a block's logs are asked for in the live mode only when its header's `logsBloom` may hold one of the contracts read and an event of its kind (SYNC.md 10.4, "The logs bloom"). Set for a chain only once its blooms are known to hold every log's emitter and topics; not worth it where blocks are full enough to fill the bloom (Ethereum). Its check of one block in 1,000 takes only blocks whose header was pushed: with `live.push_headers` off, no block whose logs are ruled out is checked |
+| `live.push_headers` | boolean | true | | in the live mode, a block's header is taken from the providers' `newHeads` notifications, `rpc_threshold` of them alike and each proven by its hash, and read over HTTP only without them (SYNC.md 10.4, "Pushed headers"). `false` for a chain whose providers notify blocks that the chain may not keep, such as preconfirmations (VERIFICATION.md 7, "Canonical heads"). `live.push_empty_blocks`, its name up to v0.16, is read as it |
+
+Two mistakes in these lists refuse the start: an address named twice, `book.address` included, and a `broker_factory`
+that is not in `broker_factories`.
 
 ### 3.5 Defaults by chain
 
@@ -212,8 +212,8 @@ it); and two providers whose `finalized` moves a moment apart would differ by mo
 quarantining one (SYNC.md 3.2). The sequencer orders one chain, which reorganizes only if it loses messages not yet
 posted to Ethereum, so a depth is configured instead:
 
-- `finality = 64`, the integer (SYNC.md 3.4: `Fz` is the known head less 64, about 7 s): a reorg deeper than 64 blocks
-  pauses the deployment with `deep_reorg` until it is resynced (SYNC.md 4.4), never applied silently;
+- `finality = 64`, the integer (SYNC.md 3.4: `Fz` is the cursor less 64, about 7 s behind it): a reorg deeper than 64
+  blocks pauses the deployment with `deep_reorg` until it is resynced (SYNC.md 4.4), never applied silently;
 - `health_max_lag_blocks = 600`, about a minute (API.md 2.2);
 - `verify_every_blocks = 40000`, about 70 minutes (STATE.md 9.2).
 
@@ -283,24 +283,49 @@ mainnets; a testnet has no built-in list here, so a deployment on one names its 
 
 The addresses of the books, routers and factories on each network are listed in the developer documentation:
 [Smart contracts](https://docs.limitorder.org/developers/overview/smart-contracts) and
-[Supported networks](https://docs.limitorder.org/resources/supported-networks). A contract's deployment block is the
-block of its creation transaction, as an explorer shows it, and its `start_block` is that block. A deployment's
-`[[chains]]` table (3.4) takes them as follows.
+[Supported networks](https://docs.limitorder.org/resources/supported-networks). A deployment's `[[chains]]` table (3.4)
+takes them as follows.
 
-- **The book**: its address and its own deployment block. The book's settings at its birth are logged in that block,
-  so the book never starts later, but from a snapshot (`snapshot_import`, 3.4). Its extension, OloBookExt, runs by the
-  book's fallback and logs nothing of its own: it is not configured.
-- **The optional sources** (`router`, `broker_factory`, `flip_strategy_factory`): each contract's own address and its
-  own deployment block. An earlier start block, at or after the book's (3.4), is correct too: it only scans more empty
-  blocks.
-- **The current factories only.** A BrokerFactory and FlipStrategyFactory that a deployment replaced are not
-  configured. Their clones and strategies stay on chain, unregistered: none of their own logs or the old factories'
-  is read, and their book activity is applied like any account's, attributed to the clone itself (EVENTS.md 1.4).
-- **Earlier strategies.** Earlier builds of FlipStrategy log other things under the same `Flipped` topic 0, and
-  other `PolicySet` fields, than those of EVENTS.md 3.5, so a FlipStrategyFactory of such a build MUST NOT be
-  configured.
+- **The book**: its address and its deployment block, that of its creation transaction, as an explorer shows it. The
+  book's settings at its birth are logged in that block, so the book never starts later, but from a snapshot
+  (`snapshot_import`, 3.4). Its extension, OloBookExt, runs by the book's fallback and logs nothing of its own: it is
+  not configured.
+- **The optional sources** (`routers`, `broker_factories`, `flip_strategy_factories`): every router, BrokerFactory and
+  FlipStrategyFactory the deployment serves, old and new.
+- **The current ones**, which new builds use, are the last router, the last BrokerFactory, and the last
+  FlipStrategyFactory that serves that BrokerFactory. A clone of an older BrokerFactory gets a new strategy from the
+  last FlipStrategyFactory that serves its own.
+- **A factory that is not listed.** Its clones and strategies stay on chain, unregistered: none of their own logs or the
+  factory's is read, and their book activity is applied like any account's, attributed to the clone itself (EVENTS.md
+  1.4).
+- **What a listed contract keeps.** The rules of EVENTS.md hold for a contract that keeps VERIFICATION.md 1, "What a
+  listed contract keeps"; one that does not MUST NOT be listed. Earlier builds of FlipStrategy do not: they log other
+  things under the same `Flipped` topic 0, and other `PolicySet` fields, than those of EVENTS.md 3.5.
 - **No Uncross source.** In the core of v1-core `8ae05c4` an uncross is the caller's own multicall (EVENTS.md 3.3), so
   no deployment has an Uncross source.
-- **One address, different contracts.** Addresses follow the deployer's nonce on each chain, so one address can name
-  different contracts on different chains. A chain's table takes its addresses from that chain's own list, by chain
-  id.
+- **One address, different contracts.** The address of a contract made with CREATE follows the deployer's nonce on each
+  chain, so one address can name different contracts on different chains. A chain's table takes its addresses from that
+  chain's own list, by chain id.
+
+### 5.1 Adding a contract
+
+A router or factory is added to a running deployment by configuration alone, with no replay, when it is listed before it
+is deployed (SYNC.md 7.9):
+
+1. **Compute its address.** The address of a contract made with CREATE2 follows from the deployer, the salt and the init
+   code. Take it from the tool that deploys the contract, never typed: a wallet's address has no code either, and would
+   be listed.
+2. **List it before the current one,** and start the service's processes on that configuration.
+3. **Wait** until `/v1/info` lists the address (API.md 2.1), the block that listed it is final, and no process of the
+   earlier configuration runs: one that rolled that block back would not list the address again. Then, where snapshots
+   are exported, export one (`export-snapshot`, SYNC.md 7.4), which lists the address: a chain started from an older one
+   asks for it when it has code already, and refuses it.
+4. **Deploy** the contract, and check its code.
+5. **Tell the clients** that check a transaction's target against addresses of their own to add it.
+6. **Move it to the last place** of its list: from the next start on it is the current one.
+
+An address that has code when the deployment first asks for it is refused. When a snapshot lists it, import that one:
+`resync-chain --snapshot` (SYNC.md 7.4). Otherwise deploy the same code under another salt, and list that address first;
+or, to serve the refused one after all, replay the chain with it configured: a new stack beside the running one, its
+image the same (SYNC.md 7.7, "The rebuild path"), or `resync-chain --from-start`. During a `resync-chain` the
+deployment's endpoints answer `503`.

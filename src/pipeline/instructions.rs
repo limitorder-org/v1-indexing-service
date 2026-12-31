@@ -6,10 +6,11 @@
 
 use alloy_primitives::{Address, B256};
 use olobook_core::protocol::events::RawLog;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use tokio::sync::mpsc;
 
 use crate::fetch::FetchedBlock;
+use crate::fetch::plan::Created;
 
 /// Why a block was taken as it was (SYNC.md 9, `olobook_live_blocks_total{reason}`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,7 +19,7 @@ pub enum Reason {
     Fetched,
     /// A planned handover's successor fetched it while it prepared (SYNC.md 7.8).
     Prepared,
-    /// Taken from the providers' pushed headers (SYNC.md 10.4, "Pushed blocks").
+    /// Taken with no request: its header pushed, its logs excluded by its bloom (SYNC.md 10.4).
     Pushed,
 }
 
@@ -55,9 +56,9 @@ pub struct BlockInput {
     /// The `Fz` agreed before its header was taken (SYNC.md 4.1): its block and hash.
     pub finalized: (u64, B256),
     /// The clones and strategies its logs were read with (SYNC.md 10.4, "Discovery in flight").
-    pub watched: BTreeSet<Address>,
+    pub watched: Created,
     /// The clones and strategies its logs create (EVENTS.md 2.1).
-    pub creations: Vec<Address>,
+    pub creations: Created,
 }
 
 impl BlockInput {
@@ -123,7 +124,7 @@ pub enum Instruction {
         /// `fc` and its hash as the handler found them.
         confirmed: (u64, B256),
     },
-    /// The block, taken from pushes with no log, has some (SYNC.md 10.4, "Pushed blocks"): the state lacks them.
+    /// The block, its logs excluded by its bloom, has some (SYNC.md 10.4, "The logs bloom"): the state lacks them.
     Missed {
         /// The block and its hash.
         block: (u64, B256),
@@ -276,8 +277,8 @@ mod tests {
             senders: BTreeMap::new(),
             reason: Reason::Fetched,
             finalized: (1, B256::repeat_byte(1)),
-            watched: BTreeSet::new(),
-            creations: Vec::new(),
+            watched: Created::default(),
+            creations: Created::default(),
         }
     }
 
@@ -326,8 +327,8 @@ mod tests {
         assert!(deep_is_stale((fc.0.saturating_sub(1), fc.1), &journal));
     }
 
-    /// Spec: SYNC 10.2 (a pause for a pushed block with logs is dropped, unrun, when the deployment's hash at the block is
-    /// no longer that hash, or its cursor is below it), 10.4 ("Pushed blocks")
+    /// Spec: SYNC 10.2 (a pause for a block with logs its bloom excluded is dropped, unrun, when the deployment's hash
+    /// at the block is no longer that hash, or its cursor is below it), 10.4 ("The logs bloom")
     #[test]
     fn a_missed_block_the_deployment_is_not_on_is_stale() {
         let journal = journal();

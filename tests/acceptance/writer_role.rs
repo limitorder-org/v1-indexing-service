@@ -14,27 +14,18 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 use crate::support::anvil::{Anvil, Fixture};
+use crate::support::contracts;
 use crate::support::pg::TestDb;
 use crate::support::service::wait_for_cursor;
 
 /// The service's config for the acceptance chain (ACCEPTANCE.md 1: every source, `rpc_threshold = 1`).
 pub(crate) fn acceptance_config(fixture: &Fixture, url: &str) -> Config {
     let d = &fixture.deployment;
-    let source = |name: &str, key: &str| {
-        format!(
-            "  [chains.{name}]\n  address = \"{}\"\n  start_block = {}\n",
-            d[key].as_str().unwrap(),
-            d["startBlocks"][key].as_u64().unwrap()
-        )
-    };
     let text = format!(
         "[service]\ninstance = \"acceptance\"\n[database]\nurl = \"postgres://localhost/unused\"\n[[chains]]\nchain_id = {}\n\
-         name = \"anvil\"\nrpc_http = [\"{url}\"]\n{}{}{}{}  [chains.fetch]\n  poll_ms = 100\n",
+         name = \"anvil\"\nrpc_http = [\"{url}\"]\n{}  [chains.fetch]\n  poll_ms = 100\n",
         d["chainId"].as_u64().unwrap(),
-        source("book", "book"),
-        source("router", "router"),
-        source("broker_factory", "brokerFactory"),
-        source("flip_strategy_factory", "flipFactory"),
+        contracts::toml(d),
     );
     config::parse(&text, &BTreeMap::<String, String>::new()).unwrap()
 }

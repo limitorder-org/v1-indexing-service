@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO brokers (dep, clone, owner, paused, home_market_id, home_tick, unknown_transfers, created_block,\n                              created_time, factory)\n         SELECT $1, u.c, u.o, u.p, u.h, u.t, u.u, u.b, to_timestamp(u.ti), u.f\n           FROM UNNEST($2::bytea[], $3::bytea[], $4::boolean[], $5::bigint[], $6::integer[], $7::integer[],\n                       $8::bigint[], $9::bigint[], $10::bytea[]) AS u(c, o, p, h, t, u, b, ti, f)\n         ON CONFLICT (dep, clone) DO UPDATE SET\n           (owner, paused, home_market_id, home_tick, unknown_transfers, created_block, created_time, factory) =\n           (EXCLUDED.owner, EXCLUDED.paused, EXCLUDED.home_market_id, EXCLUDED.home_tick, EXCLUDED.unknown_transfers,\n            EXCLUDED.created_block, EXCLUDED.created_time, EXCLUDED.factory)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "ByteaArray",
+        "ByteaArray",
+        "BoolArray",
+        "Int8Array",
+        "Int4Array",
+        "Int4Array",
+        "Int8Array",
+        "Int8Array",
+        "ByteaArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "10e46bef0aacc4e1e5b819ba35c1d3a529f90d07dba6b915f3f11e7624c3b76d"
+}

@@ -85,7 +85,7 @@ async fn the_fork_point_is_the_first_block_down_from_the_cursor_on_the_chain() {
             u8::try_from(n).unwrap()
         }
     });
-    let found = fork(&pool(&near), &journal(10, 40), 0).await.unwrap();
+    let found = fork(&pool(&near), &journal(10, 40)).await.unwrap();
     assert_eq!(
         found,
         Fork::At(RollBackTo {
@@ -101,7 +101,7 @@ async fn the_fork_point_is_the_first_block_down_from_the_cursor_on_the_chain() {
             u8::try_from(n).unwrap()
         }
     });
-    let found = fork(&pool(&deeper), &journal(10, 40), 0).await.unwrap();
+    let found = fork(&pool(&deeper), &journal(10, 40)).await.unwrap();
     assert_eq!(
         found,
         Fork::At(RollBackTo {
@@ -117,7 +117,7 @@ async fn the_fork_point_is_the_first_block_down_from_the_cursor_on_the_chain() {
 async fn every_hash_ours_is_no_fork() {
     let same = chain(40, |n| u8::try_from(n).unwrap());
     assert_eq!(
-        fork(&pool(&same), &journal(10, 30), 0).await.unwrap(),
+        fork(&pool(&same), &journal(10, 30)).await.unwrap(),
         Fork::None
     );
 }
@@ -134,7 +134,7 @@ async fn no_tail_block_on_the_chain_rolls_back_to_fc_or_is_deep() {
         }
     });
     assert_eq!(
-        fork(&pool(&tail_gone), &journal(10, 30), 0).await.unwrap(),
+        fork(&pool(&tail_gone), &journal(10, 30)).await.unwrap(),
         Fork::At(RollBackTo {
             to: 10,
             hash: B256::repeat_byte(10)
@@ -142,7 +142,7 @@ async fn no_tail_block_on_the_chain_rolls_back_to_fc_or_is_deep() {
     );
     let fc_gone = chain(30, |_| 0xf0);
     assert_eq!(
-        fork(&pool(&fc_gone), &journal(10, 30), 0).await.unwrap(),
+        fork(&pool(&fc_gone), &journal(10, 30)).await.unwrap(),
         Fork::Deep {
             confirmed: (10, B256::repeat_byte(10))
         }
@@ -151,12 +151,12 @@ async fn no_tail_block_on_the_chain_rolls_back_to_fc_or_is_deep() {
 
 /// Spec: SYNC 10.5 (when there is no tail block to read, the cursor `fc`, the chain's hash at `fc` is compared with
 /// `chain_cursor.finalized_hash` at once: another, a reorg deeper than finality, 4.4; `fc`'s, nothing rolls back; none,
-/// too few answers, not 4.4), 3.6 (the read of `fc`'s hash touches a finalized block)
+/// too few answers, not 4.4)
 #[tokio::test]
 async fn with_no_tail_the_chains_hash_at_fc_is_compared_at_once() {
     let fc_gone = chain(30, |_| 0xf0);
     assert_eq!(
-        fork(&pool(&fc_gone), &journal(30, 30), 0).await.unwrap(),
+        fork(&pool(&fc_gone), &journal(30, 30)).await.unwrap(),
         Fork::Deep {
             confirmed: (30, B256::repeat_byte(30))
         }
@@ -164,14 +164,13 @@ async fn with_no_tail_the_chains_hash_at_fc_is_compared_at_once() {
     assert_eq!(posts(&fc_gone), 1, "fc's header alone");
     let same = chain(31, |n| u8::try_from(n).unwrap());
     assert_eq!(
-        fork(&pool(&same), &journal(30, 30), 0).await.unwrap(),
+        fork(&pool(&same), &journal(30, 30)).await.unwrap(),
         Fork::None
     );
     let none = chain(20, |n| u8::try_from(n).unwrap());
-    let failed = fork(&pool(&none), &journal(30, 30), 0).await.unwrap_err();
-    assert!(failed.finalized, "fc's hash");
+    let error = fork(&pool(&none), &journal(30, 30)).await.unwrap_err();
     assert!(
-        matches!(failed.error, AgreeError::Unavailable { .. }),
+        matches!(error, AgreeError::Unavailable { .. }),
         "a chain with no block at fc is too few answers, not a deep reorg"
     );
 }
@@ -188,7 +187,7 @@ async fn a_shorter_chain_forks_below_its_head() {
         }
     });
     assert_eq!(
-        fork(&pool(&shorter), &journal(10, 30), 0).await.unwrap(),
+        fork(&pool(&shorter), &journal(10, 30)).await.unwrap(),
         Fork::At(RollBackTo {
             to: 22,
             hash: B256::repeat_byte(22)
@@ -202,7 +201,7 @@ async fn a_shorter_chain_forks_below_its_head() {
 async fn a_provider_behind_is_no_fork() {
     let behind = chain(27, |n| u8::try_from(n).unwrap());
     assert_eq!(
-        fork(&pool(&behind), &journal(10, 30), 0).await.unwrap(),
+        fork(&pool(&behind), &journal(10, 30)).await.unwrap(),
         Fork::None
     );
 }
@@ -212,7 +211,7 @@ async fn a_provider_behind_is_no_fork() {
 async fn a_chain_with_no_header_of_the_tail_is_no_fork() {
     let short = chain(8, |n| u8::try_from(n).unwrap());
     assert_eq!(
-        fork(&pool(&short), &journal(10, 30), 0).await.unwrap(),
+        fork(&pool(&short), &journal(10, 30)).await.unwrap(),
         Fork::None
     );
     assert_eq!(
@@ -220,6 +219,16 @@ async fn a_chain_with_no_header_of_the_tail_is_no_fork() {
         2,
         "the two batches of the tail, no read of fc"
     );
+}
+
+/// The check of `journal` against `rpc`, whose latest `Fz` is `fz`: that it does not agree, and whether on a finalized
+/// block.
+async fn disagreement(rpc: &Pool<Arc<Chain>>, journal: &Journal, fz: u64) -> bool {
+    rpc.never_back((fz, B256::ZERO));
+    match fork(rpc, journal).await {
+        Err(AgreeError::Disagreement { finalized, .. }) => finalized,
+        other => panic!("{other:?}"),
+    }
 }
 
 /// Two providers that must agree (`T` = 2), each a chain.
@@ -252,15 +261,12 @@ async fn a_check_that_does_not_agree_fails_saying_whether_it_read_fc() {
             u8::try_from(n).unwrap()
         }
     });
-    let failed = fork(&agreeing([&ours, &forked]), &journal(10, 30), 0)
-        .await
-        .unwrap_err();
-    assert!(!failed.finalized, "the tail's headers");
+    let both = agreeing([&ours, &forked]);
+    let finalized = disagreement(&both, &journal(10, 30), 10).await;
+    assert!(!finalized, "the tail's headers");
     // the same headers at or below the latest Fz: a read that touches a finalized block (3.6)
-    let failed = fork(&agreeing([&ours, &forked]), &journal(10, 30), 30)
-        .await
-        .unwrap_err();
-    assert!(failed.finalized, "headers at or below Fz");
+    let finalized = disagreement(&both, &journal(10, 30), 30).await;
+    assert!(finalized, "headers at or below Fz");
     // both on another branch from 11 on, which they agree on, and another hash each at fc
     let one = chain(30, |n| {
         if n > 10 {
@@ -270,30 +276,45 @@ async fn a_check_that_does_not_agree_fails_saying_whether_it_read_fc() {
         }
     });
     let other = chain(30, |n| if n > 10 { 0xf0 } else { 0xee });
-    let failed = fork(&agreeing([&one, &other]), &journal(10, 30), 0)
-        .await
-        .unwrap_err();
-    assert!(failed.finalized, "fc's hash");
+    let finalized = disagreement(&agreeing([&one, &other]), &journal(10, 30), 10).await;
+    assert!(finalized, "fc's hash");
 }
 
-/// Spec: SYNC 3.6 (a read of the live mode that touches a finalized block pauses at once: a `FinalRead`; one that does
-/// not is retried: a `Read`)
-#[test]
-fn a_failed_checks_error_says_whether_it_touched_a_finalized_block() {
-    let failed = |finalized| Failed {
-        error: AgreeError::Unavailable {
-            read: "headers".to_owned(),
-        },
-        finalized,
+/// Spec: SYNC 10.5 (Check: the blocks above the latest `Fz` and those at or below it are never in one read, so that a
+/// disagreement about the head is none about a finalized block, 3.6, while `Fz` is above `fc`; the next batch starts at
+/// `Fz`), 3.3 step 5
+#[tokio::test]
+async fn a_disagreement_at_the_head_is_none_about_a_finalized_block() {
+    let byte = |n: u64| u8::try_from(n).unwrap();
+    let ours = chain(30, byte);
+    let forked = chain(30, |n| {
+        if n > 28 {
+            0xf0
+        } else {
+            u8::try_from(n).unwrap()
+        }
+    });
+    let both = agreeing([&ours, &forked]);
+    let finalized = disagreement(&both, &journal(10, 30), 20).await;
+    assert!(!finalized, "29 and 30, above Fz");
+    let finalized = disagreement(&both, &journal(10, 30), 29).await;
+    assert!(!finalized, "30 alone is read");
+    // the chain left the deployment above 18, Fz with it: a batch above Fz, and one at it that finds the fork point
+    let left = chain(30, |n| {
+        if n > 18 {
+            0xf0
+        } else {
+            u8::try_from(n).unwrap()
+        }
+    });
+    let pool = pool(&left);
+    pool.never_back((20, B256::ZERO));
+    let found = fork(&pool, &journal(10, 30)).await.unwrap();
+    let to = RollBackTo {
+        to: 18,
+        hash: B256::repeat_byte(18),
     };
-    assert!(matches!(
-        failed(true).into_error(),
-        crate::pipeline::batch::BatchError::FinalRead(_)
-    ));
-    assert!(matches!(
-        failed(false).into_error(),
-        crate::pipeline::batch::BatchError::Read(_)
-    ));
+    assert_eq!((found, posts(&left)), (Fork::At(to), 2));
 }
 
 /// Spec: SYNC 10.5 (a check whose reads fail is run again after the backoff of 2.5, each failure sent to the task; no
@@ -309,26 +330,35 @@ async fn a_failed_check_is_run_again_and_each_failure_goes_to_the_task() {
         }
     });
     let rpc = Arc::new(agreeing([&ours, &forked]));
+    rpc.never_back((10, B256::ZERO));
     let (_journal_sender, journaled) = watch::channel(journal(10, 30));
     let (_heads_sender, heads) = watch::channel(HeadsView::default());
     let (queue, mut instructions) = crate::pipeline::instructions::queue(8);
     let cancel = CancellationToken::new();
-    let (_fz_sender, fz) = watch::channel((0, B256::ZERO));
-    let (trigger, mut failures) = spawn(rpc, (journaled, heads, fz), queue, cancel.clone());
+    let (trigger, mut failures) = spawn(rpc, (journaled, heads), queue, cancel.clone());
     trigger.check();
     for _ in 0..2 {
-        let failed = tokio::time::timeout(Duration::from_secs(5), failures.recv())
+        let error = tokio::time::timeout(Duration::from_secs(5), failures.recv())
             .await
             .expect("a failure in time")
             .expect("the handler runs");
-        assert!(!failed.finalized);
+        let at_the_head = |error: &AgreeError| {
+            matches!(
+                error,
+                AgreeError::Disagreement {
+                    finalized: false,
+                    ..
+                }
+            )
+        };
+        assert!(at_the_head(&error), "{error:?}");
     }
     assert!(instructions.try_recv().is_none(), "no rollback");
     cancel.cancel();
 }
 
 /// Spec: SYNC 10.3 (Hints: a head at or below the cursor whose hash is not the deployment's at that number is a hint
-/// for the rollback handler), 10.5 (checked once)
+/// for the rollback handler, once from each provider that names it)
 #[test]
 fn a_hint_is_a_head_below_the_cursor_on_another_hash_checked_once() {
     let journal = journal(10, 30);
@@ -352,6 +382,10 @@ fn a_hint_is_a_head_below_the_cursor_on_another_hash_checked_once() {
         .insert(0, B256::repeat_byte(0xf2));
     assert!(hinted(&view, &journal, &mut checked));
     assert!(!hinted(&view, &journal, &mut checked), "checked once");
+    let replaced = B256::repeat_byte(0xf2);
+    view.seen.entry(29).or_default().insert(1, replaced);
+    assert!(hinted(&view, &journal, &mut checked), "another names it");
+    assert!(!hinted(&view, &journal, &mut checked), "checked once each");
 }
 
 /// A provider of one branch of the chain: block `n`, up to `head`, with the hash byte `byte(n)`; its finalized block
@@ -437,7 +471,7 @@ async fn a_provider_a_moment_behind_a_reorg_is_not_quarantined() {
             &clock,
         )
         .await;
-        let found = fork(&pool, &journal(10, 40), 20).await.unwrap();
+        let found = fork(&pool, &journal(10, 40)).await.unwrap();
         assert_eq!(
             found,
             Fork::At(RollBackTo {
@@ -474,26 +508,22 @@ async fn a_provider_that_stays_on_the_replaced_branch_is_quarantined() {
         (1_010, vec![0, 2]),
     ] {
         clock.set_for_test(now);
-        fork(&pool, &journal(10, 40), 20).await.unwrap();
+        fork(&pool, &journal(10, 40)).await.unwrap();
         assert_eq!(pool.healthy(), healthy, "at {now}");
     }
 }
 
-/// Spec: SYNC 3.3 step 5 (on a read that touches a finalized block, its lowest block at or below the latest `Fz`, the
-/// outvoted provider is quarantined at once), 3.6
+/// Spec: SYNC 3.3 step 5 (on a read that touches a finalized block, at or below the latest `Fz`, the outvoted provider
+/// is quarantined at once), 3.6, 10.5 (Check: the blocks above `Fz` are read apart, so that a provider outvoted on the
+/// block at the head is not taken for one wrong about a finalized block)
 #[tokio::test]
-async fn a_provider_outvoted_on_a_finalized_block_is_quarantined_at_once() {
+async fn only_a_provider_outvoted_on_a_finalized_block_is_quarantined_at_once() {
     let clock = Arc::new(ManualClock::new_for_test(1_000));
-    // the read is of blocks 25 to 40, and `Fz` is 25
-    let pool = three(
-        [
-            branch(40, 25, replaced),
-            branch(40, 25, kept),
-            branch(40, 25, replaced),
-        ],
-        &clock,
-    )
-    .await;
-    fork(&pool, &journal(10, 40), 25).await.unwrap();
-    assert_eq!(pool.healthy(), vec![0, 2]);
+    let on = |byte| branch(40, 25, byte);
+    let pool = three([on(replaced), on(kept), on(replaced)], &clock).await;
+    fork(&pool, &journal(10, 40)).await.unwrap();
+    assert_eq!(pool.healthy(), vec![0, 1, 2], "block 40, above Fz");
+    pool.never_back((40, B256::repeat_byte(0xf0)));
+    fork(&pool, &journal(10, 40)).await.unwrap();
+    assert_eq!(pool.healthy(), vec![0, 2], "block 40, Fz itself");
 }

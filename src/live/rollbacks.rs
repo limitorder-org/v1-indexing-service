@@ -1,15 +1,15 @@
 //! The rollback handler (SYNC.md 10.5, 4.3 step 1): it runs beside the deployment's task and finds forks; the task only
 //! runs the rollbacks it sends. Its triggers are a header the per-block fetch got that does not chain (10.4) and the
 //! head trigger's hints: a head at or below the cursor whose hash is not the deployment's (10.3). Its check reads, in
-//! one batch per provider asked, the headers of the cursor block and the 15 blocks below it (none at or below `fc`),
-//! agreed as one read (3.3, 3.5 "Headers of several blocks"). Only a header on another hash than the deployment's is
-//! evidence of a fork, a missing one none; from the cursor down, the first header that is the deployment's is the fork
-//! point `Y` when a header above it was evidence, else the next 16 below, down to `fc + 1`; when none above `fc` is,
-//! the chain's hash at `fc` decides: `fc`'s, `Y = fc`; another, a reorg deeper than finality (4.4). With no evidence,
-//! the trigger was one provider's alone and nothing rolls back. With no tail (the cursor is `fc`), the chain's hash at
-//! `fc` is compared at once: another, 4.4; `fc`'s, nothing rolls back. A check whose reads fail is run again after the
-//! backoff (2.5), each failure sent to the task, whose retries and pauses they are (3.6): a hash at `fc` the chain has
-//! none for is too few answers.
+//! one batch per provider asked, the headers of the cursor block and the 15 blocks below it (none at or below `fc`, and
+//! never some above the latest `Fz` with some at or below it), agreed as one read (3.3, 3.5 "Headers of several
+//! blocks"). Only a header on another hash than the deployment's is evidence of a fork, a missing one none; from the
+//! cursor down, the first header that is the deployment's is the fork point `Y` when a header above it was evidence,
+//! else the next batch below, down to `fc + 1`; when none above `fc` is, the chain's hash at `fc` decides: `fc`'s,
+//! `Y = fc`; another, a reorg deeper than finality (4.4). With no evidence, the trigger was one provider's alone and
+//! nothing rolls back. With no tail (the cursor is `fc`), the chain's hash at `fc` is compared at once: another, 4.4;
+//! `fc`'s, nothing rolls back. A check whose reads fail is run again after the backoff (2.5), each failure sent to the
+//! task, whose retries and pauses they are (3.6): a hash at `fc` the chain has none for is too few answers.
 
 use alloy_primitives::B256;
 use std::collections::{BTreeMap, BTreeSet};
@@ -66,48 +66,19 @@ impl Trigger {
     }
 }
 
-/// A check whose reads did not agree or found too few providers (SYNC.md 3.6, 10.5): the error, and whether the read
-/// touched a finalized block (headers from at or below the latest `Fz`, or the chain's hash at `fc`), where a
-/// disagreement pauses the deployment at once.
-#[derive(Debug)]
-pub struct Failed {
-    /// Why the read failed.
-    pub error: AgreeError,
-    /// The read touched a finalized block: its lowest number was at or below the latest `Fz`, or it was `fc`'s hash.
-    pub finalized: bool,
-}
-
-impl Failed {
-    /// The task's error for it (SYNC.md 3.6): a `FinalRead` when it touched a finalized block, a `Read` otherwise. A
-    /// disagreement then pauses the deployment at once on a finalized block, and on the tail once it has lasted
-    /// `max_disagreement_secs`; too few answers pause it with `rpc_unavailable` either way.
-    pub fn into_error(self) -> crate::pipeline::batch::BatchError {
-        if self.finalized {
-            crate::pipeline::batch::BatchError::FinalRead(crate::fetch::RangeError::Agree(
-                self.error,
-            ))
-        } else {
-            crate::pipeline::batch::BatchError::Read(self.error)
-        }
-    }
-}
-
 /// SYNC.md 10.5's check of `journal` against the chain `rpc` agrees on. Only a header with another hash than the
 /// journal's at its number is evidence of a fork; a number the chain has no header for (a provider a block or two
 /// behind) is none. From the cursor down, the first header that is the journal's is the fork point when a header above
 /// it was evidence; with no evidence, nothing rolls back. With no tail (the cursor is `fc`), the chain's hash at `fc`
 /// is compared at once: another is a reorg deeper than finality, `fc`'s none.
-/// A read of headers that fails touches a finalized block when its lowest number is at or below `fz`, the latest `Fz`
-/// agreed (3.6), as the read of `fc`'s hash always does.
-pub async fn fork<T: RpcTransport>(
-    rpc: &Pool<T>,
-    journal: &Journal,
-    fz: u64,
-) -> Result<Fork, Failed> {
+/// No read holds numbers on both sides of the latest `Fz` agreed, so that one that does not agree is about the
+/// head, or touches a finalized block (3.6), as the read of `fc`'s hash always does. A read that fails is the task's:
+/// its retries and pauses are 3.6's.
+pub async fn fork<T: RpcTransport>(rpc: &Pool<T>, journal: &Journal) -> Result<Fork, AgreeError> {
     let (fc, fc_hash) = journal.confirmed;
     let (cursor, _) = journal.cursor();
     if cursor <= fc {
-        let replaced = hash_at_fc(rpc, fc).await? != fc_hash;
+        let replaced = rpc.agree_hash(fc).await? != fc_hash;
         return Ok(if replaced {
             Fork::Deep {
                 confirmed: journal.confirmed,
@@ -116,18 +87,18 @@ pub async fn fork<T: RpcTransport>(
             Fork::None
         });
     }
+    let fz = rpc.latest_finalized().unwrap_or(fc);
     let mut top = cursor;
     let mut evidence = false;
     while top > fc {
-        // the 16 numbers ending at `top`, none at or below fc: `top` is above fc, so fc + 1 does not overflow and is
-        // the floor; below 16 the subtraction stops at block 0, which that floor lifts
+        // the 16 numbers ending at `top`, none at or below fc, nor at or below fz when `top` is above it: `top` is
+        // above the floor's block, so that block + 1 does not overflow; below 16 the subtraction stops at block 0,
+        // which the floor lifts
+        let floor = if top <= fz { fc } else { fc.max(fz) };
         let bottom = top
             .saturating_sub(HEADERS_PER_CHECK.saturating_sub(1))
-            .max(fc.saturating_add(1));
-        let headers = headers(rpc, bottom, top).await.map_err(|error| Failed {
-            error,
-            finalized: bottom <= fz,
-        })?;
+            .max(floor.saturating_add(1));
+        let headers = headers(rpc, bottom, top).await?;
         for number in (bottom..=top).rev() {
             let Some(chain) = headers.get(&number) else {
                 continue;
@@ -150,7 +121,7 @@ pub async fn fork<T: RpcTransport>(
     if !evidence {
         return Ok(Fork::None);
     }
-    let at_fc = hash_at_fc(rpc, fc).await?;
+    let at_fc = rpc.agree_hash(fc).await?;
     Ok(if at_fc != fc_hash {
         Fork::Deep {
             confirmed: journal.confirmed,
@@ -160,14 +131,6 @@ pub async fn fork<T: RpcTransport>(
             to: fc,
             hash: fc_hash,
         })
-    })
-}
-
-/// The chain's hash at `fc` (SYNC.md 10.5, 4.3 step 1): a read that touches a finalized block (3.6).
-async fn hash_at_fc<T: RpcTransport>(rpc: &Pool<T>, fc: u64) -> Result<B256, Failed> {
-    rpc.agree_hash(fc).await.map_err(|error| Failed {
-        error,
-        finalized: true,
     })
 }
 
@@ -181,7 +144,7 @@ async fn headers<T: RpcTransport>(
 ) -> Result<BTreeMap<u64, B256>, AgreeError> {
     let read = format!("the headers of blocks {from} to {to}");
     // SYNC.md 3.3 step 5: a provider that still has the block just replaced is outvoted, a failed answer, unless the
-    // read reaches a finalized block
+    // read is of finalized blocks
     let agreed = rpc
         .agree(Read::at(&read, from), |provider| {
             Box::pin(async move {
@@ -211,18 +174,14 @@ async fn headers<T: RpcTransport>(
 }
 
 /// Starts the rollback handler: it checks the chain at each trigger, and at each new hint of `heads` against `journal`
-/// (a head at or below the cursor whose hash is not the deployment's, checked once), and sends what it finds on
+/// (a head at or below the cursor whose hash is not the deployment's, once a provider), and sends what it finds on
 /// `queue`; it stops when `cancel` fires.
 pub fn spawn<T: RpcTransport>(
     rpc: Arc<Pool<T>>,
-    (mut journal, mut heads, fz): (
-        watch::Receiver<Journal>,
-        watch::Receiver<HeadsView>,
-        watch::Receiver<(u64, B256)>,
-    ),
+    (mut journal, mut heads): (watch::Receiver<Journal>, watch::Receiver<HeadsView>),
     queue: Instructions,
     cancel: CancellationToken,
-) -> (Trigger, mpsc::Receiver<Failed>) {
+) -> (Trigger, mpsc::Receiver<AgreeError>) {
     let trigger = Trigger::default();
     let found = trigger.clone();
     let (failures, failed) = mpsc::channel(FAILURES);
@@ -248,7 +207,7 @@ pub fn spawn<T: RpcTransport>(
             if !check {
                 continue;
             }
-            let Some(fork) = checked_again(&rpc, (&journal, &fz), &failures, &cancel).await else {
+            let Some(fork) = checked_again(&rpc, &journal, &failures, &cancel).await else {
                 return;
             };
             let instruction = match fork {
@@ -269,25 +228,24 @@ pub fn spawn<T: RpcTransport>(
 /// `cancel` fires.
 async fn checked_again<T: RpcTransport>(
     rpc: &Pool<T>,
-    (journal, fz): (&watch::Receiver<Journal>, &watch::Receiver<(u64, B256)>),
-    failures: &mpsc::Sender<Failed>,
+    journal: &watch::Receiver<Journal>,
+    failures: &mpsc::Sender<AgreeError>,
     cancel: &CancellationToken,
 ) -> Option<Fork> {
     let mut attempt: u32 = 0;
     loop {
         let at = journal.borrow().clone();
-        let latest = fz.borrow().0;
         let found = tokio::select! {
             () = cancel.cancelled() => return None,
-            found = fork(rpc, &at, latest) => found,
+            found = fork(rpc, &at) => found,
         };
-        let failed = match found {
+        let error = match found {
             Ok(fork) => return Some(fork),
-            Err(failed) => failed,
+            Err(error) => error,
         };
-        tracing::warn!(chain = rpc.label(), error = %failed.error, "rollback handler: the check's reads failed");
+        tracing::warn!(chain = rpc.label(), %error, "rollback handler: the check's reads failed");
         // the task counts the failures that reach it: one it has not taken yet stands for those after it
-        failures.try_send(failed).ok();
+        failures.try_send(error).ok();
         let wait = crate::backoff::delay(attempt);
         // the backoff caps at 15 s long before u32::MAX attempts
         attempt = attempt.saturating_add(1);
@@ -299,17 +257,22 @@ async fn checked_again<T: RpcTransport>(
 }
 
 /// SYNC.md 10.3, "Hints": a head at or below the cursor whose hash is not the deployment's at that number, which
-/// `checked` has not seen; `checked` keeps those above `fc`.
-fn hinted(heads: &HeadsView, journal: &Journal, checked: &mut BTreeSet<(u64, B256)>) -> bool {
+/// `checked` has not seen from its provider: after a reorg the providers name the new block one after another, and the
+/// check of the first one's may still find the others on the block replaced. `checked` keeps those above `fc`.
+fn hinted(
+    heads: &HeadsView,
+    journal: &Journal,
+    checked: &mut BTreeSet<(u64, usize, B256)>,
+) -> bool {
     let (cursor, _) = journal.cursor();
-    checked.retain(|(number, _)| *number > journal.confirmed.0);
+    checked.retain(|(number, ..)| *number > journal.confirmed.0);
     let mut new = false;
     for (number, by) in heads.seen.range(..=cursor) {
         let Some(ours) = journal.hash_at(*number) else {
             continue;
         };
-        for hash in by.values().filter(|hash| **hash != ours) {
-            new |= checked.insert((*number, *hash));
+        for (provider, hash) in by.iter().filter(|(_, hash)| **hash != ours) {
+            new |= checked.insert((*number, *provider, *hash));
         }
     }
     new

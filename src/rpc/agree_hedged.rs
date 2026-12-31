@@ -1,14 +1,15 @@
-//! Hedged asks (SYNC.md 10.4, "Hedged asks"; 3.3): a read of the live mode's per-block fetch asks the first `T`
-//! healthy providers in list order, as any read (3.3 step 2), and the next one in list order whenever `T` votes are out
-//! of reach of its answers and asks in flight (step 4). Besides, while no hash has `T` votes, it asks one more healthy
-//! provider that has named its block, the first in list order, without waiting for the asks in flight: at once when an
-//! ask answers that its provider lacks the block (2.5, "Not found"), and when `live.fetch_hedge_ms` have passed since
-//! the read's last ask. A trigger that finds no such provider is kept until one names the block. Each provider is asked
-//! once per read; a value needs `T` votes from distinct providers and the outvoted are quarantined (step 5); the asks
-//! still in flight once a value is accepted are abandoned, sending no further batch, and count as nothing. A read goes
-//! by 3.6 only once no ask is in flight and the list is exhausted. Each hedged ask of a counted read, the writer's, is
-//! counted in `olobook_fetch_hedges_total` (SYNC.md 9); a planned handover's successor counts none of those it makes
-//! while it prepares.
+//! Hedged asks (SYNC.md 10.4, "Hedged asks"; 3.3): a read of the live mode's per-block fetch, or of the balances before
+//! one of its commits (5.1), asks the first `T` healthy providers at once, as any read (3.3 step 2), and the next one
+//! whenever `T` votes are out of reach of its answers and asks in flight (step 4), those that have named its block
+//! before the others, each in list order: a provider that has not may not have the block yet. Besides, while no hash
+//! has `T` votes, it asks one more healthy provider that has named its block, the first in list order, without waiting
+//! for the asks in flight: at once when an ask answers that its provider lacks the block (2.5, "Not found"), and when
+//! `live.fetch_hedge_ms` have passed since the read's last ask. A trigger that finds no such provider is kept until one
+//! names the block. Each provider is asked once per read; a value needs `T` votes from distinct providers and the
+//! outvoted are quarantined (step 5). The read ends with a value, or, the list exhausted, as soon as the asks in flight
+//! can no longer change that there is none (3.6); those still in flight are then abandoned, sending no further batch,
+//! and count as nothing. Each hedged ask of a counted read, the writer's, is counted in `olobook_fetch_hedges_total`
+//! (SYNC.md 9); a planned handover's successor counts none of those it makes while it prepares.
 
 use alloy_primitives::B256;
 use futures_util::StreamExt;
@@ -20,6 +21,7 @@ use std::time::Duration;
 use tokio::sync::watch;
 use tokio::time::Instant;
 
+use super::vote::answered;
 use super::{AgreeError, Agreed, Answer, Disputed, Pool, Read, winning};
 use crate::rpc::classify::Attempt;
 use crate::rpc::normalize;
@@ -110,7 +112,8 @@ impl<'f, T: RpcTransport, F> Launcher<'f, T, F> {
 
 /// One hedged read's asks (SYNC.md 10.4).
 struct Asks<'f, V> {
-    /// The healthy providers when the read began, in list order.
+    /// The healthy providers when the read began, in the order they are asked: those that had named its block, then the
+    /// others, each in list order.
     order: Vec<usize>,
     threshold: usize,
     asked: BTreeSet<usize>,
@@ -249,6 +252,12 @@ fn best<V>(answers: &[(usize, Answer<V>)]) -> usize {
     votes.into_values().max().unwrap_or(0)
 }
 
+/// How many of `answers` refused the block as too big in every way (SYNC.md 2.3).
+fn too_big<V>(answers: &[(usize, Answer<V>)]) -> usize {
+    let refused = |answer: &Answer<V>| matches!(answer, Err(Attempt::TooBig { .. }));
+    answers.iter().filter(|(_, answer)| refused(answer)).count()
+}
+
 /// Sleeps until `deadline`, or for ever without one.
 async fn until(deadline: Option<Instant>) {
     match deadline {
@@ -258,9 +267,9 @@ async fn until(deadline: Option<Instant>) {
 }
 
 impl<T: RpcTransport> Pool<T> {
-    /// Agrees on one read of the live mode's per-block fetch with hedged asks (SYNC.md 10.4, "Hedged asks"; 3.3 steps 2
-    /// to 6). `ask` reads it from one provider, with its retries (2.5), calls the [`Lacking`] it is given when its
-    /// provider answers that it lacks the block, and returns the value with its normalized bytes.
+    /// Agrees on one read of the live mode, a block's or its commit's balances (5.1), with hedged asks (SYNC.md 10.4,
+    /// "Hedged asks"; 3.3 steps 2 to 6). `ask` reads it from one provider, with its retries (2.5), calls the [`Lacking`]
+    /// it is given when its provider answers that it lacks the block, and returns the value with its normalized bytes.
     pub async fn agree_hedged<V, F, W, N>(
         &self,
         read: Read<'_>,
@@ -272,7 +281,12 @@ impl<T: RpcTransport> Pool<T> {
         F: for<'a> Fn(&'a Provider<T>, Lacking) -> BoxFuture<'a, Answer<V>> + Sync,
         N: Fn(&W, usize) -> bool,
     {
-        let order = self.healthy();
+        let read = self.begun(read);
+        let (mut order, others): (Vec<usize>, Vec<usize>) = {
+            let view = hedging.view.borrow();
+            (self.healthy().into_iter()).partition(|index| (hedging.named)(&view, *index))
+        };
+        order.extend(others);
         let threshold = self.settings.threshold.max(1);
         let unavailable = || AgreeError::Unavailable {
             read: read.name.to_owned(),
@@ -305,7 +319,7 @@ impl<T: RpcTransport> Pool<T> {
                     .ok_or_else(unavailable);
             }
             asks.more(&launcher);
-            if asks.in_flight.is_empty() {
+            if self.over(&asks) {
                 break;
             }
             let deadline = hedging
@@ -335,26 +349,25 @@ impl<T: RpcTransport> Pool<T> {
             }
         }
         asks.count(label, None);
-        Err(self.unagreed(read.name, &asks))
+        Err(self.unagreed(read, &asks.answers))
     }
 
-    /// A hedged read that ended with no value (SYNC.md 3.6): its answers that did not fail counted as such (3.2); a
-    /// disagreement when `T` answers did not fail, else too few answers.
-    fn unagreed<V>(&self, read: &str, asks: &Asks<'_, V>) -> AgreeError {
-        self.not_failed(read, &asks.answers);
-        let ok = asks
-            .answers
-            .iter()
-            .filter(|(_, answer)| answer.is_ok())
-            .count();
-        if ok >= asks.threshold {
-            crate::metrics::rpc_disagreement(&self.label);
-            AgreeError::Disagreement {
-                read: read.to_owned(),
-            }
-        } else {
-            self.unanswered(read, &asks.answers)
+    /// Whether the read has ended with no value (SYNC.md 3.3, "Hedged asks"): none can have `T` votes any more, the
+    /// asks in flight, `coming`, being too few for it with every provider asked ([`Asks::more`]); and what it comes to
+    /// is known whatever they give ([`Self::unagreed`]): a disagreement, or too few answers, the block then too big for
+    /// the providers or not.
+    fn over<V>(&self, asks: &Asks<'_, V>) -> bool {
+        let coming = asks.in_flight.len();
+        // counts of at most the providers' 16
+        let may_reach = |count: usize| count.saturating_add(coming) >= asks.threshold;
+        if may_reach(best(&asks.answers)) {
+            return false;
         }
+        let ok = answered(&asks.answers);
+        let refused = too_big(&asks.answers);
+        let most = refused.saturating_add(coming);
+        let size_known = self.leaves_too_few(refused) == self.leaves_too_few(most);
+        ok >= asks.threshold || (!may_reach(ok) && size_known)
     }
 }
 

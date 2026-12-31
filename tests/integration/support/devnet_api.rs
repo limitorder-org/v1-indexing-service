@@ -17,22 +17,16 @@ use tokio_util::sync::CancellationToken;
 use super::fake_chain::StreamBlock;
 use super::pg::TestDb;
 use crate::api::{get, tls};
-use crate::sample_batch::devnet;
+use crate::sample_batch::{devnet, devnet_sources};
+use crate::support::contracts;
 
 /// The devnet deployment as the config names it (tests/fixtures/devnet-head/meta.json).
 pub(crate) fn devnet_chain(stream: &[StreamBlock]) -> ChainConfig {
-    let d = devnet();
-    let first = stream[0].number;
-    let source = |name: &str, address: alloy_primitives::Address| {
-        format!("  [chains.{name}]\n  address = \"{address:#x}\"\n  start_block = {first}\n")
-    };
+    let (d, sources) = (devnet(), devnet_sources());
     let text = format!(
         "[service]\n[database]\nurl = \"postgres://localhost/unused\"\n[[chains]]\nchain_id = 31337\nname = \"devnet\"\n\
-         rpc_http = [\"http://127.0.0.1:1\"]\n{}{}{}{}",
-        source("book", d.book),
-        source("router", d.router.unwrap()),
-        source("broker_factory", d.broker_factory.unwrap()),
-        source("flip_strategy_factory", d.flip_factory.unwrap()),
+         rpc_http = [\"http://127.0.0.1:1\"]\n{}",
+        contracts::toml_of((d.book, stream[0].number), &sources),
     );
     config::parse(&text, &BTreeMap::<String, String>::new())
         .unwrap()
@@ -54,6 +48,7 @@ pub(crate) async fn api(
             dep: deployment.dep,
             chain_id: 31_337,
             book: deployment.config.book,
+            book_start: deployment.book_start,
         },
         path: "31337".to_owned(),
         chain: devnet_chain(stream),

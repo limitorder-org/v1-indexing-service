@@ -1,20 +1,27 @@
 //! A first start from a snapshot (STATE.md 8.3) on scenario A: the state a writer committed, exported, signed with a
 //! local key, served over loopback HTTP as a bucket would be, and imported into an empty database.
 
+use alloy_primitives::{Address, U256};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use olobook_core::state::DeploymentState;
+use olobook_core::state::snapshot::Carries;
+use olobook_indexer::pipeline::batch::Deployment;
+use olobook_indexer::pipeline::first_start::FIRST_EPOCH;
 use olobook_indexer::snapshot::import::{self, ImportError, sources_of};
 use olobook_indexer::snapshot::manifest::{FORMAT, HistoryFrom, Manifest};
+use olobook_indexer::store::rows::history::{self, MismatchRow};
 use olobook_indexer::store::{carries, load};
 use p256::ecdsa::signature::hazmat::PrehashSigner;
 use p256::ecdsa::{DerSignature, SigningKey};
 use p256::pkcs8::{EncodePublicKey, LineEnding};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
-use crate::api::{ACCEPTANCE, tls};
+use crate::api::{ACCEPTANCE, get, serving, tls};
+use crate::orders::expected;
 use crate::round_trip::scenario_a;
 use crate::sample_batch::pool_of;
 use crate::support::fake_chain::read_stream;
@@ -70,7 +77,7 @@ async fn export(
         block_hash: format!("{:#x}", cursor.hash),
         block_time: cursor.time,
         state_hash: format!("{:#066x}", state.hashes().full),
-        sources: sources_of(&chain),
+        sources: sources_of(chain.book.address.0, chain.book.start_block),
         history_from: HistoryFrom {
             block: chain.book.start_block,
             time: 0,
@@ -97,9 +104,58 @@ async fn export(
     (manifest_key, manifest)
 }
 
-/// Spec: STATE 8.3 (steps 1 to 4: the signature, the sources, the object's size and SHA-256, the block's header, the
-/// full hash, each refusing; step 5: the state's rows, `take_window_seeds` from every window's takes and `before`,
-/// the carries, coverage from `block + 1`, the cursor at the snapshot's block), 8.5, 8.6; SYNC 7.1; SCHEMA 3.10
+/// An `account_mismatches` row of `account` at `block`.
+fn mismatch(account: Address, block: u64) -> MismatchRow {
+    MismatchRow {
+        block_number: block,
+        block_time: 1_800_000_000,
+        batch_from: block,
+        account,
+        token_id: 1,
+        read_before: block - 1,
+        balance_before: U256::ZERO,
+        balance_after: U256::ONE,
+        gross: (U256::ZERO, false),
+        external: (U256::ZERO, false),
+    }
+}
+
+/// The closed orders of the clone that the snapshot holds, each position's latest record, name their pair, the one
+/// A.json's `api.orderPairs` computes for that record (API.md 3.1, 6.2).
+async fn check_order_pairs(db: &TestDb, deployment: &Deployment, state: DeploymentState) {
+    let (a, d) = expected();
+    let lower = |v: &Value| v.as_str().unwrap().to_lowercase();
+    let (clone, strategy) = (lower(&d["clone"]), lower(&d["strategy"]));
+    let (base, _, cancel) = serving(db, (deployment, state), None, 0).await;
+    let (status, closed) = get(&format!(
+        "{base}/v1/31337/accounts/{}/orders?status=closed&limit=1000",
+        lower(&d["actors"]["O"])
+    ))
+    .await;
+    assert_eq!(status, 200, "{closed}");
+    let of_clone: Vec<&Value> = (closed["orders"].as_array().unwrap().iter())
+        .filter(|o| o["kind"] == "pool" && o["maker"] == clone.as_str())
+        .collect();
+    assert_eq!(of_clone.len(), 4, "{of_clone:?}");
+    let records = a["api"]["orderPairs"]["records"].as_array().unwrap();
+    for order in of_clone {
+        let same = |r: &&Value| {
+            ["marketId", "version", "pos", "incarnation"]
+                .iter()
+                .all(|k| r[*k] == order[*k])
+        };
+        let pair_id = &records.iter().find(same).unwrap()["pair"]["pairId"];
+        let want = json!({ "strategy": strategy, "clone": clone, "pairId": pair_id });
+        assert_eq!(order["pair"], want, "{order}");
+    }
+    cancel.cancel();
+}
+
+/// Spec: STATE 8.3 (steps 1 to 4: the signature, the book's entry of the sources, the object's size and SHA-256, the
+/// block's header, the full hash, each refusing; step 5: the state's rows, the sources among them, which need not be the
+/// config's, `take_window_seeds` from every window's takes and `before`, the carries, coverage from `block + 1`, the
+/// cursor at the snapshot's block), 8.2 step 1 (the carries: the clones with a mismatch), 8.5, 8.6; SYNC 7.1; SCHEMA
+/// 3.10, 3.11; API 3.1, 6.2 (an imported order's `pair`, its record's)
 #[tokio::test]
 async fn a_snapshot_imports_into_an_empty_database() {
     let Some(source) = TestDb::new().await else {
@@ -111,14 +167,23 @@ async fn a_snapshot_imports_into_an_empty_database() {
     tls();
     let (deployment, state, _) = scenario_a(&source).await;
     let mut conn = source.pool.acquire().await.unwrap();
-    let router = crate::api::acceptance_chain().router.map(|r| r.address.0);
-    let held = carries::at(
-        &mut conn,
-        (deployment.dep, state.book().cursor().block),
-        router,
-    )
-    .await
-    .unwrap();
+    let block = state.book().cursor().block;
+    let clone = *state.book().brokers().next().unwrap().0;
+    let router = state.book().sources().current_router().unwrap();
+    let mismatches = [
+        mismatch(clone, block),
+        mismatch(clone, block - 1),
+        mismatch(router, block),
+    ];
+    history::write_mismatches(&mut conn, deployment.dep, &mismatches)
+        .await
+        .unwrap();
+    let held = carries::at(&mut conn, (deployment.dep, block))
+        .await
+        .unwrap();
+    assert_eq!(held.mismatches, [clone].into(), "a router is no clone");
+    let before = carries::at(&mut conn, (deployment.dep, block - 2)).await;
+    assert_eq!(before.unwrap(), Carries::default(), "rows above the block");
     drop(conn);
     let snapshot = state.export_snapshot(&held).unwrap();
     let root = std::env::temp_dir().join(format!("olobook-import-{}", std::process::id()));
@@ -138,10 +203,15 @@ async fn a_snapshot_imports_into_an_empty_database() {
     let http = reqwest::Client::new();
 
     refusals(&target, &rpc, &chain, &http).await;
+    // the config lists no contract beside the book: the import takes the snapshot's lists
+    chain.routers.clear();
+    chain.broker_factories.clear();
+    chain.flip_strategy_factories.clear();
     let started = import::import(&target.pool, &rpc, &chain, &http)
         .await
         .unwrap();
     assert_eq!(started.state.hashes().full, state.hashes().full);
+    assert_eq!(started.state.book().sources(), state.book().sources());
     let mut conn = target.pool.acquire().await.unwrap();
     let loaded = load::state(&mut conn, started.row.dep, chain.core_config())
         .await
@@ -154,14 +224,23 @@ async fn a_snapshot_imports_into_an_empty_database() {
     );
     check_rows(&target, &manifest, &state).await;
     let mut conn = target.pool.acquire().await.unwrap();
-    let carried = carries::at(&mut conn, (started.row.dep, manifest.block), router)
+    let carried = carries::at(&mut conn, (started.row.dep, manifest.block))
         .await
         .unwrap();
     assert_eq!(carried, held, "the carries come with the snapshot");
+    drop(conn);
+    let imported = Deployment {
+        dep: started.row.dep,
+        generation: started.row.generation,
+        epoch: FIRST_EPOCH,
+        config: chain.core_config(),
+        book_start: chain.book.start_block,
+    };
+    check_order_pairs(&target, &imported, loaded).await;
     drop(tokio::fs::remove_dir_all(&root).await);
 }
 
-/// STATE 8.3 steps 1 to 4 refuse, changing nothing: another key's manifest, a config with other sources.
+/// STATE 8.3 steps 1 to 4 refuse, changing nothing: another key's manifest, a config whose book starts at another block.
 async fn refusals(
     target: &TestDb,
     rpc: &olobook_indexer::rpc::agree::Pool<crate::support::fake_chain::FakeChain>,
@@ -190,9 +269,9 @@ async fn refusals(
         ),
         "{refused}"
     );
-    let mut fewer = chain.clone();
-    fewer.router = None;
-    let refused = import::check(rpc, &fewer, http).await.unwrap_err();
+    let mut later = chain.clone();
+    later.book.start_block += 1;
+    let refused = import::check(rpc, &later, http).await.unwrap_err();
     assert!(
         matches!(
             refused,

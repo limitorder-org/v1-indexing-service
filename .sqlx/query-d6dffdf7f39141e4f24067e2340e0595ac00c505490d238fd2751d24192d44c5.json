@@ -1,0 +1,269 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT s.block_number, s.log_index, s.sub_index, extract(epoch FROM s.block_time)::bigint AS \"block_time!\",\n                  s.tx_hash, s.sender, s.owner, s.flows_known, s.token_in, s.amount_in::text, s.native_in, s.payer,\n                  s.token_out, s.amount_out::text, s.native_out, s.recipient, s.kept::text, s.channel, s.executor,\n                  s.fills_length, s.fills, s.markets\n             FROM swaps s\n            WHERE s.dep = $1 AND s.owner = $2\n              AND ($3::bigint[] IS NULL\n                   OR (s.token_in, s.token_out) IN (($4::bytea, $5::bytea), ($5, $4))\n                   OR s.markets && $3)\n              AND (s.block_number, s.log_index, s.sub_index) <= ($6, $7, $8) AND s.block_number >= $9\n            ORDER BY s.block_number DESC, s.log_index DESC, s.sub_index DESC LIMIT $10",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "block_number",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "swaps",
+            "name": "block_number"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "log_index",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "swaps",
+            "name": "log_index"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "sub_index",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "swaps",
+            "name": "sub_index"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "block_time!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "tx_hash",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "swaps",
+            "name": "tx_hash"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "sender",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "swaps",
+            "name": "sender"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "owner",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "swaps",
+            "name": "owner"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "flows_known",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "swaps",
+            "name": "flows_known"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "token_in",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "swaps",
+            "name": "token_in"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "amount_in",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 10,
+        "name": "native_in",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "swaps",
+            "name": "native_in"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "payer",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "swaps",
+            "name": "payer"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "token_out",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "swaps",
+            "name": "token_out"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "amount_out",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 14,
+        "name": "native_out",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "swaps",
+            "name": "native_out"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "recipient",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "swaps",
+            "name": "recipient"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
+        "name": "kept",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 17,
+        "name": "channel",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "swaps",
+            "name": "channel"
+          }
+        }
+      },
+      {
+        "ordinal": 18,
+        "name": "executor",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "swaps",
+            "name": "executor"
+          }
+        }
+      },
+      {
+        "ordinal": 19,
+        "name": "fills_length",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "swaps",
+            "name": "fills_length"
+          }
+        }
+      },
+      {
+        "ordinal": 20,
+        "name": "fills",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "swaps",
+            "name": "fills"
+          }
+        }
+      },
+      {
+        "ordinal": 21,
+        "name": "markets",
+        "type_info": "Int8Array",
+        "origin": {
+          "Table": {
+            "table": "swaps",
+            "name": "markets"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Bytea",
+        "Int8Array",
+        "Bytea",
+        "Bytea",
+        "Int8",
+        "Int4",
+        "Int4",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      null,
+      false,
+      false,
+      false,
+      false,
+      true,
+      null,
+      true,
+      true,
+      true,
+      null,
+      true,
+      true,
+      null,
+      false,
+      true,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "d6dffdf7f39141e4f24067e2340e0595ac00c505490d238fd2751d24192d44c5"
+}

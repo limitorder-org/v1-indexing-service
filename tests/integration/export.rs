@@ -19,7 +19,10 @@ use crate::sample_batch::pool_of;
 use crate::support::fake_chain::read_stream;
 use crate::support::pg::TestDb;
 
+/// The deployment's exporter, its configuration's start block changed since the deployment was started.
 fn exporter(db: &TestDb, dep: i16, root: &std::path::Path, key: &SigningKey) -> Exporter {
+    let mut chain = acceptance_chain();
+    chain.book.start_block += 1;
     Exporter {
         objects: Objects::Local(root.to_path_buf()),
         signer: Signer::Local(Box::new(key.clone())),
@@ -31,7 +34,7 @@ fn exporter(db: &TestDb, dep: i16, root: &std::path::Path, key: &SigningKey) -> 
             stack: "s1".to_owned(),
             publish: true,
         },
-        chain: acceptance_chain(),
+        chain,
         dep,
         pool: db.pool.clone(),
         daily: std::sync::Mutex::new(Daily::default()),
@@ -86,6 +89,10 @@ async fn an_export_publishes_its_object_manifest_and_pointer() {
         .unwrap();
     manifest.verify(&pem).unwrap();
     assert_eq!(manifest.object, exported.object);
+    let named = serde_json::to_value(&manifest.sources).unwrap();
+    let start = acceptance_chain().book.start_block;
+    let only_book = serde_json::json!({ "book": { "address": book, "startBlock": start } });
+    assert_eq!(named, only_book, "the state holds the other sources");
     assert_eq!(manifest.block, state.book().cursor().block);
     assert_eq!(
         manifest.state_hash,

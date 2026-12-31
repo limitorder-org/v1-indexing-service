@@ -5,7 +5,7 @@ use alloy_primitives::{Address, B256, Bytes};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
-use super::message::{BlockMessage, MessageLog, MessageToken};
+use super::message::{BlockMessage, MessageLog, MessageSources, MessageToken};
 use crate::api::meta::status_name;
 use crate::store::cursor::CursorStatus;
 
@@ -81,6 +81,7 @@ enum Wire {
         logs: Vec<WireLog>,
         senders: BTreeMap<B256, Address>,
         tokens: Vec<WireToken>,
+        sources: Option<Box<MessageSources>>,
         book_hash: B256,
         full_hash: B256,
     },
@@ -130,6 +131,7 @@ pub fn parse(text: &str) -> Result<Option<Incoming>, serde_json::Error> {
             logs,
             senders,
             tokens,
+            sources,
             book_hash,
             full_hash,
         } => Incoming::Block(Box::new(BlockMessage {
@@ -162,6 +164,7 @@ pub fn parse(text: &str) -> Result<Option<Incoming>, serde_json::Error> {
                     metadata_block: token.metadata_block,
                 })
                 .collect(),
+            sources: sources.map(|sources| *sources),
             book_hash,
             full_hash,
         })),
@@ -182,6 +185,7 @@ pub fn parse(text: &str) -> Result<Option<Incoming>, serde_json::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::view::MessageFlipFactory;
     use olobook_core::protocol::ids::TokenId;
     use olobook_core::state::TokenMetadata;
 
@@ -213,10 +217,27 @@ mod tests {
                 decimals: Some(18),
                 metadata_block: Some(7),
             }],
+            sources: Some(MessageSources {
+                routers: vec![Address::repeat_byte(10), Address::repeat_byte(11)],
+                broker_factories: vec![Address::repeat_byte(12)],
+                flip_factories: vec![MessageFlipFactory {
+                    address: Address::repeat_byte(13),
+                    broker_factory: Address::repeat_byte(12),
+                }],
+            }),
             book_hash: B256::repeat_byte(8),
             full_hash: B256::repeat_byte(9),
         };
         let text = serde_json::to_string(&message).unwrap();
+        let hex = |byte: &str| format!("0x{}", byte.repeat(20));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&text).unwrap()["sources"],
+            serde_json::json!({
+                "routers": [hex("0a"), hex("0b")],
+                "brokerFactories": [hex("0c")],
+                "flipFactories": [{ "address": hex("0d"), "brokerFactory": hex("0c") }],
+            })
+        );
         assert_eq!(
             parse(&text).unwrap(),
             Some(Incoming::Block(Box::new(message)))

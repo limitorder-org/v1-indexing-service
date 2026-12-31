@@ -37,6 +37,7 @@ pub async fn state_rows(conn: &mut PgConnection, dep: i16) -> Result<StateRows, 
         hosting: hosting(conn, dep).await?,
         flip_pairs: flip_pairs(conn, dep).await?,
         bindings: bindings(conn, dep).await?,
+        sources: super::sources::read(conn, dep).await?,
     })
 }
 
@@ -170,8 +171,8 @@ async fn fee_pots(conn: &mut PgConnection, dep: i16) -> Result<Vec<FeePotRow>, S
 
 async fn brokers(conn: &mut PgConnection, dep: i16) -> Result<Vec<Broker>, StoreError> {
     let rows = sqlx::query!(
-        r#"SELECT clone, owner, paused, strategy, home_market_id, home_tick, unknown_transfers, created_block,
-                  extract(epoch FROM created_time)::bigint AS "created_time!"
+        r#"SELECT clone, owner, paused, home_market_id, home_tick, unknown_transfers, created_block,
+                  extract(epoch FROM created_time)::bigint AS "created_time!", factory
              FROM brokers WHERE dep = $1 ORDER BY clone"#,
         dep
     )
@@ -183,7 +184,6 @@ async fn brokers(conn: &mut PgConnection, dep: i16) -> Result<Vec<Broker>, Store
                 clone: parse_address(&r.clone, "clone")?,
                 owner: parse_address(&r.owner, "owner")?,
                 paused: r.paused,
-                strategy: option_address(r.strategy, "strategy")?,
                 home_market_id: r
                     .home_market_id
                     .map(|m| narrow(m, "home_market_id").map(MarketId))
@@ -195,6 +195,7 @@ async fn brokers(conn: &mut PgConnection, dep: i16) -> Result<Vec<Broker>, Store
                 unknown_transfers: narrow(r.unknown_transfers, "unknown_transfers")?,
                 created_block: unsigned(r.created_block, "created_block")?,
                 created_time: unsigned(r.created_time, "created_time")?,
+                factory: parse_address(&r.factory, "factory")?,
             })
         })
         .collect()
@@ -271,7 +272,7 @@ fn inflows(value: &Value) -> Result<BTreeMap<Address, Inflow>, StoreError> {
 async fn strategies(conn: &mut PgConnection, dep: i16) -> Result<Vec<FlipStrategy>, StoreError> {
     let rows = sqlx::query!(
         r#"SELECT strategy, broker, owner, enabled, min_eligible_filled::text AS "min_eligible_filled!",
-                  retired_flips, retired_round_trips, created_block
+                  retired_flips, retired_round_trips, created_block, factory
              FROM flip_strategies WHERE dep = $1 ORDER BY strategy"#,
         dep
     )
@@ -288,6 +289,7 @@ async fn strategies(conn: &mut PgConnection, dep: i16) -> Result<Vec<FlipStrateg
                 retired_flips: unsigned(r.retired_flips, "retired_flips")?,
                 retired_round_trips: unsigned(r.retired_round_trips, "retired_round_trips")?,
                 created_block: unsigned(r.created_block, "created_block")?,
+                factory: parse_address(&r.factory, "factory")?,
             })
         })
         .collect()

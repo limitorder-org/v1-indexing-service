@@ -60,12 +60,6 @@ pub(crate) fn deployment(chain: &ChainConfig) {
     if chain.live_settings().logs_bloom {
         counter!("olobook_logs_bloom_misses_total", "chain" => at()).absolute(0);
     }
-    if chain.live_settings().push_empty_blocks {
-        for reason in labels::push_inconsistency::ALL {
-            counter!("olobook_push_inconsistencies_total", "chain" => at(), "reason" => reason)
-                .absolute(0);
-        }
-    }
     for name in [
         "olobook_reorg_depth",
         "olobook_batch_seconds",

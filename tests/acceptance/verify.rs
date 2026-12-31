@@ -6,9 +6,9 @@
 use alloy_primitives::{Address, B256, Bytes, U256, keccak256};
 use olobook_core::protocol::ids::MarketId;
 use olobook_core::state::DeploymentState;
+use olobook_indexer::fetch::plan::Contracts;
 use olobook_indexer::fetch::sizer::RangeSizer;
 use olobook_indexer::pipeline::batch::Context;
-use olobook_indexer::pipeline::first_start::from_start;
 use olobook_indexer::pipeline::round::Pipeline;
 use olobook_indexer::rpc::RpcTransport;
 use olobook_indexer::rpc::agree::Pool;
@@ -17,7 +17,7 @@ use olobook_indexer::verify;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
-use crate::pipeline::{start_blocks, until_idle, writer_of};
+use crate::pipeline::{first_started, until_idle, writer_of};
 use crate::reads::{config, http, pool};
 use crate::support::anvil::{Anvil, Fixture};
 use crate::support::pg::TestDb;
@@ -77,16 +77,14 @@ async fn the_book_is_the_chains_at_every_step_of_scenario_a() {
         return;
     };
     let rpc = pool(vec![http(&anvil.url)], 1);
-    let starts = start_blocks(&fixture.deployment["startBlocks"]);
-    let started = from_start(&db.pool, &rpc, config(&fixture), &starts)
-        .await
-        .unwrap();
-    let (deployment, publisher) = writer_of(&started, &starts);
+    let started = first_started(&db, &rpc, &fixture).await;
+    let (deployment, publisher) = writer_of(&started);
     let mut pipeline = Pipeline {
         context: Context {
             pool: &db.pool,
             rpc: &rpc,
             deployment: &deployment,
+            contracts: Contracts::of(&started.state),
             publisher: &publisher,
             cancel: CancellationToken::new(),
             held: Box::leak(Box::new(olobook_indexer::store::Held::new(&db.pool))),
@@ -98,6 +96,7 @@ async fn the_book_is_the_chains_at_every_step_of_scenario_a() {
         reconcile_in_backfill: false,
         unavailable: false,
         concurrency: 1,
+        configured: None,
     };
     let book = config(&fixture).book;
     let mut state = started.state;
@@ -124,16 +123,14 @@ async fn applied<T: RpcTransport>(
     db: &TestDb,
     rpc: &Pool<T>,
 ) -> DeploymentState {
-    let starts = start_blocks(&fixture.deployment["startBlocks"]);
-    let started = from_start(&db.pool, rpc, config(fixture), &starts)
-        .await
-        .unwrap();
-    let (deployment, publisher) = writer_of(&started, &starts);
+    let started = first_started(db, rpc, fixture).await;
+    let (deployment, publisher) = writer_of(&started);
     let mut pipeline = Pipeline {
         context: Context {
             pool: &db.pool,
             rpc,
             deployment: &deployment,
+            contracts: Contracts::of(&started.state),
             publisher: &publisher,
             cancel: CancellationToken::new(),
             held: Box::leak(Box::new(olobook_indexer::store::Held::new(&db.pool))),
@@ -145,6 +142,7 @@ async fn applied<T: RpcTransport>(
         reconcile_in_backfill: false,
         unavailable: false,
         concurrency: 1,
+        configured: None,
     };
     until_idle(&mut pipeline, started.state).await.0
 }

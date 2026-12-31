@@ -4,15 +4,22 @@
 //! an ERC-20's `approve` and `mint`); and the creation code of a new token, which runs an existing token's runtime
 //! code with a name and a symbol of its own.
 
-use alloy_primitives::{Address, U256, keccak256};
+use alloy_primitives::{Address, U256, address, keccak256};
 use olobook_core::protocol::calls::{
     BookCall, BrokerCall, Call, RouterCall, Settlement, encode_call,
 };
 use olobook_core::protocol::market_op::MarketOp;
 use serde_json::{Value, json};
 
-/// Every transaction's gas limit (as the acceptance steps', tools/chain/replay.py): nothing is estimated.
+/// A transaction's gas limit (as the acceptance steps', tools/chain/replay.py): nothing is estimated.
 const GAS: u64 = 5_000_000;
+
+/// The deterministic deployment proxy, at one address on every chain; anvil has it too.
+pub(crate) const PROXY: Address = address!("0x4e59b44847b379578588920cA78FbF26C0B4956C");
+
+/// The gas limit of a deployment through the proxy: a factory's, which creates its implementation too, can take more
+/// than `GAS` (on a mainnet, where it costs more than on the acceptance chain).
+const DEPLOY_GAS: u64 = 12_000_000;
 
 /// One transaction: its sender, its target (none for a creation), its calldata, and what it is.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,10 +33,15 @@ pub(crate) struct Tx {
 impl Tx {
     /// The `eth_sendTransaction` object.
     pub(crate) fn json(&self) -> Value {
+        let gas = if self.to == Some(PROXY) {
+            DEPLOY_GAS
+        } else {
+            GAS
+        };
         let mut tx = json!({
             "from": format!("{:#x}", self.from),
             "data": format!("0x{}", alloy_primitives::hex::encode(&self.data)),
-            "gas": format!("{GAS:#x}"),
+            "gas": format!("{gas:#x}"),
         });
         if let Some(to) = self.to {
             tx["to"] = json!(format!("{to:#x}"));

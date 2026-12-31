@@ -150,6 +150,7 @@ fn providers_at_0(c: (&str, &str)) -> BTreeSet<Series> {
             "eth_call",
             "eth_chainId",
             "eth_getBlockByNumber",
+            "eth_getCode",
             "eth_getLogs",
             "eth_getTransactionByHash",
             "eth_getTransactionReceipt",
@@ -416,39 +417,4 @@ fn the_logs_blooms_misses_are_at_0_where_its_gate_is_set() {
         crate::metrics::logs_bloom_miss("31337");
     });
     assert_eq!(counted.get(&key), Some(&1.0));
-}
-
-/// Spec: SYNC 9 ("Series at 0 from the start": `olobook_push_inconsistencies_total` at 0 for each reason as the task of
-/// a deployment whose chain sets `live.push_empty_blocks` starts, none without it; one counts in it), CONFIG 3.4
-#[test]
-fn the_pushes_inconsistencies_are_at_0_where_they_are_set() {
-    let mut chain = chain();
-    let name = "olobook_push_inconsistencies_total";
-    let at = |exported: &BTreeMap<Series, f64>| -> BTreeMap<String, f64> {
-        (exported.iter())
-            .filter(|((series, _), _)| series == name)
-            .map(|((_, labels), value)| {
-                assert_eq!(labels["chain"], "31337");
-                (labels["reason"].clone(), *value)
-            })
-            .collect()
-    };
-    assert!(at(&rendered(|| deployment(&chain))).is_empty());
-    chain.live.push_empty_blocks = true;
-    let zero = [
-        ("fields", 0.0),
-        ("hash", 0.0),
-        ("header", 0.0),
-        ("logs", 0.0),
-    ];
-    let mut expected: BTreeMap<String, f64> = zero
-        .map(|(reason, value)| (reason.to_owned(), value))
-        .into();
-    assert_eq!(at(&rendered(|| deployment(&chain))), expected);
-    let counted = rendered(|| {
-        deployment(&chain);
-        crate::metrics::push_inconsistent("31337", "logs");
-    });
-    expected.insert("logs".to_owned(), 1.0);
-    assert_eq!(at(&counted), expected);
 }

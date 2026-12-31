@@ -1,4 +1,4 @@
-//! A pushed header's seal (SYNC.md 10.4, "Pushed blocks"): a block's hash is the Keccak-256 of the RLP of its header, so a
+//! A pushed header's seal (SYNC.md 10.4, "Pushed headers"): a block's hash is the Keccak-256 of the RLP of its header, so a
 //! header whose fields give the hash it states is that block's, every field of it, its `logsBloom` included. The fields
 //! are Ethereum's, in the header's order, which Arbitrum Nitro's and the OP Stack's headers have too (Nitro keeps its own
 //! values in `extraData`, `mixHash` and `nonce`); a field of a provider's that is none of them is not hashed.

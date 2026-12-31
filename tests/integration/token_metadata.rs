@@ -8,6 +8,7 @@ use olobook_core::protocol::ids::TokenId;
 use olobook_core::state::{DeploymentState, TokenMetadata};
 use olobook_indexer::apply::apply_blocks;
 use olobook_indexer::fetch::FetchedBlock;
+use olobook_indexer::fetch::plan::Contracts;
 use olobook_indexer::fetch::sizer::RangeSizer;
 use olobook_indexer::pipeline::batch::{self, Committed, Context, Mode, Plan};
 use olobook_indexer::pipeline::chain_reads::{self, BlockTokens, MetadataAt};
@@ -396,6 +397,7 @@ fn context<'a>(
         pool: &h.db.pool,
         rpc: &h.rpc,
         deployment: &h.deployment,
+        contracts: (h.publisher).with_served(|served| Contracts::of(served.state())),
         publisher: &h.publisher,
         cancel: CancellationToken::new(),
         held,
@@ -511,7 +513,8 @@ async fn what_was_read_for_a_token_a_rollback_took_is_dropped() {
         logs: Vec::new(),
         senders: BTreeMap::new(),
     };
-    let applied = apply_blocks(&mut state, &[empty]).unwrap();
+    let sources = state.book().sources().clone();
+    let applied = apply_blocks(&mut state, &[empty], &sources).unwrap();
     let held = (state.book().tokens())
         .find(|(_, token)| token.registered_block == LISTED)
         .map(|(id, token)| Key {

@@ -6,19 +6,20 @@
 
 use alloy_primitives::B256;
 use olobook_core::state::DeploymentState;
+use olobook_indexer::fetch::plan::Contracts;
 use olobook_indexer::fetch::sizer::RangeSizer;
 use olobook_indexer::pipeline::batch::{Context, Deployment};
 use olobook_indexer::pipeline::first_start::{FIRST_EPOCH, Started, from_start};
 use olobook_indexer::pipeline::round::{Pipeline, Step};
 use olobook_indexer::rpc::RpcTransport;
+use olobook_indexer::rpc::agree::Pool;
 use olobook_indexer::store::cursor::CursorStatus;
-use olobook_indexer::store::deployments::StartBlocks;
 use olobook_indexer::verify;
 use olobook_indexer::view::{PublishedView, Publisher};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
-use crate::reads::{config, http, pool};
+use crate::reads::{config, http, pool, sources};
 use crate::support::anvil::{Anvil, Fixture};
 use crate::support::pg::TestDb;
 use crate::support::recording::Shared;
@@ -46,15 +47,17 @@ async fn assert_the_chains<T: RpcTransport>(
     );
 }
 
-/// The deployment's start blocks (tests/acceptance/fixtures/deployment.json).
-pub(crate) fn start_blocks(starts: &Value) -> StartBlocks {
-    let at = |name: &str| starts[name].as_u64();
-    StartBlocks {
-        book: at("book").unwrap(),
-        router: at("router"),
-        broker_factory: at("brokerFactory"),
-        flip_factory: at("flipFactory"),
-    }
+/// The acceptance deployment first-started from its book's deployment block (SYNC.md 7.1).
+pub(crate) async fn first_started<T: RpcTransport>(
+    db: &TestDb,
+    rpc: &Pool<T>,
+    fixture: &Fixture,
+) -> Started {
+    let book_start = fixture.deployment["startBlocks"]["book"].as_u64().unwrap();
+    let deployment = (config(fixture), sources(fixture));
+    from_start(&db.pool, rpc, deployment, book_start)
+        .await
+        .unwrap()
 }
 
 /// Scenario B up to block X (ACCEPTANCE.md 3): A1 to A7, `finalLag` empty blocks, then X with BX.place and BX.take.
@@ -148,17 +151,15 @@ async fn rounds_reach_live_and_roll_a_replaced_tail_block_back() {
     let x = chain_up_to_x(&fixture, &Stepwise::alone(&anvil)).await;
     let recording = Shared::new(http(&anvil.url));
     let rpc = pool(vec![recording.clone()], 1);
-    let starts = start_blocks(&fixture.deployment["startBlocks"]);
-    let started = from_start(&db.pool, &rpc, config(&fixture), &starts)
-        .await
-        .unwrap();
-    let (deployment, publisher) = writer_of(&started, &starts);
+    let started = first_started(&db, &rpc, &fixture).await;
+    let (deployment, publisher) = writer_of(&started);
     let mut subscriber = publisher.subscribe();
     let mut pipeline = Pipeline {
         context: Context {
             pool: &db.pool,
             rpc: &rpc,
             deployment: &deployment,
+            contracts: Contracts::of(&started.state),
             publisher: &publisher,
             cancel: CancellationToken::new(),
             held: Box::leak(Box::new(olobook_indexer::store::Held::new(&db.pool))),
@@ -172,6 +173,7 @@ async fn rounds_reach_live_and_roll_a_replaced_tail_block_back() {
         reconcile_in_backfill: false,
         unavailable: false,
         concurrency: 4,
+        configured: None,
     };
 
     let (state, _) = until_idle(&mut pipeline, started.state).await;
@@ -232,11 +234,8 @@ pub(crate) async fn reference_state_at(
 ) -> DeploymentState {
     let db = TestDb::new().await.unwrap();
     let rpc = pool(vec![http(&anvil.url)], 1);
-    let starts = start_blocks(&fixture.deployment["startBlocks"]);
-    let started = from_start(&db.pool, &rpc, config(fixture), &starts)
-        .await
-        .unwrap();
-    let (deployment, publisher) = writer_of(&started, &starts);
+    let started = first_started(&db, &rpc, fixture).await;
+    let (deployment, publisher) = writer_of(&started);
     let mut sizer = RangeSizer::new(100_000, 100_000);
     let (state, result) = olobook_indexer::pipeline::batch::run_final(
         &db.pool,
@@ -257,8 +256,8 @@ pub(crate) async fn reference_state_at(
     state
 }
 
-/// The writer's deployment and publisher for a first-started deployment.
-pub(crate) fn writer_of(started: &Started, starts: &StartBlocks) -> (Deployment, Publisher) {
+/// The writer's deployment and publisher for a first-started deployment, its cursor the block before the book's.
+pub(crate) fn writer_of(started: &Started) -> (Deployment, Publisher) {
     let cursor = *started.state.book().cursor();
     let view = PublishedView {
         generation: started.row.generation,
@@ -274,7 +273,7 @@ pub(crate) fn writer_of(started: &Started, starts: &StartBlocks) -> (Deployment,
         generation: started.row.generation,
         epoch: FIRST_EPOCH,
         config: *started.state.config(),
-        book_start: starts.book,
+        book_start: cursor.block + 1,
     };
     (
         deployment,

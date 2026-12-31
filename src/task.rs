@@ -17,6 +17,7 @@ use crate::api::state::Served;
 use crate::backoff;
 use crate::clock::{Clock, SystemClock};
 use crate::config::{ChainConfig, ExportConfig, parse_export_at};
+use crate::fetch::plan::Contracts;
 use crate::fetch::sizer::RangeSizer;
 use crate::follow::Following;
 use crate::handover::{ChainTakeover, PreparedChain, first_published, started};
@@ -513,7 +514,7 @@ impl Running<'_> {
     fn pipeline_of<'p>(
         &'p self,
         (deployment, publisher): (&'p Deployment, &'p Arc<Publisher>),
-        (status, unavailable): (CursorStatus, bool),
+        (state, status, unavailable): (&DeploymentState, CursorStatus, bool),
         (held, pending): (&'p crate::store::Held, &'p Pending),
     ) -> Pipeline<'p, HttpTransport> {
         let chain = self.chain;
@@ -522,6 +523,7 @@ impl Running<'_> {
                 pool: self.pool,
                 rpc: self.rpc,
                 deployment,
+                contracts: Contracts::of(state),
                 publisher,
                 cancel: self.cancel.clone(),
                 held,
@@ -537,6 +539,7 @@ impl Running<'_> {
             unavailable,
             // a count of at most 64 (CONFIG.md 4)
             concurrency: usize::try_from(chain.fetch.concurrency).unwrap_or(1),
+            configured: Some(chain.sources()),
         }
     }
 
@@ -576,7 +579,7 @@ impl Running<'_> {
         pending.spawn(Arc::clone(self.rpc), parts.clone());
         let mut pipeline = self.pipeline_of(
             (deployment, publisher),
-            (status, unavailable),
+            (&state, status, unavailable),
             (&held, &pending),
         );
         let path = started((chain, self.handover), &state, seeded.as_deref());
@@ -710,6 +713,7 @@ fn register(
             dep: deployment.dep,
             chain_id: deployment.config.chain_id,
             book: deployment.config.book,
+            book_start: deployment.book_start,
         },
         path: share.path.clone(),
         chain: chain.clone(),

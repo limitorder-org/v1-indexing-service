@@ -43,6 +43,8 @@ pub enum AgreeError {
     Disagreement {
         /// The read.
         read: String,
+        /// Its lowest block was at or below the latest `Fz` when it began.
+        finalized: bool,
     },
     /// One block's logs and a receipt of it refused as too big by so many providers that fewer than `T` are left
     /// (SYNC.md 3.6, "The block is too big").
@@ -94,6 +96,8 @@ struct Health {
     until: Option<Option<Instant>>,
     /// Since when its answers have failed, unix seconds, and how many, with none that did not in between.
     failing: Option<(u64, u32)>,
+    /// Whether an answer of its was judged, failed or not, since the last look (`Pool::ask_the_quiet`).
+    heard: bool,
 }
 
 struct Slot<T> {
@@ -212,6 +216,11 @@ impl<T: RpcTransport> Pool<T> {
         }
     }
 
+    /// `finality` (CONFIG.md 3.4).
+    pub fn finality(&self) -> Finality {
+        self.settings.finality
+    }
+
     /// Labels the providers' metrics with the deployment's chain (SYNC.md 9).
     #[must_use]
     pub fn labeled(mut self, label: &str) -> Self {
@@ -304,6 +313,7 @@ impl<T: RpcTransport> Pool<T> {
         let now = self.clock.unix_now();
         let quarantine = {
             let mut health = slot.health.lock().unwrap_or_else(PoisonError::into_inner);
+            health.heard = true;
             if failed {
                 let (since, count) = health.failing.get_or_insert((now, 0));
                 // a count the quarantine below caps; a clock set back reads as no time passed
@@ -382,6 +392,7 @@ impl<T: RpcTransport> Pool<T> {
         F: for<'a> Fn(&'a Provider<T>) -> BoxFuture<'a, Answer<V>>,
     {
         let name = read.name;
+        let read = self.begun(read);
         let order = self.healthy();
         let threshold = self.settings.threshold.max(1);
         let unavailable = || AgreeError::Unavailable {
@@ -415,21 +426,7 @@ impl<T: RpcTransport> Pool<T> {
                 None => break,
             }
         }
-        let ok = answers.iter().filter(|(_, answer)| answer.is_ok()).count();
-        // SYNC.md 5.3: a token's metadata that no value agrees on counts in no disagreement
-        if read.judges_providers {
-            self.not_failed(name, &answers);
-            if ok >= threshold {
-                crate::metrics::rpc_disagreement(&self.label);
-            }
-        }
-        Err(if ok >= threshold {
-            AgreeError::Disagreement {
-                read: name.to_owned(),
-            }
-        } else {
-            self.unanswered(name, &answers)
-        })
+        Err(self.unagreed(read, &answers))
     }
 
     /// Provider `index`'s answer to `read`, counted for its health as it arrives (SYNC.md 3.2), unless the read's
@@ -519,7 +516,7 @@ impl<T: RpcTransport> Pool<T> {
     }
 
     /// `candidate` as the agreed `Fz`, unless an earlier one is higher (SYNC.md 3.4: `Fz` never moves back).
-    fn never_back(&self, candidate: (u64, B256)) -> (u64, B256) {
+    pub(crate) fn never_back(&self, candidate: (u64, B256)) -> (u64, B256) {
         let mut last = self
             .finalized
             .lock()
@@ -543,8 +540,8 @@ impl<T: RpcTransport> Pool<T> {
             if numbers.len() >= threshold {
                 break;
             }
-            match self.tag_number(index, tag).await {
-                Some(number) => numbers.push((index, number)),
+            match self.tag_block(index, tag).await {
+                Some((number, _)) => numbers.push((index, number)),
                 None => self.answered(index, true, "finalized"),
             }
         }
@@ -558,16 +555,16 @@ impl<T: RpcTransport> Pool<T> {
         self.hash_at(&indices, lowest).await
     }
 
-    /// Provider `index`'s finalized (or safe) block number; its latest less 64 when it does not know the tag (SYNC.md
-    /// 3.4); none when it does not answer.
-    async fn tag_number(&self, index: usize, tag: FinalityTag) -> Option<u64> {
+    /// Provider `index`'s finalized (or safe) block, its number and hash; when it does not know the tag, the number of its
+    /// latest less 64 alone (SYNC.md 3.4); none when it does not answer.
+    async fn tag_block(&self, index: usize, tag: FinalityTag) -> Option<(u64, Option<B256>)> {
         let slot = self.slots.get(index)?;
         let block = match tag {
             FinalityTag::Finalized => BlockTag::Finalized,
             FinalityTag::Safe => BlockTag::Safe,
         };
         match with_retries("eth_getBlockByNumber", || slot.provider.header(block)).await {
-            Ok(Some(header)) => Some(header.number.to::<u64>()),
+            Ok(Some(header)) => Some((header.number.to::<u64>(), Some(header.hash))),
             Err(Attempt::Failed { ref error, .. })
                 if classify("eth_getBlockByNumber", error) == ErrorClass::Fatal =>
             {
@@ -578,7 +575,10 @@ impl<T: RpcTransport> Pool<T> {
                 .ok()
                 .flatten()
                 // a chain younger than 64 blocks has block 0 final
-                .map(|latest| latest.number.to::<u64>().saturating_sub(TAG_FALLBACK_DEPTH))
+                .map(|latest| {
+                    let latest = latest.number.to::<u64>();
+                    (latest.saturating_sub(TAG_FALLBACK_DEPTH), None)
+                })
             }
             Ok(None) | Err(_) => None,
         }
@@ -620,6 +620,7 @@ impl<T: RpcTransport> Pool<T> {
                 crate::metrics::rpc_disagreement(&self.label);
                 AgreeError::Disagreement {
                     read: format!("the hash of finalized block {lowest}"),
+                    finalized: true,
                 }
             }),
         }

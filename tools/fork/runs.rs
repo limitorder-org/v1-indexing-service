@@ -4,7 +4,7 @@
 //! (STATE.md 9.2) against the fork.
 
 use alloy_primitives::B256;
-use olobook_core::state::DeploymentConfig;
+use olobook_core::state::{DeploymentConfig, Sources};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -12,6 +12,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use super::chain::{Deployment, Snapshot};
+use super::contracts;
 use super::dump::{self, HISTORY_TABLES, Rows, STATE_TABLES};
 use super::pg::TestDb;
 
@@ -25,14 +26,11 @@ const READS: [&str; 3] = [
     "tokens.metadata_block",
 ];
 
-/// The deployment's sources as the service's config names them.
+/// The deployment as the service's config names it.
 pub(crate) fn deployment_config(dep: &Deployment) -> DeploymentConfig {
     DeploymentConfig {
         chain_id: dep.chain_id,
         book: dep.book.0,
-        router: Some(dep.router.0),
-        broker_factory: Some(dep.broker_factory.0),
-        flip_factory: Some(dep.flip_factory.0),
     }
 }
 
@@ -52,10 +50,11 @@ pub(crate) enum Way {
 /// quarantine the fork as stale (SYNC.md 3.2) and sync nothing.
 const MAX_HEAD_AGE_SECS: u32 = 3_600;
 
-/// The config of a process on `db` that follows the fork at `rpc` the `way` it says, its API and its metrics each on a
-/// free port; and their URLs. Its live mode reads the finalized block every second.
+/// The config of a process on `db` that lists `sources` and follows the fork at `rpc` the `way` it says, its API and
+/// its metrics each on a free port; and their URLs. Its live mode reads the finalized block every second.
 pub(crate) fn config(
     dep: &Deployment,
+    sources: &Sources,
     rpc: &str,
     db: &TestDb,
     way: Way,
@@ -75,7 +74,7 @@ pub(crate) fn config(
     let providers = format!("rpc_http = [\"{rpc}\"]\n");
     let mut text = format!(
         "[service]\ninstance = \"fork\"\nlisten = \"127.0.0.1:{port}\"\nmetrics = \"127.0.0.1:{metrics}\"\nlog = \"info\"\n\
-         [database]\nurl = \"{url}\"\npool = 4\n\
+         stop_delay_ms = 0\n[database]\nurl = \"{url}\"\npool = 4\n\
          [[chains]]\nchain_id = {}\nname = \"{}\"\n{providers}verify_every_blocks = 0\n\
          max_head_age_secs = {MAX_HEAD_AGE_SECS}\n",
         dep.chain_id, dep.name
@@ -87,16 +86,7 @@ pub(crate) fn config(
             snapshot.url, snapshot.pubkey
         ));
     }
-    for (name, (address, start)) in [
-        ("book", dep.book),
-        ("router", dep.router),
-        ("broker_factory", dep.broker_factory),
-        ("flip_strategy_factory", dep.flip_factory),
-    ] {
-        text.push_str(&format!(
-            "  [chains.{name}]\n  address = \"{address:#x}\"\n  start_block = {start}\n"
-        ));
-    }
+    text.push_str(&contracts::toml_of(dep.book, sources));
     text.push_str("  [chains.live]\n  finalized_poll_ms = 1000\n");
     if let Way::CatchUp = way {
         text.push_str("  max_lag_blocks = 1\n");
@@ -284,6 +274,8 @@ pub(crate) struct Outcome {
     full: B256,
     encoding: Vec<u8>,
     tables: BTreeMap<String, Rows>,
+    /// The routers and factories the state lists.
+    pub(crate) sources: Sources,
 }
 
 pub(crate) async fn outcome(db: &TestDb, config: DeploymentConfig) -> Outcome {
@@ -296,6 +288,7 @@ pub(crate) async fn outcome(db: &TestDb, config: DeploymentConfig) -> Outcome {
         full,
         encoding: dump::without_metadata_blocks(&state, encoding),
         tables: dump::tables(&db.pool, dep, &tables, &READS).await,
+        sources: state.book().sources().clone(),
     }
 }
 

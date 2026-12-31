@@ -70,8 +70,8 @@ FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872
 COPY --from=build /src/target/aarch64-unknown-linux-gnu/release/olobook-indexer /usr/local/bin/olobook-indexer
 # What a deploy compares to tell a rolling release from a rebuild (SYNC.md 7.7): olobook-core's REDUCER_VERSION and the
 # number of rebuild migrations. A test holds them to the code (tests/integration/image.rs).
-LABEL olobook.reducer_version="5" \
-      olobook.rebuild_epoch="1"
+LABEL olobook.reducer_version="7" \
+      olobook.rebuild_epoch="2"
 # What a rebuild's switch reads to tell an image that defers to the stack the switch makes the publishing one (SYNC.md
 # 7.7 step 4): its exports write the published snapshot pointer only while it names their own stack's manifest, or,
 # with publish set, while there is none, and the pointer moves from one stack to another only by publish-stack

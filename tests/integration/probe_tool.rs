@@ -9,6 +9,9 @@ use crate::support::probe_provider::{Behaviour, ProbeProvider, UnknownBlock};
 mod canonical_heads;
 #[path = "../../tools/probe/checks.rs"]
 mod checks;
+#[path = "../../tools/probe/code.rs"]
+mod code;
+mod code_by_hash;
 #[path = "../../tools/deployments.rs"]
 #[expect(
     dead_code,
@@ -29,12 +32,17 @@ mod http;
 mod inputs;
 #[path = "../../tools/probe/mask.rs"]
 mod mask;
+mod pushed_headers;
+#[path = "../../tools/probe/pushes.rs"]
+mod pushes;
 #[path = "../../tools/probe/report.rs"]
 mod report;
 #[path = "../../tools/probe/socket.rs"]
 mod socket;
 mod tags_and_state;
 mod unknown_block;
+#[path = "../../tools/probe/unknown_hash.rs"]
+mod unknown_hash;
 
 use checks::{Deployment, Endpoint};
 use olobook_core::state::DeploymentConfig;
@@ -50,12 +58,10 @@ fn deployment() -> Deployment {
         config: DeploymentConfig {
             chain_id: CHAIN,
             book: alloy_primitives::address!("0x00000000000000000000000000000000000000b0"),
-            router: None,
-            broker_factory: None,
-            flip_factory: None,
         },
         wait: Duration::from_secs(5),
         state_depth: DEPTH,
+        watch: Duration::from_secs(3),
     }
 }
 
@@ -189,7 +195,9 @@ async fn fingerprints_are_side_by_side_and_nothing_secret_is_printed() {
         "eth_chainId",
         "eth_blockNumber",
         "eth_getBlockByNumber",
+        "eth_getLogs",
         "eth_call",
+        "eth_getCode",
         "web3_clientVersion",
         "eth_noSuchMethod",
         "eth_subscribe",

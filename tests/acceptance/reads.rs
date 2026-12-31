@@ -4,9 +4,10 @@
 //! reorg; a provider whose logs differ is outvoted.
 
 use alloy_primitives::{Address, B256};
-use olobook_core::state::DeploymentConfig;
+use olobook_core::state::{DeploymentConfig, Sources};
 use olobook_indexer::clock::SystemClock;
 use olobook_indexer::config::{Finality, FinalityTag};
+use olobook_indexer::fetch::plan::{Contracts, Created};
 use olobook_indexer::fetch::sizer::RangeSizer;
 use olobook_indexer::fetch::{FetchedBlock, Parent, RangeError, Reader};
 use olobook_indexer::rpc::agree::{Pool, Settings};
@@ -19,20 +20,27 @@ use std::time::Duration;
 
 use crate::support::anvil::{Anvil, Fixture, expected, quantity};
 
+fn address(fixture: &Fixture, name: &str) -> Address {
+    fixture.deployment[name].as_str().unwrap().parse().unwrap()
+}
+
+/// The acceptance deployment's chain and book.
 pub(crate) fn config(fixture: &Fixture) -> DeploymentConfig {
-    let address = |name: &str| {
-        fixture.deployment[name]
-            .as_str()
-            .unwrap()
-            .parse::<Address>()
-            .unwrap()
-    };
     DeploymentConfig {
         chain_id: fixture.deployment["chainId"].as_u64().unwrap(),
-        book: address("book"),
-        router: Some(address("router")),
-        broker_factory: Some(address("brokerFactory")),
-        flip_factory: Some(address("flipFactory")),
+        book: address(fixture, "book"),
+    }
+}
+
+/// Its router and factories.
+pub(crate) fn sources(fixture: &Fixture) -> Sources {
+    crate::support::contracts::sources(&fixture.deployment)
+}
+
+fn contracts(fixture: &Fixture) -> Contracts {
+    Contracts {
+        book: config(fixture).book,
+        sources: sources(fixture),
     }
 }
 
@@ -151,18 +159,18 @@ async fn final_and_tail_parts_give_the_oracle_stream() {
     replay_a(&anvil, &fixture).await;
     let head = anvil.head().await;
     let rpc = pool(vec![http(&anvil.url)], 1);
-    let config = config(&fixture);
+    let contracts = contracts(&fixture);
     let book_start = fixture.deployment["startBlocks"]["book"].as_u64().unwrap();
     let reader = Reader {
         pool: &rpc,
-        config: &config,
+        contracts: &contracts,
         book_start,
     };
     let lag = fixture.params["anvil"]["finalLag"].as_u64().unwrap();
     let split = head - lag;
     let mut sizer = RangeSizer::new(5_000, 100_000);
     let final_part = reader
-        .final_part(&mut sizer, &[], book_start, split)
+        .final_part(&mut sizer, &Created::default(), book_start, split)
         .await
         .unwrap();
     let parent = final_part.blocks.last().unwrap();
@@ -204,11 +212,11 @@ async fn final_and_tail_parts_give_the_oracle_stream() {
         .unwrap()
         .parse()
         .unwrap();
-    assert_eq!(
-        final_part.creations,
-        vec![strategy, clone],
-        "Q1's creations, the strategy's first (EVENTS 2.1)"
-    );
+    let created = Created {
+        clones: [clone].into(),
+        strategies: [strategy].into(),
+    };
+    assert_eq!(final_part.creations, created, "Q1's (EVENTS 2.1)");
 }
 
 /// A provider that refuses log ranges wider than `max` blocks, as a node refuses a range too big (SYNC.md 2.5), and
@@ -247,16 +255,21 @@ async fn a_refused_range_is_read_in_parts() {
     };
     replay_a(&anvil, &fixture).await;
     let head = anvil.head().await;
-    let config = config(&fixture);
+    let contracts = contracts(&fixture);
     let book_start = fixture.deployment["startBlocks"]["book"].as_u64().unwrap();
     let whole = pool(vec![http(&anvil.url)], 1);
     let reader = Reader {
         pool: &whole,
-        config: &config,
+        contracts: &contracts,
         book_start,
     };
     let expected = reader
-        .final_part(&mut RangeSizer::new(5_000, 100_000), &[], book_start, head)
+        .final_part(
+            &mut RangeSizer::new(5_000, 100_000),
+            &Created::default(),
+            book_start,
+            head,
+        )
         .await
         .unwrap();
     let smallest = Arc::new(AtomicU64::new(u64::MAX));
@@ -270,12 +283,12 @@ async fn a_refused_range_is_read_in_parts() {
     );
     let reader = Reader {
         pool: &refusing,
-        config: &config,
+        contracts: &contracts,
         book_start,
     };
     let mut sizer = RangeSizer::new(5_000, 100_000);
     let parts = reader
-        .final_part(&mut sizer, &[], book_start, head)
+        .final_part(&mut sizer, &Created::default(), book_start, head)
         .await
         .unwrap();
     // each piece reads its own last block's header, so a few more blocks carry their parent's hash (SYNC 6.3)
@@ -317,11 +330,11 @@ async fn a_replaced_cursor_block_is_a_reorg() {
         .unwrap();
     anvil.reorg(1, &[fixture.step("BX2.place")]).await;
     anvil.mine(1).await;
-    let config = config(&fixture);
+    let contracts = contracts(&fixture);
     let rpc = pool(vec![http(&anvil.url)], 1);
     let reader = Reader {
         pool: &rpc,
-        config: &config,
+        contracts: &contracts,
         book_start: 2,
     };
     let cursor = Parent {
@@ -330,7 +343,10 @@ async fn a_replaced_cursor_block_is_a_reorg() {
         is_cursor: true,
     };
     assert_eq!(
-        reader.tail_part(&[], cursor, x + 1).await.err(),
+        reader
+            .tail_part(&Created::default(), cursor, x + 1)
+            .await
+            .err(),
         Some(RangeError::Reorged { block: x })
     );
     let moved = Parent {
@@ -338,7 +354,7 @@ async fn a_replaced_cursor_block_is_a_reorg() {
         ..cursor
     };
     assert!(matches!(
-        reader.tail_part(&[], moved, x + 1).await,
+        reader.tail_part(&Created::default(), moved, x + 1).await,
         Err(RangeError::Moved(_))
     ));
 }
@@ -388,16 +404,21 @@ async fn a_lying_provider_is_outvoted() {
     };
     replay_a(&anvil, &fixture).await;
     let head = anvil.head().await;
-    let config = config(&fixture);
+    let contracts = contracts(&fixture);
     let book_start = fixture.deployment["startBlocks"]["book"].as_u64().unwrap();
     let honest = pool(vec![http(&anvil.url)], 1);
     let reader = Reader {
         pool: &honest,
-        config: &config,
+        contracts: &contracts,
         book_start,
     };
     let expected = reader
-        .final_part(&mut RangeSizer::new(5_000, 100_000), &[], book_start, head)
+        .final_part(
+            &mut RangeSizer::new(5_000, 100_000),
+            &Created::default(),
+            book_start,
+            head,
+        )
         .await
         .unwrap();
     let mixed = pool(
@@ -412,11 +433,16 @@ async fn a_lying_provider_is_outvoted() {
     );
     let reader = Reader {
         pool: &mixed,
-        config: &config,
+        contracts: &contracts,
         book_start,
     };
     let read = reader
-        .final_part(&mut RangeSizer::new(5_000, 100_000), &[], book_start, head)
+        .final_part(
+            &mut RangeSizer::new(5_000, 100_000),
+            &Created::default(),
+            book_start,
+            head,
+        )
         .await
         .unwrap();
     assert_eq!(read, expected);
@@ -431,9 +457,9 @@ async fn the_one_time_reads_find_the_deployer_and_the_start_parent() {
         return;
     };
     let rpc = pool(vec![http(&anvil.url)], 1);
-    let config = config(&fixture);
+    let contracts = contracts(&fixture);
     let book_start = fixture.deployment["startBlocks"]["book"].as_u64().unwrap();
-    let deployer = olobook_indexer::fetch::once::deployer(&rpc, config.book, book_start)
+    let deployer = olobook_indexer::fetch::once::deployer(&rpc, contracts.book, book_start)
         .await
         .unwrap();
     let d: Address = fixture.deployment["actors"]["D"]

@@ -17,8 +17,8 @@ use super::periphery;
 
 /// `COPY` of `takes` (SCHEMA.md 4.1).
 pub const TAKES: &str = "COPY takes (dep, block_number, log_index, block_time, tx_hash, market_id, version, taker, \
-     owner, is_buy, base, quote, fee, fill_count, first_tick, last_tick, in_from, out_to, flows_known) \
-     FROM STDIN (FORMAT binary)";
+     owner, is_buy, base, quote, fee, fill_count, first_tick, last_tick, in_from, out_to, flows_known, \
+     swap_log_index) FROM STDIN (FORMAT binary)";
 
 /// `COPY` of `fills` (SCHEMA.md 4.2).
 pub const FILLS: &str = "COPY fills (dep, block_number, log_index, sub_index, block_time, market_id, version, kind, \
@@ -45,7 +45,7 @@ pub struct MismatchRow {
     pub block_time: u64,
     /// The batch's first block.
     pub batch_from: u64,
-    /// A registered clone or the router.
+    /// A registered clone or a listed router.
     pub account: alloy_primitives::Address,
     /// The token.
     pub token_id: u32,
@@ -128,6 +128,11 @@ pub async fn write(
     }
     copy(conn, periphery::FLIP_PAIR_EVENTS, buffer).await?;
     let mut buffer = CopyBuffer::new();
+    for row in &rows.swaps {
+        periphery::swap(&mut buffer, dep, row)?;
+    }
+    copy(conn, periphery::SWAPS, buffer).await?;
+    let mut buffer = CopyBuffer::new();
     for row in &rows.anomalies {
         periphery::anomaly(&mut buffer, dep, row)?;
     }
@@ -150,7 +155,7 @@ async fn copy(
 }
 
 fn take(out: &mut CopyBuffer, dep: i16, r: &TakeRow) -> Result<(), StoreError> {
-    out.row(19)
+    out.row(20)
         .i16(dep)?
         .i64(big(r.block_number, "block_number")?)?;
     out.i32(int(r.log_index, "log_index")?)?
@@ -175,6 +180,10 @@ fn take(out: &mut CopyBuffer, dep: i16, r: &TakeRow) -> Result<(), StoreError> {
     };
     match r.flows_known {
         Some(known) => out.bool(known)?,
+        None => out.null(),
+    };
+    match r.swap_log_index {
+        Some(swap) => out.i32(int(swap, "swap_log_index")?)?,
         None => out.null(),
     };
     Ok(())

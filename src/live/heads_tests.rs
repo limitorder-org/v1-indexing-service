@@ -4,6 +4,7 @@ use super::*;
 use crate::rpc::agree::Settings;
 use crate::rpc::{Provider, TransportError};
 use crate::test_support::ManualClock;
+use alloy_primitives::Bloom;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
 use tokio_tungstenite::tungstenite::Message;
@@ -22,9 +23,14 @@ async fn endpoint(heads: Vec<u64>) -> String {
 
 /// A local WebSocket endpoint of chain 56 that sends the headers `heads` once subscribed.
 async fn endpoint_of(heads: Vec<Value>) -> String {
+    closing(heads, std::future::pending()).await
+}
+
+/// [`endpoint_of`], which takes one connection and closes it once `closes`.
+async fn closing(heads: Vec<Value>, closes: impl Future<Output = ()> + Send + 'static) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}", listener.local_addr().unwrap());
-    tokio::spawn(async move {
+    let serve = async move {
         let (stream, _) = listener.accept().await.unwrap();
         let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
         while let Some(Ok(Message::Text(text))) = socket.next().await {
@@ -45,6 +51,12 @@ async fn endpoint_of(heads: Vec<Value>) -> String {
                     socket.send(Message::text(note.to_string())).await.unwrap();
                 }
             }
+        }
+    };
+    tokio::spawn(async move {
+        tokio::select! {
+            () = serve => {}
+            () = closes => {}
         }
     });
     url
@@ -103,6 +115,38 @@ fn chain(rpc_ws: &str) -> ChainConfig {
         .remove(0)
 }
 
+/// Provider 0 of `heads`, which has no WebSocket, taken to have pushed the blocks `numbers`, block `n` hashed `n`; the
+/// trigger's task has looked at its connections by then.
+pub(crate) async fn push(heads: &Heads, numbers: std::ops::RangeInclusive<u8>) {
+    tokio::task::yield_now().await;
+    heads.known.send_modify(|view| {
+        for number in numbers {
+            let head = NewHead {
+                number: u64::from(number),
+                hash: B256::repeat_byte(number),
+                parent_hash: B256::repeat_byte(number - 1),
+                timestamp: 1_000,
+                logs_bloom: None,
+                seal: crate::rpc::seal::Seal::Proven,
+            };
+            let received = Instant::now();
+            view.pushes.entry(0).or_default().push(HeadNotice {
+                provider: 0,
+                head,
+                received,
+            });
+        }
+    });
+}
+
+/// The blocks up to 20 whose push by provider 0 of `heads` stands.
+pub(crate) fn stand(heads: &Heads) -> Vec<u64> {
+    let view = heads.view.borrow();
+    (0..=20)
+        .filter(|number| view.pushes.get(&0).and_then(|p| p.at(*number)).is_some())
+        .collect()
+}
+
 async fn known(heads: &Heads, number: u64) -> HeadsView {
     let mut view = heads.view();
     tokio::time::timeout(
@@ -116,7 +160,7 @@ async fn known(heads: &Heads, number: u64) -> HeadsView {
 }
 
 /// Spec: SYNC 10.3 (each provider's notifications are kept per provider, each number with the hash it named and the
-/// `logsBloom` it gave; the highest number any names is the known head)
+/// header it gave; its latest names the known head)
 #[tokio::test]
 async fn a_providers_head_moves_the_known_head() {
     let url = endpoint(vec![5, 7]).await;
@@ -127,14 +171,72 @@ async fn a_providers_head_moves_the_known_head() {
     let named = |number: u64| view.seen.get(&number).and_then(|by| by.get(&1)).copied();
     // the endpoint names the hash 0x07.. for every number
     let hash = Some(B256::repeat_byte(7));
-    assert_eq!(
-        (view.known, named(5), named(7), view.hash_of(7)),
-        (Some(7), hash, hash, hash)
+    assert_eq!((view.known, named(5), named(7)), (Some(7), hash, hash));
+    let pushed = view.pushes.get(&1).and_then(|pushes| pushes.at(7)).unwrap();
+    assert_eq!(pushed.head.logs_bloom, Some(NOTIFIED_BLOOM));
+    assert_eq!(view.connected, BTreeSet::from([1]));
+    cancel.cancel();
+}
+
+/// Spec: SYNC 10.4 ("Pushed headers": the end of a provider's connection ends its pushes, and no other's), 10.3 (the
+/// hashes it named are kept)
+#[tokio::test]
+async fn the_pushes_of_a_connection_that_ended_stand_no_longer() {
+    let (close, closed) = tokio::sync::oneshot::channel();
+    let head = |hash: u8| {
+        json!({ "number": "0x7", "hash": B256::repeat_byte(hash), "parentHash": B256::repeat_byte(6),
+                "timestamp": "0x64" })
+    };
+    let one = closing(vec![head(7)], async { closed.await.unwrap() }).await;
+    let other = endpoint_of(vec![head(8)]).await;
+    let cancel = CancellationToken::new();
+    let rpc = pool(Vec::new(), 1);
+    let heads = spawn(rpc, &chain(&format!("[\"{one}\", \"{other}\"]")), &cancel);
+    let mut view = heads.view();
+    let mut pushed_by = async |providers: &[usize]| {
+        let same = |view: &HeadsView| view.pushes.keys().eq(providers);
+        let seen = view.wait_for(same);
+        let seen = tokio::time::timeout(Duration::from_secs(10), seen).await;
+        seen.expect("in time").unwrap().clone()
+    };
+    pushed_by(&[0, 1]).await;
+    close.send(()).unwrap();
+    let after = pushed_by(&[1]).await;
+    assert_eq!(after.connected, BTreeSet::from([1]));
+    let named = [(0, B256::repeat_byte(7)), (1, B256::repeat_byte(8))];
+    assert_eq!(after.seen.get(&7), Some(&BTreeMap::from(named)));
+    cancel.cancel();
+}
+
+/// Spec: SYNC 4.3 step 5, 10.4 ("Pushed headers": a rollback to `Y` ends every provider's pushes above `Y`)
+#[tokio::test]
+async fn a_rollback_ends_every_providers_pushes_above_its_target() {
+    let head = |number: u8| {
+        json!({ "number": format!("{number:#x}"), "hash": B256::repeat_byte(number),
+                "parentHash": B256::repeat_byte(number - 1), "timestamp": "0x64" })
+    };
+    let urls = [
+        endpoint_of(vec![head(5), head(6), head(7)]).await,
+        endpoint_of(vec![head(6), head(7)]).await,
+    ];
+    let cancel = CancellationToken::new();
+    let rpc = pool(Vec::new(), 1);
+    let heads = spawn(rpc, &chain(&format!("{urls:?}")), &cancel);
+    let stand = |view: &HeadsView, number: u64| {
+        let at = |pushes: &Pushes| pushes.at(number).is_some();
+        (view.pushes.values().filter(|pushes| at(pushes))).count()
+    };
+    let mut view = heads.view();
+    let both = view.wait_for(|view| stand(view, 7) == 2);
+    drop(
+        tokio::time::timeout(Duration::from_secs(10), both)
+            .await
+            .expect("in time"),
     );
-    assert_eq!(
-        (view.bloom_by(1, 7), view.bloom_of(7)),
-        (Some(NOTIFIED_BLOOM), Some(NOTIFIED_BLOOM))
-    );
+    heads.rolled_back(5);
+    let after = heads.view().borrow().clone();
+    assert_eq!([5, 6, 7].map(|number| stand(&after, number)), [1, 0, 0]);
+    assert_eq!(after.known, Some(7), "still the known head");
     cancel.cancel();
 }
 
@@ -252,6 +354,32 @@ async fn a_head_poll_in_flight_ends_at_the_shutdown() {
     }
 }
 
+/// Spec: SYNC 10.3 (No WebSocket: a notification ends the head poll's read in flight, however long a provider takes for
+/// it)
+#[tokio::test]
+async fn a_push_does_not_wait_for_a_head_poll_in_flight() {
+    let asked = Arc::new(tokio::sync::Notify::new());
+    let settings = Settings {
+        threshold: 1,
+        quarantine: Duration::from_secs(60),
+        max_head_age: 30,
+        max_head_lag: 20,
+        finality: crate::config::Finality::Tag(crate::config::FinalityTag::Finalized),
+    };
+    let rpc = Arc::new(Pool::new(
+        vec![Provider::new(0, Hanging(Arc::clone(&asked)))],
+        settings,
+        Arc::new(ManualClock::new_for_test(1_000)),
+    ));
+    let cancel = CancellationToken::new();
+    let url = endpoint(vec![12]).await;
+    let heads = spawn(rpc, &chain(&format!("[\"{url}\", \"\"]")), &cancel);
+    heads.poll_while_live(true);
+    asked.notified().await;
+    known(&heads, 12).await;
+    cancel.cancel();
+}
+
 /// Spec: SYNC 10.1, 10.3 (at an entry into the live mode a known head more than `live.max_lag_blocks` above the round's
 /// head is set back to it, the first notices above it forgotten; one within reach stays), 9
 #[tokio::test]
@@ -288,8 +416,95 @@ async fn a_known_head_far_above_the_rounds_is_set_back() {
     cancel.cancel();
 }
 
-/// Spec: SYNC 10.4 (Hedged asks: a provider has named `N` when its own notifications named `N` or a higher number; a
-/// provider that named a hash for `N` is asked with its own)
+/// The head trigger's notices alone, with neither connections nor providers.
+fn follow() -> Follow<Latest> {
+    Follow {
+        rpc: pool(Vec::new(), 1),
+        label: "none".to_owned(),
+        view: Arc::new(watch::channel(HeadsView::default()).0),
+        wake: Arc::default(),
+    }
+}
+
+/// `provider` pushes block `number`.
+fn pushes(follow: &Follow<Latest>, provider: usize, number: u64) -> Option<u64> {
+    follow.notice(HeadNotice {
+        provider,
+        head: NewHead {
+            number,
+            hash: B256::repeat_byte(1),
+            parent_hash: B256::ZERO,
+            timestamp: 1_000,
+            logs_bloom: None,
+            seal: crate::rpc::seal::Seal::Lacking,
+        },
+        received: Instant::now(),
+    });
+    follow.view.borrow().known
+}
+
+/// Spec: SYNC 10.3 (The known head: the highest of the providers' heads, each the number its latest notification names:
+/// it falls once they all have moved to a lower one, after a reorg; a rollback, which ends their pushes, leaves it),
+/// 10.1 (one set back at an entry into the live mode forgets the provider that named it)
+#[test]
+fn the_known_head_is_the_highest_of_the_providers_heads() {
+    let follow = follow();
+    let named = |provider, number| pushes(&follow, provider, number);
+    assert_eq!([named(0, 7), named(1, 6), named(1, 7)], [Some(7); 3]);
+    assert_eq!(named(0, 6), Some(7), "provider 1 is still there");
+    assert_eq!(named(1, 6), Some(6), "both are on the lower head");
+    assert_eq!([named(0, 7), named(1, 5)], [Some(7); 2]);
+
+    let heads = Heads {
+        view: follow.view.subscribe(),
+        known: Arc::clone(&follow.view),
+        label: "none".to_owned(),
+        wake: Arc::default(),
+        polling: Arc::new(watch::channel(false).0),
+    };
+    heads.rolled_back(4);
+    assert_eq!(named(1, 6), Some(7), "0's head, though its push has ended");
+    assert_eq!(named(0, 1_000), Some(1_000));
+    heads.reset_known(7, 5);
+    assert_eq!(heads.view().borrow().known, Some(7));
+    assert_eq!(named(1, 8), Some(8), "0's number no longer counts");
+}
+
+/// Spec: SYNC 10.3 (No WebSocket: a WebSocket that is connected and has named no head yet leaves the head to the poll,
+/// for one may have come before its subscription; the poll ends with the first head it names)
+#[tokio::test]
+async fn the_poll_goes_on_until_a_websocket_names_a_head() {
+    let at_9 = || {
+        let latest = Latest {
+            latest: 9,
+            hash: 9,
+            time: 1_000,
+        };
+        pool(vec![latest], 1)
+    };
+    let cancel = CancellationToken::new();
+    let silent = endpoint(Vec::new()).await;
+    let heads = spawn(at_9(), &chain(&format!("[\"{silent}\", \"\"]")), &cancel);
+    let mut view = heads.view();
+    let up = view.wait_for(|view| !view.connected.is_empty());
+    drop(
+        tokio::time::timeout(Duration::from_secs(10), up)
+            .await
+            .expect("up"),
+    );
+    heads.poll_while_live(true);
+    known(&heads, 9).await;
+
+    let naming = endpoint(vec![12]).await;
+    let heads = spawn(at_9(), &chain(&format!("[\"{naming}\", \"\"]")), &cancel);
+    known(&heads, 12).await;
+    heads.poll_while_live(true);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(heads.view().borrow().known, Some(12), "no poll's");
+    cancel.cancel();
+}
+
+/// Spec: SYNC 10.4 (Hedged asks: a provider has named `N` when its own notifications named `N` or a higher number)
 #[test]
 fn a_provider_has_named_a_block_at_or_below_its_own_heads() {
     let (h100, h101) = (B256::repeat_byte(0x64), B256::repeat_byte(0x65));
@@ -308,88 +523,5 @@ fn a_provider_has_named_a_block_at_or_below_its_own_heads() {
         ]
         .map(|(provider, number)| view.has_named(provider, number)),
         [true, true, false, true, true, false, false]
-    );
-    assert_eq!(
-        (
-            view.hash_by(0, 100),
-            view.hash_by(1, 100),
-            view.hash_by(1, 101)
-        ),
-        (Some(h100), None, Some(h101))
-    );
-}
-
-/// Robinhood Chain's head the fixture holds (tests/fixtures/pushed-heads), its number.
-fn real_head() -> (Value, u64) {
-    let text = include_str!("../../tests/fixtures/pushed-heads/robinhood.json");
-    let head: Value = serde_json::from_str(text).unwrap();
-    let number = NewHead::parse(&head).unwrap().number;
-    (head, number)
-}
-
-/// What providers 0 and 1 pushing `heads` count of `olobook_push_inconsistencies_total` on chain 56, and whether its
-/// blocks are still taken from pushes, with `live.push_empty_blocks` `on`.
-fn inconsistencies(heads: [Vec<Value>; 2], number: u64, on: bool) -> (Vec<String>, bool) {
-    let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
-    let handle = recorder.handle();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    metrics::with_local_recorder(&recorder, || {
-        runtime.block_on(async {
-            let [a, b] = heads;
-            let urls = (endpoint_of(a).await, endpoint_of(b).await);
-            let mut chain = chain(&format!("[\"{}\", \"{}\"]", urls.0, urls.1));
-            chain.live.push_empty_blocks = on;
-            let cancel = CancellationToken::new();
-            let trigger = spawn(pool(Vec::new(), 1), &chain, &cancel);
-            let mut view = trigger.view();
-            let both = view.wait_for(|view| {
-                let pushed = view.pushed.get(&number);
-                pushed.is_some_and(|pushed| pushed.len() == 2)
-            });
-            let in_time = tokio::time::timeout(Duration::from_secs(10), both).await;
-            drop(in_time.expect("both pushes in time").unwrap());
-            cancel.cancel();
-        });
-    });
-    let rendered = handle.render();
-    let lines = (rendered.lines())
-        .filter(|line| line.starts_with("olobook_push_inconsistencies_total"))
-        .map(ToOwned::to_owned)
-        .collect();
-    (lines, Pushes::of(56, true).unwrap().active())
-}
-
-/// Spec: SYNC 10.4 ("Pushed blocks": a pushed header whose fields do not give the hash it states is inconsistent: the
-/// chain's blocks are taken from pushes no more; counted once, 9); the header Robinhood Chain's own
-#[test]
-fn an_inconsistent_push_turns_the_chains_pushes_off() {
-    let (real, number) = real_head();
-    let mut zeroed = real.clone();
-    zeroed["logsBloom"] = json!(Bloom::ZERO);
-    assert_eq!(
-        inconsistencies([vec![real.clone()], vec![zeroed.clone()]], number, false),
-        (Vec::new(), true),
-        "without live.push_empty_blocks"
-    );
-    let counted = "olobook_push_inconsistencies_total{chain=\"56\",reason=\"hash\"} 1".to_owned();
-    assert_eq!(
-        inconsistencies([vec![real], vec![zeroed.clone(), zeroed]], number, true),
-        (vec![counted], false)
-    );
-}
-
-/// Spec: SYNC 10.4 ("Pushed blocks": providers that name different hashes at one number, a reorg, are not inconsistent)
-#[test]
-fn a_reorg_among_the_pushes_is_not_inconsistent() {
-    let (real, number) = real_head();
-    let mut other = real.clone();
-    other["hash"] = json!(B256::repeat_byte(0xf0));
-    other["stateRoot"] = Value::Null;
-    assert_eq!(
-        inconsistencies([vec![real], vec![other]], number, true),
-        (Vec::new(), true)
     );
 }

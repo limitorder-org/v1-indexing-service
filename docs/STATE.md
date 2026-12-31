@@ -35,17 +35,31 @@ pub struct Ordinal { pub block: u64, pub log_index: u32, pub sub_index: u32 }
 pub struct BookState {
     pub chain_id: u64,
     pub book: Address,
+    pub sources: Sources,                                              // the periphery contracts read and applied
     pub settings: BookSettings,
     pub pair_defaults: BTreeMap<(Address, Address), PairDefaults>,   // (token0, token1), token0 < token1
     pub tokens: BTreeMap<u32, Token>,                                  // by token id
     pub token_ids: HashMap<Address, u32>,                              // inverse of `tokens`, never iterated or encoded (8.1)
     pub markets: BTreeMap<u32, Market>,                                // by market id
     pub fee_pots: BTreeMap<u32, U256>,                                 // by quote token id; a pot of 0 has no entry (8.1)
-    pub brokers: BTreeMap<Address, Broker>,                            // registered clones (EVENTS.md 2.1); empty without the Broker source
+    pub brokers: BTreeMap<Address, Broker>,                            // registered clones (EVENTS.md 2.1); empty without a BrokerFactory
     pub strategies: BTreeMap<Address, FlipStrategy>,                   // by strategy address
     pub pairs: BTreeMap<(Address, u32), FlipPair>,                     // (strategy, pair id): the live pairs, across a move's versions (EVENTS.md 5.6)
     pub bindings: BTreeMap<(Address, u32, u16, u32), u32>,             // (strategy, market id, version, pos) -> pair id: legPairOf (EVENTS.md 5.6)
     pub cursor: Cursor,
+}
+
+/// The optional sources (EVENTS.md 1.1), in the configuration's order, the last of a list the current one (CONFIG.md
+/// 5). They change only at the beginning of a block (EVENTS.md 8, "The sources").
+pub struct Sources {
+    pub routers: Vec<Address>,
+    pub broker_factories: Vec<Address>,
+    pub flip_factories: Vec<FlipFactory>,   // the FlipStrategyFactories
+}
+
+pub struct FlipFactory {
+    pub address: Address,
+    pub broker_factory: Address,       // the BrokerFactory whose clones it serves
 }
 
 pub struct BookSettings {
@@ -132,6 +146,7 @@ pub struct PoolOrder {                 // the columns of pool_orders (SCHEMA.md 
     pub created_tx: B256,
     pub created_time: u64,
     pub closed: Option<(Ordinal, u64)>,   // the ending log's position (sub_index 0) and time (EVENTS.md 1.8)
+    pub pair: Option<(Address, u32)>,  // (strategy, pair id): the pair it was placed for (EVENTS.md 5.6), never changed
 }
 
 pub struct FillRef {
@@ -189,12 +204,12 @@ pub struct Broker {
     pub clone: Address,
     pub owner: Address,
     pub paused: bool,
-    pub strategy: Option<Address>,
     pub home_market_id: Option<u32>,
     pub home_tick: Option<u32>,         // the home-setting record's placed tick (EVENTS.md 7.5)
     pub unknown_transfers: u32,         // broker_transfers rows with attributed = false (EVENTS.md 7.4)
     pub created_block: u64,
     pub created_time: u64,
+    pub factory: Address,               // the BrokerFactory whose BrokerCreated registered it (EVENTS.md 2.1)
     pub delegates: BTreeMap<Address, Delegate>,
     pub hosting: BTreeMap<u32, HostingTotal>,   // hosting_totals, by token id (ALGORITHMS.md 11.2)
 }
@@ -219,13 +234,14 @@ pub struct Inflow { pub remaining: U256, pub set: bool }
 
 pub struct FlipStrategy {
     pub strategy: Address,
-    pub broker: Address,               // a registered clone (EVENTS.md 5.5)
+    pub broker: Address,               // a registered clone (EVENTS.md 5.5), which may have several strategies
     pub owner: Address,
     pub enabled: bool,                 // the policy (EVENTS.md 5.6)
     pub min_eligible_filled: U256,
     pub retired_flips: u64,            // the flips of its cancelled pairs, and their round trips, each pair's at its
     pub retired_round_trips: u64,      // PairCancelled (ALGORITHMS.md 11.4)
     pub created_block: u64,
+    pub factory: Address,              // the FlipStrategyFactory whose StrategyCreated registered it (EVENTS.md 2.1)
 }
 
 pub struct FlipPair {                  // EVENTS.md 5.6; BROKER_HOSTING "FlipStrategy"
@@ -303,6 +319,11 @@ Kept by the reducer incrementally, never persisted (rebuilt at load, 7):
 - **Owner index**: `HashMap<Address, BTreeSet<OrderRef>>` from owner to its live records (for the hourly values and the
   account reads that the follower serves from memory).
 - **Crossing index per market**: the resting tops and the crossing orders by tick (5.2).
+- **Strategies per clone**: a clone's strategies, by address.
+- **Filled pairs per market**: the live pairs whose position for a leg holds a record on that leg's side, at its tick,
+  with `unclaimed > 0`, each by the side and tick of its other leg, the one a flip would grow; at one tick by strategy,
+  then pair id. Every pair with a flip-pending leg is among them (ALGORITHMS.md 7.3). Whether a leg is flip-pending is
+  judged when it is read, since that also depends on the clone, the strategy's seat and the time.
 
 ## 4. Windows
 
@@ -365,13 +386,12 @@ row per incarnation), so each has its own list, and both are filled by the same 
 window); a version (without its warm ranges, positions and slots); a warm range list of a version; a position's record
 (by market, version, pos: the latest incarnation, whatever its number); a batch slot (by market, version, maker, slot,
 with its `orders`); a fee pot; a broker (without delegates and Hosting totals); a delegate; a Hosting total (by clone
-and token); a strategy; a flip pair; a leg binding; an account (`DeploymentState.accounts`); an hourly value
-(`DeploymentState.hourly`). 6.2 gives
-each kind's key and value. A change is `(entity key, previous value or Absent)`, recorded the first time the entity
-changes in the block. `Absent` is an entity that does not exist: a fee pot of 0, a pair default with neither part set
-and an hourly value of 0 do not exist (8.1), nor does an empty warm range list (9.1). A position whose
-incarnation 1 ended in an earlier block and that gets incarnation 2, then 3, in this block records one change: its
-previous value, incarnation 1's record.
+and token); a strategy; a flip pair; a leg binding; the sources, one entity whole; an account
+(`DeploymentState.accounts`); an hourly value (`DeploymentState.hourly`). 6.2 gives each kind's key and value. A change
+is `(entity key, previous value or Absent)`, recorded the first time the entity changes in the block. `Absent` is an
+entity that does not exist: a fee pot of 0, a pair default with neither part set and an hourly value of 0 do not exist
+(8.1), nor does an empty warm range list (9.1). A position whose incarnation 1 ended in an earlier block and that gets
+incarnation 2, then 3, in this block records one change: its previous value, incarnation 1's record.
 
 **Database rows.** A row change is `(table, full primary key, previous row or Absent)`, recorded the first time that
 physical row is written in the block (insert, update or delete), for every current-state table of SCHEMA.md 3 and
@@ -381,7 +401,9 @@ block too (it ended in it), `(pool_orders, (m, v, pos, 1), its previous row)`. T
 every row a block writes is the image of a memory entity before or after one of its changes, or, for a batch call that
 ends an index's record and rests a new incarnation there in the same log (EVENTS.md 4.12), the ended old record, whose
 previous row is the slot's record before the call. No other older incarnation is written, and no read of the database
-is needed. History tables are not listed: their rows are deleted by block number (6.3).
+is needed. The sources are one entity with a row for each entry of their lists: a change of them writes, by `(role,
+place)` ascending, each row that differs from the one before it. History tables are not listed: their rows are deleted
+by block number (6.3).
 
 **Take windows.** Per market whose window changed in the block: the number of takes appended, every take dropped from
 the front (in order), and the previous `before`.
@@ -433,6 +455,7 @@ UndoRecord {
 | 15 | Hosting total | `(Address clone, u32 token id)` | `HostingTotal` |
 | 16 | flip pair | `(Address strategy, u32 pair id)` | `FlipPair` |
 | 17 | leg binding | `(Address strategy, u32 market id, u16 version, u32 pos)` | `u32` pair id |
+| 18 | sources | none (0 bytes) | `Sources` |
 
 A type "without" some fields is its other fields, in the order section 2 declares them.
 
@@ -450,6 +473,7 @@ A type "without" some fields is its other fields, in the order section 2 declare
 | 8 | `batch_slots` | | 16 | `hosting_totals` |
 | | | | 17 | `flip_pairs` |
 | | | | 18 | `flip_leg_bindings` |
+| | | | 19 | `sources` |
 
 `primary_key` is the table's primary key columns and `previous_row` all its columns, each in DDL order, `dep` left
 out, each column encoded (8.1) as:
@@ -461,7 +485,7 @@ out, each column encoded (8.1) as:
 | `numeric(78,0)` | `U256` |
 | `numeric(20,0)` | `u64` |
 | `numeric` (`svt_walk_quote_num`) | `BigUint` |
-| `bigint`, `integer`, `smallint` | the integer type of the section 2 field the column holds: `u64` for a block number, `u32` for a log or sub index, `u16` for a version or a slot, `u8` for q, `idx`, `decimals` and an enumeration's code (SCHEMA.md 1.3); `warm_ranges.n` is `u64`, `svt_walk_quote_exp` `u32` |
+| `bigint`, `integer`, `smallint` | the integer type of the section 2 field the column holds: `u64` for a block number, `u32` for a log or sub index, `u16` for a version or a slot, `u8` for q, `idx`, `decimals` and an enumeration's code (SCHEMA.md 1.3, `sources.role` among them); `warm_ranges.n` is `u64`, `svt_walk_quote_exp`, `sources.place` and `pool_orders.pair_id` `u32` |
 | `boolean` | `bool` |
 | `text` | `String` |
 | `timestamptz` | `u64`, unix seconds |
@@ -497,7 +521,8 @@ list from its last entry to its first:
 
 The writer (and `verify`) loads a deployment's state from the database at its cursor:
 
-1. `chain_cursor` → `Cursor`; `book_settings`, `pair_defaults`, `tokens`, `markets`, `market_versions`, `warm_ranges`
+1. `chain_cursor` → `Cursor`; `sources` (each role's rows in `ORDER BY place`: the list's order, 2) →
+   `BookState.sources`; `book_settings`, `pair_defaults`, `tokens`, `markets`, `market_versions`, `warm_ranges`
    (each version's in `ORDER BY block_number, log_index, from_pos`: the list's order, 2),
    `fee_pots`, `brokers`, `broker_delegates`, `hosting_totals`, `flip_strategies`, `flip_pairs`,
    `flip_leg_bindings` → their types; `book_accounts` →
@@ -547,6 +572,14 @@ Every value has exactly one encoding:
 | a tuple `(A, B, …)` | each element in order, nothing before or between them |
 | enums | `u8`, the codes of SCHEMA.md 1.3 (`VersionCause` 0 listing, 1 fee, 2 share) |
 | a struct | its fields in the order section 2 declares them |
+
+Three values of these rules, written out (`‖` joins bytes; an address is its 20 bytes):
+
+| Value | Encoding |
+| --- | --- |
+| `Sources` of the routers `R1`, `R2`, the BrokerFactory `B1` and the FlipStrategyFactory `F1` that serves it | `00000002 ‖ R1 ‖ R2 ‖ 00000001 ‖ B1 ‖ 00000001 ‖ F1 ‖ B1` (112 bytes) |
+| `Sources` with no source | `00000000 ‖ 00000000 ‖ 00000000` |
+| `PoolOrder.pair`, of the strategy `S` and pair 7; none | `01 ‖ S ‖ 00000007`; `00` |
 
 `Ordinal` is `u64, u32, u32`. Floating point never appears. `BookState.token_ids` is not encoded: it is the inverse
 of `tokens`, and a decoder rebuilds it from them.
@@ -673,10 +706,8 @@ rewritten in place and is where every import starts (8.3).
 ### 8.3 Import
 
 1. read `latest.json`; check its signature with `snapshot_pubkey`, its `format` and `reducerVersion` (equal to this
-   build's), its `chainId` and `book`, and every entry of its `sources` (equal to the config's: each optional source
-   configured with the same address and start block, or absent on both sides; a snapshot built without a source the
-   config has, or with one it lacks, is refused, since its clone registry, strategies, pairs, Hosting totals and
-   carries would not match);
+   build's), its `chainId` and `book`, and the book's entry of its `sources` (equal to the config's address and start
+   block). The snapshot's state holds the other sources, which need not be the config's (SYNC.md 7.9);
 2. download the snapshot, the manifest's `object` key under the manifest URL's prefix before `<chainId>/<book>/` (the
    bucket's root, or the distribution in front of it), and check its size and SHA-256;
 3. read the agreed header of block `block` from the chain and check its hash against the manifest's;
@@ -736,12 +767,7 @@ carries read at its block.
   "blockHash": "0x…",
   "blockTime": 1700092800,
   "stateHash": "0x…",
-  "sources": {
-    "book":           { "address": "0x11111111…", "startBlock": 1000000 },
-    "router":         { "address": "0x22222222…", "startBlock": 1000100 },
-    "brokerFactory":  { "address": "0x33333333…", "startBlock": 1000200 },
-    "flipFactory":    { "address": "0x44444444…", "startBlock": 1000300 }
-  },
+  "sources": { "book": { "address": "0x11111111…", "startBlock": 1000000 } },
   "historyFrom": { "block": 1000000, "time": 1699600000 },
   "stack": "r7-e1-a",
   "object": "56/0x1111…/stacks/r7-e1-a/snapshots/2000000-0x<blockHash>-0x<sha256>.snap.zst",
@@ -754,12 +780,11 @@ carries read at its block.
 
 `stack` is the stack that made it (CONFIG.md 3.3). `object` is the immutable object of 8.2 step 4 (its name holds the
 block, the block hash and the content's SHA-256).
-`sources` names every configured source of the deployment that made the snapshot (an unconfigured one is absent);
-`historyFrom` is that deployment's coverage (SCHEMA.md 2.1), so the carries are known to cover everything before it.
-`signature` is the KMS key's ECDSA P-256 signature (DER, hex) over the SHA-256 of the manifest's canonical JSON without
-the `signature` member (keys sorted, no whitespace, RFC 8785). RFC 8785 writes a number as an IEEE 754 double, so
-every number in the manifest is an integer of at most 2^53 − 1; a manifest with a larger one is neither signed nor
-accepted.
+`sources` names the book and its start block; `historyFrom` is the exporting deployment's coverage (SCHEMA.md 2.1), so
+the carries are known to cover everything before it. `signature` is the KMS key's ECDSA P-256 signature (DER, hex) over
+the SHA-256 of the manifest's canonical JSON without the `signature` member (keys sorted, no whitespace, RFC 8785). RFC
+8785 writes a number as an IEEE 754 double, so every number in the manifest is an integer of at most 2^53 − 1; a
+manifest with a larger one is neither signed nor accepted.
 
 ### 8.6 History coverage and carries
 
@@ -767,13 +792,10 @@ A deployment imported at block S has no history rows at or before S. Every numbe
 
 | Kind | Examples | After an import |
 | --- | --- | --- |
-| **State** | the book, order records (their lifetime totals included: filled, claimed, proceeds, rebates paid), Saved vs taking references, balances, Broker and strategy state, a strategy's live pairs and the counts of its cancelled ones (so its flips and round trips), a Hosting's deposit and withdrawal totals and their values (`hosting_totals`), take windows, hourly values | complete: in the snapshot |
+| **State** | the book, the sources, order records (their lifetime totals included: filled, claimed, proceeds, rebates paid; and the pair each was placed for), Saved vs taking references, balances, Broker and strategy state, a strategy's live pairs and the counts of its cancelled ones (so its flips and round trips), a Hosting's deposit and withdrawal totals and their values (`hosting_totals`), take windows, hourly values | complete: in the snapshot |
 | **Lifetime sums over history** | whether a clone's money ever failed to add up (ALGORITHMS.md 11.3) | complete: the snapshot's carry (`mismatch_carry`) plus the rows after S |
 | **History lists and windows over history** | takes, fills, History rows, claims and cancels, batch calls, swaps, transfers listed one by one, closed orders' rows, a pair's hosting and updates (`flip_pair_events`); the 24-hour rebate, its 15-minute cells, Saved vs taking of the last 24 hours, APR | partial until they reach past S: lists start at `history_from_block`; a 24-hour number is complete only when `history_from_time ≤ now − 86,400` |
 | **Sums over every order record** | the rebates an owner's records were ever paid (ALGORITHMS.md 6, lifetime paid) | unknown: the records that ended before S are not held, and no carry stands in for them; `deployments.imported_block` marks the import (SCHEMA.md 2.1) |
-
-An order's pair (EVENTS.md 5.6, "An order's pair") is read from `flip_pair_events` and `flips`, which hold nothing at or
-before S: an order created up to S (`deployments.imported_block`) has the live pair whose leg it is, else none.
 
 The API never reports a partial number as complete: every response carries the coverage (`meta.historyFrom`, API.md
 1.3), and a 24-hour number whose window starts before `history_from_time` is null with the reason (API.md 6.4,
@@ -791,7 +813,7 @@ The terms of a version's warm ranges (tags 5 and 31) cover its whole list, so a 
 once, at its end, however many ranges it adds.
 
 - **book hash**: the terms of tags 0 to 9, what the chain itself holds (OI 5.1);
-- **full hash**: the terms of tags 0 to 9 and 20 to 35, everything else the state holds added.
+- **full hash**: the terms of tags 0 to 9 and 20 to 36, everything else the state holds added.
 
 | Tag | Entity | Key | Value | In |
 | --- | --- | --- | --- | --- |
@@ -821,8 +843,9 @@ once, at its end, however many ranges it adds.
 | 33 | account (`DeploymentState.accounts`) | `(Address owner, u32 token id)` | `u64`, `touched_block` | full |
 | 34 | flip pair | `(Address strategy, u32 pair id)` | `FlipPair` | full |
 | 35 | leg binding | `(Address strategy, u32 market id, u16 version, u32 pos)` | `u32` pair id | full |
+| 36 | sources | none | `Sources` | full |
 
-Which entities have a term: tags 0 and 9, always one; 2 and 30, each token; 3 and 28, each market; 4 and 29, each
+Which entities have a term: tags 0, 9 and 36, always one; 2 and 30, each token; 3 and 28, each market; 4 and 29, each
 version; 5 and 31, each version with at least one warm range; 6 and 20, each position with a record (a position only
 warmed has none: its USED bit is in tag 5); 7 and 21, each slot; 8, each fee pot (never 0, 8.1); 1, each pair default;
 22 to 24 and 26, each broker, delegate, strategy and Hosting total; 25, each take of a take window; 27, each window with

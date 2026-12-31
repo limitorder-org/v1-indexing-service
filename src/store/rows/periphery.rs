@@ -1,10 +1,11 @@
-//! The history rows of the periphery and of batch calls (SCHEMA.md 4.4, 4.6, 4.7, 4.9): `batch_updates`,
-//! `broker_transfers`, `flips`, `flip_pair_events` and `anomalies`, each by binary `COPY` (CONTRIBUTING.md R32).
+//! The history rows of the periphery and of batch calls (SCHEMA.md 4.4, 4.6, 4.7, 4.9, 4.10): `batch_updates`,
+//! `broker_transfers`, `flips`, `flip_pair_events`, `swaps` and `anomalies`, each by binary `COPY` (CONTRIBUTING.md
+//! R32).
 
 use olobook_core::protocol::batch_word::BatchKind;
 use olobook_core::state::rows::{
     AnomalyRow, BatchUpdateRow, BrokerTransferRow, FlipPairEventRow, FlipRow, PairEventKind,
-    TransferDirection,
+    SwapRow, SwapSide, TransferDirection,
 };
 
 use crate::store::StoreError;
@@ -29,6 +30,11 @@ pub const FLIPS: &str = "COPY flips (dep, block_number, log_index, block_time, t
 pub const FLIP_PAIR_EVENTS: &str = "COPY flip_pair_events (dep, block_number, log_index, block_time, tx_hash, \
      strategy, clone, owner, pair_id, kind, market_id, version, bid_pos, ask_pos, bid_tick, ask_tick, bid_amount, \
      ask_amount) FROM STDIN (FORMAT binary)";
+
+/// `COPY` of `swaps` (SCHEMA.md 4.10).
+pub const SWAPS: &str = "COPY swaps (dep, block_number, log_index, sub_index, block_time, tx_hash, sender, owner, \
+     flows_known, token_in, amount_in, native_in, payer, token_out, amount_out, native_out, recipient, kept, \
+     channel, executor, fills_length, fills, markets) FROM STDIN (FORMAT binary)";
 
 /// `COPY` of `anomalies` (SCHEMA.md 4.6).
 pub const ANOMALIES: &str = "COPY anomalies (dep, block_number, log_index, block_time, tx_hash, emitter, kind, detail) \
@@ -179,6 +185,60 @@ pub fn flip_pair_event(
         .i32(int(r.bid_tick.0, "bid_tick")?)?
         .i32(int(r.ask_tick.0, "ask_tick")?)?;
     out.numeric(r.bid_amount)?.numeric(r.ask_amount)?;
+    Ok(())
+}
+
+/// One `swaps` row (SCHEMA.md 4.10): a trade through a router.
+pub fn swap(out: &mut CopyBuffer, dep: i16, r: &SwapRow) -> Result<(), StoreError> {
+    out.row(23)
+        .i16(dep)?
+        .i64(big(r.block_number, "block_number")?)?;
+    out.i32(int(r.log_index, "log_index")?)?
+        .i32(int(r.sub_index, "sub_index")?)?
+        .time(r.block_time)?
+        .bytes(&word(r.tx_hash))?;
+    out.bytes(&address(r.sender))?
+        .bytes(&address(r.owner))?
+        .bool(r.flows_known)?;
+    swap_side(out, r.pay.as_ref())?;
+    swap_side(out, r.receive.as_ref())?;
+    match r.kept {
+        Some(kept) => out.numeric(kept)?,
+        None => out.null(),
+    };
+    out.i32(int(r.channel, "channel")?)?;
+    match &r.executor {
+        Some(executor) => {
+            let length = i64::try_from(executor.fills_length).map_err(|_| {
+                StoreError::Column("fills_length", executor.fills_length.to_string())
+            })?;
+            out.bytes(&address(executor.address))?
+                .i64(length)?
+                .bytes(&executor.fills)?;
+        }
+        None => {
+            out.null().null().null();
+        }
+    }
+    let markets: Vec<i64> = r.markets.iter().map(|market| i64::from(market.0)).collect();
+    out.i64s(&markets)?;
+    Ok(())
+}
+
+/// One side of a swap: its token, amount, whether it was native ETH, and its payer or recipient; all null when it is not
+/// determined.
+fn swap_side(out: &mut CopyBuffer, side: Option<&SwapSide>) -> Result<(), StoreError> {
+    let Some(side) = side else {
+        out.null().null().null().null();
+        return Ok(());
+    };
+    out.bytes(&address(side.token))?
+        .numeric(side.amount)?
+        .bool(side.native)?;
+    match side.party {
+        Some(party) => out.bytes(&address(party))?,
+        None => out.null(),
+    };
     Ok(())
 }
 

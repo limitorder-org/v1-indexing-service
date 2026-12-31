@@ -4,10 +4,10 @@
 //! drops, its heartbeat or a commit finds a newer epoch, or the command executor ends the role (a fencing failure, a
 //! write of unknown outcome, 7.4); with `reducer_mismatch` when a deployment was written by another reducer version
 //! (7.7); and with 0 after a shutdown, each pipeline stopped between two rounds, its streams closed once they sent what
-//! it published, and the lock released (7.6). A planned stop (`SIGTERM`) hands over first (7.8): the announcement, the
-//! wait for a prepared successor while the pipelines go on, the stop at a block boundary. A writer that takes over
-//! from a planned handover starts with what its successor's side prepared: providers, head triggers, inputs, the
-//! export's clients, the months whose partitions exist.
+//! it published, and the lock released (7.6). A planned stop hands over first (7.8): the announcement, the wait for a
+//! prepared successor while the pipelines go on, the stop at a block boundary. A writer that takes over from a planned
+//! handover starts with what its successor's side prepared: providers, head triggers, inputs, the export's clients, the
+//! months whose partitions exist.
 
 use sqlx::PgPool;
 use sqlx::postgres::PgConnectOptions;

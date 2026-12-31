@@ -53,6 +53,13 @@ impl<T: RpcTransport> Pool<T> {
                     .map_or_else(|| "a step".to_owned(), |read| read.name.clone()),
             });
         }
+        let begun: Vec<Read<'_>> = (reads.iter())
+            .map(|read| Read {
+                lowest: read.lowest,
+                ..Read::finalized(&read.name)
+            })
+            .map(|read| self.begun(read))
+            .collect();
         let mut answers: Vec<Vec<(usize, Answer<V>)>> = reads.iter().map(|_| Vec::new()).collect();
         let mut accepted: Vec<Option<B256>> = reads.iter().map(|_| None).collect();
         let every: Vec<usize> = (0..reads.len()).collect();
@@ -95,24 +102,18 @@ impl<T: RpcTransport> Pool<T> {
         }
         let mut agreed = Vec::with_capacity(reads.len());
         let mut failure = None;
-        for ((read, votes), hash) in reads.iter().zip(answers).zip(accepted) {
-            let vote = Read {
-                name: &read.name,
-                lowest: read.lowest,
-                judges_providers: true,
-            };
+        for ((vote, votes), hash) in begun.into_iter().zip(answers).zip(accepted) {
             match hash {
                 Some(hash) => match self.settle(vote, hash, votes) {
                     Some(value) => agreed.push(value),
                     None => {
                         failure.get_or_insert_with(|| AgreeError::Unavailable {
-                            read: read.name.clone(),
+                            read: vote.name.to_owned(),
                         });
                     }
                 },
                 None => {
-                    let error = self.unagreed_each(&read.name, &votes, threshold);
-                    failure.get_or_insert(error);
+                    failure.get_or_insert(self.unagreed(vote, &votes));
                 }
             }
         }
@@ -181,26 +182,6 @@ impl<T: RpcTransport> Pool<T> {
             settled.push((read, answer));
         }
         settled
-    }
-
-    /// A read with no value of `T` votes (SYNC.md 3.6): its answers that did not fail counted as such (3.2); a
-    /// disagreement when at least `T` answered, else too few answers.
-    fn unagreed_each<V>(
-        &self,
-        read: &str,
-        votes: &[(usize, Answer<V>)],
-        threshold: usize,
-    ) -> AgreeError {
-        self.not_failed(read, votes);
-        let ok = votes.iter().filter(|(_, answer)| answer.is_ok()).count();
-        if ok >= threshold {
-            crate::metrics::rpc_disagreement(&self.label);
-            AgreeError::Disagreement {
-                read: read.to_owned(),
-            }
-        } else {
-            self.unanswered(read, votes)
-        }
     }
 }
 

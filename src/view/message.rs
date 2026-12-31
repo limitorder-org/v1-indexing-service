@@ -4,8 +4,8 @@
 use alloy_primitives::{Address, B256};
 use olobook_core::protocol::events::RawLog;
 use olobook_core::protocol::ids::TokenId;
-use olobook_core::state::TokenMetadata;
-use serde::{Serialize, Serializer};
+use olobook_core::state::{FlipFactory, Sources, TokenMetadata};
+use serde::{Deserialize, Serialize, Serializer};
 use std::collections::BTreeMap;
 
 /// A lowercase `0x` address (API.md 1.2).
@@ -129,6 +129,56 @@ impl MessageToken {
     }
 }
 
+/// The routers and factories a state lists, each list in its order, the current one last (API.md 4.3 `sources`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageSources {
+    /// The routers.
+    pub routers: Vec<Address>,
+    /// The BrokerFactories.
+    pub broker_factories: Vec<Address>,
+    /// The FlipStrategyFactories.
+    pub flip_factories: Vec<MessageFlipFactory>,
+}
+
+/// A FlipStrategyFactory of [`MessageSources`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageFlipFactory {
+    /// Its address.
+    pub address: Address,
+    /// The BrokerFactory whose clones it serves.
+    pub broker_factory: Address,
+}
+
+impl From<&Sources> for MessageSources {
+    fn from(sources: &Sources) -> Self {
+        let factory = |factory: &FlipFactory| MessageFlipFactory {
+            address: factory.address,
+            broker_factory: factory.broker_factory,
+        };
+        Self {
+            routers: sources.routers.clone(),
+            broker_factories: sources.broker_factories.clone(),
+            flip_factories: sources.flip_factories.iter().map(factory).collect(),
+        }
+    }
+}
+
+impl From<&MessageSources> for Sources {
+    fn from(sources: &MessageSources) -> Self {
+        let factory = |factory: &MessageFlipFactory| FlipFactory {
+            address: factory.address,
+            broker_factory: factory.broker_factory,
+        };
+        Self {
+            routers: sources.routers.clone(),
+            broker_factories: sources.broker_factories.clone(),
+            flip_factories: sources.flip_factories.iter().map(factory).collect(),
+        }
+    }
+}
+
 /// A `block` message (API.md 4.3): an applied block with every log applied in it, its senders, its tokens and the
 /// state hashes after it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -156,6 +206,8 @@ pub struct BlockMessage {
     pub senders: BTreeMap<B256, Address>,
     /// The tokens whose records it changed.
     pub tokens: Vec<MessageToken>,
+    /// The routers and factories it sets, whole; null in a block that does not change them (SYNC.md 7.9).
+    pub sources: Option<MessageSources>,
     /// The book hash after it (STATE.md 9.1).
     #[serde(serialize_with = "lower_hash")]
     pub book_hash: B256,

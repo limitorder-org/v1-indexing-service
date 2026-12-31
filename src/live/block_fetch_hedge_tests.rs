@@ -4,11 +4,11 @@
 
 use super::*;
 use crate::config::{Finality, FinalityTag};
-use crate::pipeline::instructions::Reason;
 use crate::rpc::TransportError;
 use crate::rpc::agree::Settings;
 use crate::test_support::ManualClock;
 use alloy_primitives::address;
+use olobook_core::state::Sources;
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 
@@ -93,7 +93,7 @@ impl RpcTransport for Scripted {
 struct Rig {
     pool: Pool<Scripted>,
     posts: Vec<Arc<Mutex<Vec<Value>>>>,
-    config: DeploymentConfig,
+    contracts: Contracts,
 }
 
 impl Rig {
@@ -130,12 +130,9 @@ impl Rig {
                 Arc::new(ManualClock::new_for_test(1_000)),
             ),
             posts,
-            config: DeploymentConfig {
-                chain_id: 56,
+            contracts: Contracts {
                 book: address!("0x00000000000000000000000000000000000000b0"),
-                router: None,
-                broker_factory: None,
-                flip_factory: None,
+                sources: Sources::default(),
             },
         }
     }
@@ -143,9 +140,10 @@ impl Rig {
     fn fetcher(&self) -> Fetcher<'_, Scripted> {
         Fetcher {
             pool: &self.pool,
-            config: &self.config,
+            contracts: &self.contracts,
             book_start: 1,
             logs_bloom: None,
+            push_headers: true,
         }
     }
 
@@ -155,105 +153,100 @@ impl Rig {
     }
 }
 
-/// The head trigger's view: each provider's named number and hash.
-fn view(named: &[(usize, u64, B256)]) -> watch::Receiver<HeadsView> {
+/// The head trigger's view: each provider's named number, with no header of it.
+fn view(named: &[(usize, u64)]) -> watch::Receiver<HeadsView> {
     let mut view = HeadsView::default();
-    for (provider, number, hash) in named {
-        view.seen
-            .entry(*number)
-            .or_default()
-            .insert(*provider, *hash);
+    for (provider, number) in named {
+        let by = view.seen.entry(*number).or_default();
+        by.insert(*provider, B256::repeat_byte(0x64));
     }
     watch::channel(view).1
 }
 
-fn request(view: &watch::Receiver<HeadsView>) -> BlockRequest {
+fn request() -> BlockRequest {
     BlockRequest {
         number: NUMBER,
         parent: Some(PARENT),
-        hash: view.borrow().hash_of(NUMBER),
-        bloom: None,
-        watched: BTreeSet::new(),
+        watched: Created::default(),
     }
 }
 
 /// The block fetched for the live mode with `delay` milliseconds (0 turns the trigger by time off), unless it is not
 /// fetched within a minute of the paused clock.
-async fn hedged(rig: &Rig, view: watch::Receiver<HeadsView>, delay: u32) -> Option<BlockInput> {
-    let (hedge, request, fetcher) = (
-        Hedge::new(view.clone(), delay),
-        request(&view),
-        rig.fetcher(),
-    );
-    let fetched = fetcher.hedged(&request, (0, B256::ZERO), Reason::Fetched, &hedge);
+async fn fetched(rig: &Rig, view: watch::Receiver<HeadsView>, delay: u32) -> Option<BlockInput> {
+    let (hedge, request, fetcher) = (Hedge::new(view, delay), request(), rig.fetcher());
+    let fetched = fetcher.block(&request, (0, B256::ZERO), &hedge);
     tokio::time::timeout(Duration::from_secs(60), fetched)
         .await
         .ok()
         .map(Result::unwrap)
 }
 
-/// Spec: SYNC 2.5 (Not found: a null header also asks, at once, a provider that has named the block), 10.4 (Hedged
-/// asks: from the header and logs read in one batch by the named hash)
+/// Spec: SYNC 10.4 (Hedged asks: the healthy providers that have named the block, by its number or a higher one, are
+/// asked first; one that has not is not asked while there are enough of them)
 #[tokio::test(start_paused = true)]
-async fn a_header_not_found_asks_a_provider_that_has_named_the_block() {
+async fn the_providers_that_have_named_the_block_are_asked_first() {
     let hash = B256::repeat_byte(0x64);
-    let rig = Rig::new(&[Node::Lacks, Node::Has(hash)]);
-    let input = hedged(&rig, view(&[(1, NUMBER, hash)]), 0).await.unwrap();
-    assert_eq!(input.hash, hash);
+    for named in [NUMBER, NUMBER + 1] {
+        let rig = Rig::new(&[Node::Lacks, Node::Has(hash)]);
+        let input = fetched(&rig, view(&[(1, named)]), 0).await.unwrap();
+        assert_eq!(input.hash, hash);
+        assert_eq!(
+            (rig.batches(0), rig.batches(1)),
+            (0, 2),
+            "header, then logs"
+        );
+    }
+    let rig = Rig::new(&[Node::Has(hash), Node::Has(hash)]);
+    fetched(&rig, view(&[(1, NUMBER - 1)]), 0).await.unwrap();
     assert_eq!(
-        rig.batches(1),
-        1,
-        "provider 1 gave the block in one round trip"
+        (rig.batches(0), rig.batches(1)),
+        (2, 0),
+        "none has: list order"
     );
-    assert_eq!(rig.batches(0), 1, "asked before provider 0's retry");
 }
 
-/// Spec: SYNC 10.4 (Hedged asks: a provider has named `N` when it named a higher number; a header asked without a
-/// named hash and not found asks it at once), 2.5
+/// Spec: SYNC 2.5 (Not found: a null header also asks, at once, a provider that has named the block), 10.4 (Hedged
+/// asks: one that named it too and was not asked yet)
 #[tokio::test(start_paused = true)]
-async fn a_gaps_header_not_found_asks_a_provider_that_named_a_higher_number() {
+async fn a_header_not_found_asks_another_that_has_named_the_block() {
     let hash = B256::repeat_byte(0x64);
     let rig = Rig::new(&[Node::Lacks, Node::Has(hash)]);
-    let input = hedged(&rig, view(&[(1, NUMBER + 1, B256::repeat_byte(0x65))]), 0)
-        .await
-        .unwrap();
+    let both = view(&[(0, NUMBER), (1, NUMBER)]);
+    let input = fetched(&rig, both, 0).await.unwrap();
     assert_eq!(input.hash, hash);
-    assert_eq!(rig.batches(0), 1, "asked before provider 0's retry");
+    // the header and the logs, each asked before provider 0's retry
+    assert_eq!((rig.batches(0), rig.batches(1)), (2, 2));
 }
 
-/// Spec: SYNC 10.4 (Hedged asks: logs not found by the header's hash ask a provider that has named the block at
+/// Spec: SYNC 10.4 (Hedged asks: logs not found by the header's hash ask another provider that has named the block at
 /// once), 2.5 (an unknown block is not found)
 #[tokio::test(start_paused = true)]
-async fn logs_not_found_ask_a_provider_that_has_named_the_block() {
+async fn logs_not_found_ask_another_that_has_named_the_block() {
     let hash = B256::repeat_byte(0x64);
     let rig = Rig::new(&[Node::NoLogs(hash), Node::Has(hash)]);
-    let input = hedged(&rig, view(&[(1, NUMBER + 1, B256::repeat_byte(0x65))]), 0)
-        .await
-        .unwrap();
+    let both = view(&[(0, NUMBER), (1, NUMBER + 1)]);
+    let input = fetched(&rig, both, 0).await.unwrap();
     assert_eq!(input.hash, hash);
-    assert_eq!(
-        rig.batches(1),
-        2,
-        "provider 1: its header, then its logs by the header's hash"
-    );
-    assert_eq!(
-        rig.batches(0),
-        2,
-        "asked before provider 0's retry of its logs"
-    );
+    // provider 0 gave the header; its logs were asked for once, before its retry of them, then provider 1's
+    assert_eq!((rig.batches(0), rig.batches(1)), (2, 1));
 }
 
-/// Spec: SYNC 10.4 (a provider that named a hash for `N` itself is asked with its own, so a hedged ask still reads the
-/// logs with the header, in one round trip)
+/// Spec: SYNC 10.4 (Hedged asks: `live.fetch_hedge_ms` after the read's last ask, another provider that has named the
+/// block is asked)
 #[tokio::test(start_paused = true)]
-async fn a_provider_is_asked_with_the_hash_it_named() {
-    let (first, own) = (B256::repeat_byte(0x64), B256::repeat_byte(0x66));
-    let rig = Rig::new(&[Node::Holds, Node::Has(own)]);
-    let input = hedged(&rig, view(&[(0, NUMBER, first), (1, NUMBER, own)]), 1_000)
-        .await
-        .unwrap();
-    assert_eq!(input.hash, own);
-    assert_eq!(rig.batches(1), 1);
+async fn a_provider_that_holds_its_answer_is_not_waited_on() {
+    let hash = B256::repeat_byte(0x64);
+    let rig = Rig::new(&[Node::Holds, Node::Has(hash)]);
+    let both = view(&[(0, NUMBER), (1, NUMBER)]);
+    let start = tokio::time::Instant::now();
+    assert!(fetched(&rig, both.clone(), 1_000).await.is_some());
+    // once for the header, once for the logs
+    assert_eq!(start.elapsed(), Duration::from_millis(2_000));
+    assert!(
+        fetched(&rig, both, 0).await.is_none(),
+        "without the trigger"
+    );
 }
 
 /// Spec: CONFIG 3.4 (`live.fetch_hedge_ms`: 0 turns the trigger by time off), SYNC 10.4 (Hedged asks)
@@ -270,13 +263,17 @@ fn a_zero_fetch_hedge_ms_turns_the_trigger_by_time_off() {
 }
 
 /// Spec: SYNC 2.5 (Not found: a header not found as an error is not found too), 10.4 (Hedged asks: the first such
-/// answer asks a provider that has named the block at once, from the header and logs read in one batch)
+/// answer asks another provider that has named the block at once)
 #[tokio::test(start_paused = true)]
-async fn a_header_not_found_as_an_error_asks_a_provider_that_has_named_the_block() {
+async fn a_header_not_found_as_an_error_asks_another_that_has_named_the_block() {
     let hash = B256::repeat_byte(0x64);
     let rig = Rig::new(&[Node::ErrsThenHolds, Node::Has(hash)]);
-    let input = hedged(&rig, view(&[(1, NUMBER, hash)]), 0).await;
-    assert_eq!(input.map(|input| input.hash), Some(hash));
+    let (hedge, fetcher) = (
+        Hedge::new(view(&[(0, NUMBER), (1, NUMBER)]), 0),
+        rig.fetcher(),
+    );
+    let header = tokio::time::timeout(Duration::from_secs(60), fetcher.header(NUMBER, &hedge));
+    assert_eq!(header.await.unwrap().unwrap().hash, hash);
 }
 
 /// The counters incremented on this thread while it is the local recorder, each as its name and labels.
@@ -347,8 +344,7 @@ fn only_a_counted_hedges_asks_are_counted() {
     for counted in [true, false] {
         let counters = Counters::default();
         let rig = Rig::new(&[Node::Holds, Node::Has(hash)]);
-        let named = view(&[(1, NUMBER, hash)]);
-        let hedge = Hedge::new(named.clone(), 1_000);
+        let hedge = Hedge::new(view(&[(0, NUMBER), (1, NUMBER)]), 1_000);
         let hedge = if counted { hedge } else { hedge.uncounted() };
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_time()
@@ -357,9 +353,8 @@ fn only_a_counted_hedges_asks_are_counted() {
             .unwrap();
         metrics::with_local_recorder(&counters, || {
             runtime.block_on(async {
-                let (request, fetcher) = (request(&named), rig.fetcher());
-                let fetched = fetcher.hedged(&request, (0, B256::ZERO), Reason::Fetched, &hedge);
-                assert_eq!(fetched.await.unwrap().hash, hash);
+                let header = rig.fetcher().header(NUMBER, &hedge).await;
+                assert_eq!(header.unwrap().hash, hash);
             });
         });
         let hits = counters.0.lock().unwrap().clone();

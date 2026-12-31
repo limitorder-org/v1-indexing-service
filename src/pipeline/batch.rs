@@ -6,9 +6,9 @@
 //!
 //! The state moves into `spawn_blocking` for the reducer's work and back (CONTRIBUTING.md R24).
 
-use alloy_primitives::{Address, B256};
+use alloy_primitives::B256;
 use olobook_core::state::types::Cursor;
-use olobook_core::state::{DeploymentConfig, DeploymentState};
+use olobook_core::state::{DeploymentConfig, DeploymentState, Sources};
 use sqlx::PgPool;
 use std::collections::BTreeSet;
 
@@ -16,8 +16,10 @@ use super::chain_reads::{self, Before, BlockTokens, MetadataAt};
 use super::pending::{At, Pending};
 use super::publish::publish;
 use crate::apply::{AppliedBlock, ApplyFailure, apply_blocks};
+use crate::fetch::plan::{Contracts, Created};
 use crate::fetch::sizer::RangeSizer;
 use crate::fetch::{FetchedBlock, Parent, PartError, RangeError, Reader};
+use crate::live::block_fetch::Hedge;
 use crate::rpc::RpcTransport;
 use crate::rpc::agree::{AgreeError, Pool};
 use crate::store::Held;
@@ -38,7 +40,7 @@ pub struct Deployment {
     pub generation: i64,
     /// This writer's epoch for it (SYNC.md 7.2).
     pub epoch: i64,
-    /// Its sources.
+    /// Its chain and its book.
     pub config: DeploymentConfig,
     /// The book's deployment block (SYNC.md 2.4).
     pub book_start: u64,
@@ -155,6 +157,9 @@ pub struct Context<'a, T> {
     pub rpc: &'a Pool<T>,
     /// The deployment.
     pub deployment: &'a Deployment,
+    /// The contracts its blocks are read of (SYNC.md 2.3), their routers and factories what the next block applied sets
+    /// when the state's differ (7.9).
+    pub contracts: Contracts,
     /// Its subscribers and events window.
     pub publisher: &'a Publisher,
     /// The process's shutdown (SYNC.md 7.6): a read in flight is abandoned, and a batch not yet in its commit undone.
@@ -209,6 +214,7 @@ pub async fn run_final<T: RpcTransport>(
         pool,
         rpc,
         deployment,
+        contracts: Contracts::of(&state),
         publisher,
         cancel: CancellationToken::new(),
         held: &held,
@@ -231,7 +237,7 @@ pub async fn run<T: RpcTransport>(
         Ok(blocks) => blocks,
         Err(error) => return (state, Err(error)),
     };
-    run_blocks(context, state, blocks, plan, mode).await
+    run_blocks(context, state, blocks, plan, (mode, None)).await
 }
 
 /// Applies, commits and publishes the blocks of `[cursor + 1, plan.to]` read before (SYNC.md 6.1 to 6.3). The state
@@ -241,12 +247,12 @@ pub async fn run_blocks<T: RpcTransport>(
     state: DeploymentState,
     blocks: Vec<FetchedBlock>,
     plan: Plan,
-    mode: Mode,
+    (mode, hedge): (Mode, Option<&Hedge>),
 ) -> (DeploymentState, Result<Committed, BatchError>) {
     let before = *state.book().cursor();
     let started = std::time::Instant::now();
     let reconcile_before = mode.read_balances.then(|| Before::of(&state));
-    let (mut state, applied) = apply_in_background(state, blocks).await;
+    let (mut state, applied) = apply_in_background(state, blocks, &context.contracts.sources).await;
     let mut phases = Phases {
         apply: started.elapsed(),
         ..Phases::default()
@@ -258,6 +264,7 @@ pub async fn run_blocks<T: RpcTransport>(
                 plan,
                 mode,
                 before: reconcile_before.as_ref(),
+                hedge,
             };
             commit_applied(context, &mut state, &applied, (&reads, &mut phases))
                 .await
@@ -321,15 +328,6 @@ fn tries_at(state: &DeploymentState, plan: Plan, mode: Mode) -> At {
     }
 }
 
-/// The clones and strategies registered in the state: Q2's list at the discovery watermark (SYNC.md 2.1).
-pub fn watched(state: &DeploymentState) -> Vec<Address> {
-    let book = state.book();
-    book.brokers()
-        .map(|(clone, _)| *clone)
-        .chain(book.strategies().map(|(strategy, _)| *strategy))
-        .collect()
-}
-
 /// The range's blocks to apply (SYNC.md 2.3, 6.1): its final part `[cursor + 1, min(to, Fz)]`, then its tail part up
 /// to `to` (`Reader::range`). A failure of the final part is one of final blocks (3.6).
 async fn read<T: RpcTransport>(
@@ -341,7 +339,7 @@ async fn read<T: RpcTransport>(
     let cursor = state.book().cursor();
     let reader = Reader {
         pool: context.rpc,
-        config: &context.deployment.config,
+        contracts: &context.contracts,
         book_start: context.deployment.book_start,
     };
     let parent = Parent {
@@ -351,7 +349,7 @@ async fn read<T: RpcTransport>(
     };
     let final_to = plan.finalized.0.min(plan.to);
     reader
-        .range(sizer, &watched(state), parent, (final_to, plan.to))
+        .range(sizer, &Created::of(state), parent, (final_to, plan.to))
         .await
         .map_err(|error| match error {
             PartError::Final(error) => BatchError::FinalRead(error),
@@ -359,14 +357,16 @@ async fn read<T: RpcTransport>(
         })
 }
 
-/// Applies the blocks off the async runtime (CONTRIBUTING.md R24).
-pub(crate) async fn apply_in_background(
+/// Applies the blocks, read by `sources`, off the async runtime (CONTRIBUTING.md R24).
+async fn apply_in_background(
     mut state: DeploymentState,
     blocks: Vec<FetchedBlock>,
+    sources: &Sources,
 ) -> (DeploymentState, Result<Vec<AppliedBlock>, BatchError>) {
     let before = state.book().cursor().block;
+    let sources = sources.clone();
     let joined = tokio::task::spawn_blocking(move || {
-        let result = apply_blocks(&mut state, &blocks);
+        let result = apply_blocks(&mut state, &blocks, &sources);
         (state, result)
     })
     .await;
@@ -392,6 +392,8 @@ struct Reads<'a> {
     mode: Mode,
     /// The checked accounts' rows before the batch, when it reads balances.
     before: Option<&'a Before>,
+    /// The balance reads' hedged asks, in the live mode (SYNC.md 10.4).
+    hedge: Option<&'a Hedge>,
 }
 
 /// `fc` after the batch (SYNC.md 4.1), by the same rule in either mode: `min(Fz, L)` when it is above the cursor's,
@@ -474,7 +476,7 @@ async fn commit_applied<T: RpcTransport>(
                 context.deployment.config.book,
                 state,
                 applied,
-                accounts,
+                (accounts, reads.hedge),
             );
             unless_cancelled(&context.cancel, read).await?
         }

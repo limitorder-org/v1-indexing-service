@@ -18,28 +18,19 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 use crate::support::anvil::{Anvil, Fixture};
+use crate::support::contracts;
 use crate::support::pg::TestDb;
 use crate::support::service::{Progress, wait_for_cursor};
 
 /// The acceptance config with `[snapshots.export]` on a local store and key under `dir`.
 fn config_with_export(fixture: &Fixture, url: &str, dir: &std::path::Path) -> Config {
     let d = &fixture.deployment;
-    let source = |name: &str, key: &str| {
-        format!(
-            "  [chains.{name}]\n  address = \"{}\"\n  start_block = {}\n",
-            d[key].as_str().unwrap(),
-            d["startBlocks"][key].as_u64().unwrap()
-        )
-    };
     let text = format!(
         "[service]\ninstance = \"acceptance\"\n[database]\nurl = \"postgres://localhost/unused\"\n\
          [snapshots.export]\nbucket = \"file://{store}\"\nkms_key = \"file://{key}\"\nstack = \"s1\"\npublish = true\n\
-         [[chains]]\nchain_id = {}\nname = \"anvil\"\nrpc_http = [\"{url}\"]\n{}{}{}{}  [chains.fetch]\n  poll_ms = 100\n",
+         [[chains]]\nchain_id = {}\nname = \"anvil\"\nrpc_http = [\"{url}\"]\n{}  [chains.fetch]\n  poll_ms = 100\n",
         d["chainId"].as_u64().unwrap(),
-        source("book", "book"),
-        source("router", "router"),
-        source("broker_factory", "brokerFactory"),
-        source("flip_strategy_factory", "flipFactory"),
+        contracts::toml(d),
         store = dir.join("store").display(),
         key = dir.join("key.pem").display(),
     );

@@ -1,19 +1,16 @@
 //! One range's reads (SYNC.md 2.3), each agreed across the providers (SYNC.md 3): the final part, read by block
 //! number, here; the tail part, read by block hash, in `tail`. Q1 first, its creations indexed by transaction and added
 //! to Q2's address list (EVENTS.md 2.1); then Q2 to Q4 as one read; the headers the logs do not date; the senders of
-//! the transactions with a router take. Logs are deduplicated by position (EVENTS.md 2) and checked to
+//! the transactions that need one (EVENTS.md 7.1). Logs are deduplicated by position (EVENTS.md 2) and checked to
 //! carry one hash per block. A provider's refusal of the range as too big splits it (SYNC.md 2.2).
 
 use alloy_primitives::{Address, B256};
-use olobook_core::protocol::events::{
-    BookEvent, RawLog, decode_book, decode_broker_factory, decode_flip_factory,
-};
-use olobook_core::protocol::topics;
-use olobook_core::state::DeploymentConfig;
+use olobook_core::protocol::events::{RawLog, decode_broker_factory, decode_flip_factory};
+use olobook_core::state::{SourceKind, needs_sender};
 use std::collections::{BTreeMap, BTreeSet};
 use tokio::time::Instant;
 
-use super::plan;
+use super::plan::{self, Contracts, Created};
 use super::reads;
 use super::sizer::RangeSizer;
 use crate::rpc::agree::{AgreeError, Pool};
@@ -47,7 +44,7 @@ pub struct Part {
     /// The blocks to apply, ascending.
     pub blocks: Vec<FetchedBlock>,
     /// The clones and strategies Q1 found in the part.
-    pub creations: Vec<Address>,
+    pub creations: Created,
 }
 
 /// A final part (SYNC.md 2.3).
@@ -79,8 +76,8 @@ pub enum RangeError {
 pub struct Reader<'a, T> {
     /// The deployment's providers.
     pub pool: &'a Pool<T>,
-    /// The deployment.
-    pub config: &'a DeploymentConfig,
+    /// The contracts read.
+    pub contracts: &'a Contracts,
     /// The book's deployment block, whose first log's transaction names the deployer (SYNC.md 2.4).
     pub book_start: u64,
 }
@@ -92,7 +89,7 @@ impl<T: RpcTransport> Reader<'_, T> {
     pub async fn final_part(
         &self,
         sizer: &mut RangeSizer,
-        watched: &[Address],
+        watched: &Created,
         from: u64,
         to: u64,
     ) -> Result<FinalPart, RangeError> {
@@ -101,14 +98,14 @@ impl<T: RpcTransport> Reader<'_, T> {
             from,
             to,
             blocks: Vec::new(),
-            creations: Vec::new(),
+            creations: Created::default(),
         };
-        let mut watched = watched.to_vec();
+        let mut watched = watched.clone();
         while let Some((start, end)) = pending.pop() {
             match self.final_span(sizer, &watched, start, end).await {
                 Ok(part) => {
-                    watched.extend(part.creations.iter().copied());
-                    merged.creations.extend(part.creations);
+                    watched.extend(&part.creations);
+                    merged.creations.extend(&part.creations);
                     // a piece's last block is applied only when it is the part's (SYNC.md 6.1)
                     merged.blocks.extend(
                         part.blocks
@@ -134,11 +131,11 @@ impl<T: RpcTransport> Reader<'_, T> {
     async fn final_span(
         &self,
         sizer: &mut RangeSizer,
-        watched: &[Address],
+        watched: &Created,
         from: u64,
         to: u64,
     ) -> Result<FinalPart, RangeError> {
-        let q1 = self.q1(from, to).await?.found(self.config, watched)?;
+        let q1 = self.q1(from, to).await?.found(self.contracts, watched)?;
         let (part, measure) = self.span_rest(watched, &q1, from, to).await?;
         measure.apply(sizer);
         Ok(part)
@@ -147,7 +144,7 @@ impl<T: RpcTransport> Reader<'_, T> {
     /// Step 1: Q1 of `[from, to]`, agreed (EVENTS.md 2.1); its creations once [`Q1::found`] takes them with the
     /// address lists the read is made with. Empty without Q1's sources.
     pub(super) async fn q1(&self, from: u64, to: u64) -> Result<Q1, RangeError> {
-        let Some(q1) = plan::q1(self.config) else {
+        let Some(q1) = plan::q1(self.contracts) else {
             return Ok(Q1::default());
         };
         let blocks = LogBlocks::Range(from, to);
@@ -159,7 +156,7 @@ impl<T: RpcTransport> Reader<'_, T> {
                 .into_iter()
                 .map(|vote| vote.into_iter().flatten().collect())
                 .collect(),
-            creations: Vec::new(),
+            creations: Created::default(),
         })
     }
 
@@ -167,7 +164,7 @@ impl<T: RpcTransport> Reader<'_, T> {
     /// read; the headers the logs do not date; the senders. With what the answers say for the sizer.
     pub(super) async fn span_rest(
         &self,
-        watched: &[Address],
+        watched: &Created,
         q1: &Q1,
         from: u64,
         to: u64,
@@ -175,15 +172,13 @@ impl<T: RpcTransport> Reader<'_, T> {
         let started = Instant::now();
         let blocks = LogBlocks::Range(from, to);
         let q1_votes = q1.within(from, to);
+        let mut watched = watched.clone();
+        watched.extend(&q1.creations);
         // the span's own: every clone of the whole Q1 is among its creations, so a strategy of the span is kept
         // exactly when the whole read kept it
         let creations = match q1_votes.first() {
-            Some(logs) => creations(
-                self.config,
-                |broker| watched.contains(broker) || q1.creations.contains(broker),
-                logs.iter(),
-            )?,
-            None => Vec::new(),
+            Some(logs) => creations(self.contracts, &watched, logs.iter())?,
+            None => Created::default(),
         };
         let mut answers = Vec::new();
         if !q1_votes.is_empty() {
@@ -194,10 +189,8 @@ impl<T: RpcTransport> Reader<'_, T> {
                     .collect::<Vec<_>>(),
             );
         }
-        let mut addresses = watched.to_vec();
-        addresses.extend(q1.creations.iter().copied());
         // Step 2: Q2 to Q4 over the same part, one read.
-        let requests = rest(self.config, &addresses);
+        let requests = rest(self.contracts, &watched);
         let agreed = reads::logs(
             self.pool,
             &format!("Q2 to Q4 of [{from}, {to}]"),
@@ -230,7 +223,7 @@ impl<T: RpcTransport> Reader<'_, T> {
         }
         let headers = self.undated_headers(&by_block, to).await?;
         // Step 4: the senders.
-        let needed = needed_senders(self.config, self.book_start, &by_block);
+        let needed = needed_senders(self.contracts, self.book_start, &by_block);
         let senders = reads::senders(self.pool, &needed, from).await?;
         if let Some(missing) = needed.iter().find(|hash| !senders.contains_key(*hash)) {
             return Err(RangeError::Inconsistent(format!(
@@ -274,63 +267,42 @@ impl<T: RpcTransport> Reader<'_, T> {
     }
 }
 
-/// A creation log of a read, decoded, from its configured factory.
-enum Created {
-    /// A `BrokerCreated`'s clone.
-    Clone(Address),
-    /// A `StrategyCreated`'s strategy, and the broker it names.
-    Strategy { broker: Address, strategy: Address },
-}
-
-/// The clones and strategies `logs`, the creation logs of one read, add to the address lists, in log order (EVENTS.md
-/// 2.1, "Creations of a read"): the clone of every `BrokerCreated`, and the strategy of a `StrategyCreated` only when
-/// its broker is `watched`, an address the read is made with, or the clone of one of the read's own `BrokerCreated`
-/// logs, before or after it. The prologue registers no strategy of another broker, so its logs must never be fetched.
-/// `watched` holds the registered strategies too, which is the same: a strategy is no broker of a `StrategyCreated` of
-/// the configured factory (its `factory()` is the FlipStrategyFactory, not the BrokerFactory, EVENTS.md 5.5). A
-/// creation log that does not decode is the periphery's anomaly to record: the core sees it among the logs.
+/// The clones and strategies that `logs`, the creation logs of one read, add to the address lists (EVENTS.md 2.1,
+/// "Creations of a read"): the clone of every `BrokerCreated`, and the strategy of a `StrategyCreated` only when its
+/// broker is a clone of `watched`, what the read is made with, or of one of the read's own `BrokerCreated` logs, before
+/// or after it. The prologue registers no strategy of another broker, so its logs must never be fetched. A creation log
+/// that does not decode is the periphery's anomaly to record: the core sees it among the logs.
 pub(crate) fn creations<'l>(
-    config: &DeploymentConfig,
-    watched: impl Fn(&Address) -> bool,
+    contracts: &Contracts,
+    watched: &Created,
     logs: impl Iterator<Item = &'l RpcLog>,
-) -> Result<Vec<Address>, RangeError> {
-    let mut found = Vec::new();
+) -> Result<Created, RangeError> {
+    let mut clones = BTreeSet::new();
+    let mut strategies = Vec::new();
     for log in logs.filter(|log| !log.removed) {
         let raw = raw(log)?;
-        if Some(log.address) == config.broker_factory
-            && let Ok(created) = decode_broker_factory(&raw)
-        {
-            found.push(Created::Clone(created.clone));
-        } else if Some(log.address) == config.flip_factory
-            && let Ok(created) = decode_flip_factory(&raw)
-        {
-            found.push(Created::Strategy {
-                broker: created.broker,
-                strategy: created.strategy,
-            });
+        match contracts.sources.kind(log.address) {
+            Some(SourceKind::BrokerFactory) => {
+                clones.extend(decode_broker_factory(&raw).map(|created| created.clone));
+            }
+            Some(SourceKind::FlipFactory) => {
+                let created = decode_flip_factory(&raw);
+                strategies.extend(created.map(|created| (created.broker, created.strategy)));
+            }
+            Some(SourceKind::Router) | None => {}
         }
     }
-    let clones: BTreeSet<Address> = found
-        .iter()
-        .filter_map(|created| match created {
-            Created::Clone(clone) => Some(*clone),
-            Created::Strategy { .. } => None,
-        })
+    let known = |broker: &Address| watched.clones.contains(broker) || clones.contains(broker);
+    let strategies = (strategies.into_iter())
+        .filter(|(broker, _)| known(broker))
+        .map(|(_, strategy)| strategy)
         .collect();
-    Ok(found
-        .into_iter()
-        .filter_map(|created| match created {
-            Created::Clone(clone) => Some(clone),
-            Created::Strategy { broker, strategy } => {
-                (watched(&broker) || clones.contains(&broker)).then_some(strategy)
-            }
-        })
-        .collect())
+    Ok(Created { clones, strategies })
 }
 
 /// Q2 to Q4 over `watched`, in order (SYNC.md 2.3).
-pub(super) fn rest(config: &DeploymentConfig, watched: &[Address]) -> Vec<LogFilter> {
-    let requests = plan::requests(config, watched);
+pub(super) fn rest(contracts: &Contracts, watched: &Created) -> Vec<LogFilter> {
+    let requests = plan::requests(contracts, watched);
     let mut rest = vec![requests.q2];
     rest.extend(requests.q3);
     rest.extend(requests.q4);
@@ -343,7 +315,7 @@ pub(super) fn rest(config: &DeploymentConfig, watched: &[Address]) -> Vec<LogFil
 pub struct Q1 {
     votes: Vec<Vec<RpcLog>>,
     /// The clones and strategies its logs create, once [`Q1::found`] took them.
-    pub creations: Vec<Address>,
+    pub creations: Created,
 }
 
 impl Q1 {
@@ -351,12 +323,12 @@ impl Q1 {
     /// clones and strategies the read is made with: those registered and those every earlier read found (SYNC.md 2.1).
     pub(super) fn found(
         mut self,
-        config: &DeploymentConfig,
-        watched: &[Address],
+        contracts: &Contracts,
+        watched: &Created,
     ) -> Result<Self, RangeError> {
         self.creations = match self.votes.first() {
-            Some(logs) => creations(config, |broker| watched.contains(broker), logs.iter())?,
-            None => Vec::new(),
+            Some(logs) => creations(contracts, watched, logs.iter())?,
+            None => Created::default(),
         };
         Ok(self)
     }
@@ -467,27 +439,25 @@ pub(crate) fn raw(log: &RpcLog) -> Result<RawLog, RangeError> {
     })
 }
 
-/// The transactions whose senders are read: each with a `Take` whose taker is the router (EVENTS.md 7.1), and the one of
-/// the book's first log (SYNC.md 2.4).
+/// The transactions whose senders are read: each that needs its own (EVENTS.md 7.1), and the one of the book's first log
+/// (SYNC.md 2.4).
 pub(crate) fn needed_senders(
-    config: &DeploymentConfig,
+    contracts: &Contracts,
     book_start: u64,
     by_block: &BTreeMap<u64, BlockLogs>,
 ) -> Vec<B256> {
-    let takers: BTreeSet<Address> = config.router.into_iter().collect();
     let mut needed = BTreeSet::new();
     for (number, block) in by_block {
-        let book_logs = block.logs.values().filter(|log| log.address == config.book);
-        for (position, log) in book_logs.enumerate() {
-            if *number == book_start && position == 0 {
-                needed.insert(log.tx_hash);
+        let logs: Vec<&RawLog> = block.logs.values().collect();
+        for transaction in logs.chunk_by(|a, b| a.tx_hash == b.tx_hash) {
+            let of_one = transaction.iter().copied();
+            if needs_sender(contracts.book, &contracts.sources, of_one) {
+                needed.extend(transaction.first().map(|log| log.tx_hash));
             }
-            if log.topics.first() == Some(&topics::TAKE)
-                && let Ok(BookEvent::Take(take)) = decode_book(log)
-                && takers.contains(&take.taker)
-            {
-                needed.insert(log.tx_hash);
-            }
+        }
+        if *number == book_start {
+            let first = logs.iter().find(|log| log.address == contracts.book);
+            needed.extend(first.map(|log| log.tx_hash));
         }
     }
     needed.into_iter().collect()
@@ -500,7 +470,7 @@ fn assemble(
     mut by_block: BTreeMap<u64, BlockLogs>,
     headers: &BTreeMap<u64, Header>,
     senders: &BTreeMap<B256, Address>,
-    creations: Vec<Address>,
+    creations: Created,
 ) -> Result<FinalPart, RangeError> {
     by_block.entry(to).or_default();
     let mut blocks = Vec::with_capacity(by_block.len());

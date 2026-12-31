@@ -1,9 +1,13 @@
 //! Tests of one range's reads (SYNC.md 2.3, 2.4; EVENTS.md 7.1).
 
 use super::*;
+use crate::fetch::plan::Contracts;
+use olobook_core::protocol::topics;
+use olobook_core::state::{FlipFactory, Sources};
 
 const BOOK: Address = Address::repeat_byte(0xb0);
 const ROUTER: Address = Address::repeat_byte(0xa0);
+const SECOND_ROUTER: Address = Address::repeat_byte(0xa1);
 const WALLET: Address = Address::repeat_byte(0x77);
 
 /// A `Take` at log `index` of transaction `tx`, its taker `taker`.
@@ -30,30 +34,61 @@ fn take(index: u32, tx: u8, taker: Address) -> RawLog {
     }
 }
 
-/// Spec: EVENTS 7.1 (a `Take` whose taker is the router needs its transaction's sender; another taker's does not),
-/// SYNC 2.4 (the senders a range reads)
+/// A router's log at `index` of transaction `tx`: the event `topic0` of a trade that `WALLET` sent.
+fn event(index: u32, tx: u8, router: Address, topic0: B256) -> RawLog {
+    RawLog {
+        address: router,
+        topics: vec![topic0, WALLET.into_word()],
+        data: vec![0; 32],
+        ..take(index, tx, router)
+    }
+}
+
+/// Spec: EVENTS 7.1 (a router take that no event of its router follows in the transaction needs the transaction's sender;
+/// one with an event does not, nor another taker's), 7.3 ("A swap"); SYNC 2.4 (the sender of the book's first log)
 #[test]
-fn only_a_routers_take_needs_a_sender() {
-    let config = DeploymentConfig {
-        chain_id: 56,
+fn only_a_routers_take_without_an_event_needs_a_sender() {
+    let contracts = Contracts {
         book: BOOK,
-        router: Some(ROUTER),
-        broker_factory: None,
-        flip_factory: None,
+        sources: Sources {
+            routers: vec![ROUTER, SECOND_ROUTER],
+            broker_factories: Vec::new(),
+            flip_factories: Vec::new(),
+        },
     };
-    let block = BlockLogs {
+    let block = |logs: Vec<RawLog>| BlockLogs {
         hash: None,
         time: None,
-        logs: [take(0, 0x71, ROUTER), take(1, 0x72, WALLET)]
-            .into_iter()
-            .map(|log| (log.log_index, log))
-            .collect(),
+        logs: logs.into_iter().map(|log| (log.log_index, log)).collect(),
     };
-    let by_block = BTreeMap::from([(11, block)]);
-    assert_eq!(
-        needed_senders(&config, 1, &by_block),
-        vec![B256::repeat_byte(0x71)]
-    );
+    let on_book = topics::TRADED_ON_BOOK;
+    let logs = || {
+        vec![
+            // the block's first log is the router's, the book's first the wallet's take
+            event(0, 0x70, ROUTER, on_book),
+            take(1, 0x71, WALLET),
+            take(2, 0x72, ROUTER),
+            take(3, 0x73, SECOND_ROUTER),
+            event(4, 0x73, SECOND_ROUTER, on_book),
+            // a trade of each router, one with an event: the other's is no event of it, nor is a later transaction's
+            take(5, 0x74, ROUTER),
+            take(6, 0x74, SECOND_ROUTER),
+            event(7, 0x74, SECOND_ROUTER, on_book),
+            event(8, 0x75, ROUTER, on_book),
+            // a sweep is no trade
+            take(9, 0x76, ROUTER),
+            RawLog {
+                topics: [topics::SWEPT, WALLET.into_word(), WALLET.into_word()].into(),
+                data: vec![0; 64],
+                ..event(10, 0x76, ROUTER, topics::SWEPT)
+            },
+        ]
+    };
+    let by_block = BTreeMap::from([(11, block(logs()))]);
+    let needing = [0x72, 0x74, 0x76].map(B256::repeat_byte);
+    assert_eq!(needed_senders(&contracts, 1, &by_block), needing);
+    let first = [0x71, 0x72, 0x74, 0x76].map(B256::repeat_byte);
+    assert_eq!(needed_senders(&contracts, 11, &by_block), first);
 }
 
 const BROKERS: Address = Address::repeat_byte(0xbf);
@@ -61,13 +96,17 @@ const FLIPS: Address = Address::repeat_byte(0xf1);
 const OWNER: Address = Address::repeat_byte(0x0e);
 
 /// Every periphery source configured.
-fn hosting() -> DeploymentConfig {
-    DeploymentConfig {
-        chain_id: 8453,
+fn hosting() -> Contracts {
+    Contracts {
         book: BOOK,
-        router: Some(ROUTER),
-        broker_factory: Some(BROKERS),
-        flip_factory: Some(FLIPS),
+        sources: Sources {
+            routers: vec![ROUTER],
+            broker_factories: vec![BROKERS],
+            flip_factories: vec![FlipFactory {
+                address: FLIPS,
+                broker_factory: BROKERS,
+            }],
+        },
     }
 }
 
@@ -128,15 +167,52 @@ fn a_strategy_counts_only_with_a_clone_the_read_knows() {
         // a later create(broker) of the clone the read made
         strategy_created(new, strategies[4], (6, 5)),
     ];
-    let watched = [known];
-    let found = creations(&hosting(), |a| watched.contains(a), logs.iter()).unwrap();
+    let created = |strategies: &[Address]| Created {
+        clones: [new].into(),
+        strategies: strategies.iter().copied().collect(),
+    };
+    let watched = Created {
+        clones: [known].into(),
+        ..Created::default()
+    };
+    let found = creations(&hosting(), &watched, logs.iter()).unwrap();
     assert_eq!(
         found,
-        vec![strategies[0], strategies[1], new, strategies[4]]
+        created(&[strategies[0], strategies[1], strategies[4]])
     );
     // the same logs read with no address known: only the read's own clone counts
-    let alone = creations(&hosting(), |_| false, logs.iter()).unwrap();
-    assert_eq!(alone, vec![strategies[1], new, strategies[4]]);
+    let alone = creations(&hosting(), &Created::default(), logs.iter()).unwrap();
+    assert_eq!(alone, created(&[strategies[1], strategies[4]]));
+}
+
+/// Spec: EVENTS 2.1 (the creations of every listed BrokerFactory and FlipStrategyFactory; a clone may have several
+/// strategies)
+#[test]
+fn every_listed_factorys_creations_count() {
+    let mut contracts = hosting();
+    let [brokers, flips, first, second] = [0xbe, 0xf2, 0xc1, 0xc2].map(Address::repeat_byte);
+    contracts.sources.broker_factories.push(brokers);
+    contracts.sources.flip_factories.push(FlipFactory {
+        address: flips,
+        broker_factory: BROKERS,
+    });
+    let strategies = [0x51, 0x52].map(Address::repeat_byte);
+    let of_the_second = RpcLog {
+        address: flips,
+        ..strategy_created(first, strategies[1], (2, 2))
+    };
+    let logs = [
+        broker_created(BROKERS, first, (0, 1)),
+        strategy_created(first, strategies[0], (1, 1)),
+        of_the_second,
+        broker_created(brokers, second, (3, 3)),
+    ];
+    let found = creations(&contracts, &Created::default(), logs.iter()).unwrap();
+    let expected = Created {
+        clones: [first, second].into(),
+        strategies: strategies.into(),
+    };
+    assert_eq!(found, expected);
 }
 
 /// Spec: EVENTS 5.5 (a StrategyCreated whose broker is no registered clone registers nothing and no F7 address: its own
@@ -144,18 +220,22 @@ fn a_strategy_counts_only_with_a_clone_the_read_knows() {
 #[test]
 fn a_strategy_of_an_unregistered_broker_leaves_its_block_applicable() {
     use olobook_core::state::types::Cursor;
-    let config = hosting();
+    let contracts = hosting();
     let (answering, strategy) = (Address::repeat_byte(0xbb), Address::repeat_byte(0x5b));
     // FlipStrategyFactory.create(broker): the factory's StrategyCreated
     let created = strategy_created(answering, strategy, (1, 1));
-    let watched = creations(&config, |_| false, [&created].into_iter()).unwrap();
-    assert!(watched.is_empty(), "no address of the strategy");
+    let watched = creations(&contracts, &Created::default(), [&created].into_iter()).unwrap();
+    assert_eq!(watched, Created::default(), "no address of the strategy");
     assert!(
-        !plan::requests(&config, &watched)
+        !plan::requests(&contracts, &watched)
             .q2
             .addresses
             .contains(&strategy)
     );
+    let deployment = olobook_core::state::DeploymentConfig {
+        chain_id: 8453,
+        book: contracts.book,
+    };
     let cursor = Cursor {
         block: 100,
         hash: B256::ZERO,
@@ -176,8 +256,15 @@ fn a_strategy_of_an_unregistered_broker_leaves_its_block_applicable() {
         )
     };
     // what the reads fetch: the factory's log alone, an anomaly of the periphery
-    let mut state = olobook_core::state::DeploymentState::new(config, OWNER, cursor);
-    let applied = crate::apply::apply_blocks(&mut state, &[block(vec![&created])]).unwrap();
+    let mut state = olobook_core::state::DeploymentState::new(
+        deployment,
+        contracts.sources.clone(),
+        OWNER,
+        cursor,
+    );
+    let applied =
+        crate::apply::apply_blocks(&mut state, &[block(vec![&created])], &contracts.sources)
+            .unwrap();
     assert_eq!(applied.len(), 1);
     assert_eq!(applied[0].output.rows.anomalies.len(), 1);
     assert!(state.book().strategy(strategy).is_none());

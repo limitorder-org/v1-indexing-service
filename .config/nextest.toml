@@ -2,12 +2,12 @@
 # machine of its own (check.yml). A test database's pool holds up to 8, a process of the binary up to 5 (its pool of 4,
 # tests/acceptance/support/service.rs, and the lock's own), a database's creation or drop 1 more for a moment. The
 # tests that run four runs at once, scenario A's batch sizes and kill points (tests/acceptance/scenario_a/), each hold
-# up to 64 (four databases and processes and its reference's database); every other test up to 36 (two databases,
-# three processes and a CLI command's pool). Four tests at a time with at most one of the first kind: at most
-# 64 + 3 x 36 = 172, under the 300 of CI's server (check.yml); a developer's server needs max_connections of at least
-# 200 (README.md). CI's acceptance shards are as many as the four-runs tests, which stay consecutive in name order so
-# that each lands in a shard of its own; scripts/check.sh fails a partition that holds two of them, as they would run
-# one after the other.
+# up to 64 (four databases and processes and its reference's database); every other test up to 36 (two databases, and
+# three processes and a CLI command's pool or four processes). Four tests at a time with at most one of the first kind:
+# at most 64 + 3 x 36 = 172, under the 300 of CI's server (check.yml); a developer's server needs max_connections of at
+# least 200 (README.md). CI's acceptance shards are as many as the four-runs tests, which stay consecutive in name
+# order so that each lands in a shard of its own; scripts/check.sh fails a partition that holds two of them, as they
+# would run one after the other.
 [profile.default]
 test-threads = 4
 

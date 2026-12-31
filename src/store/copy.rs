@@ -123,6 +123,25 @@ impl CopyBuffer {
         self.field(&body)
     }
 
+    /// A `bigint[]` of one dimension, or of none when it is empty: the dimensions, no null among the elements, the
+    /// element's type; the dimension's length and first index, 1; then each element with its length.
+    pub fn i64s(&mut self, values: &[i64]) -> Result<&mut Self, StoreError> {
+        const BIGINT: i32 = 20;
+        let length = i32::try_from(values.len())
+            .map_err(|_| StoreError::Column("copy", "an array past 2^31".to_owned()))?;
+        let mut body = [i32::from(length > 0), 0, BIGINT]
+            .map(i32::to_be_bytes)
+            .concat();
+        if length > 0 {
+            body.extend([length, 1].map(i32::to_be_bytes).concat());
+        }
+        for value in values {
+            body.extend(8_i32.to_be_bytes());
+            body.extend(value.to_be_bytes());
+        }
+        self.field(&body)
+    }
+
     /// The trailer, and the stream's bytes.
     pub fn finish(mut self) -> Vec<u8> {
         self.bytes.extend_from_slice(&(-1_i16).to_be_bytes());

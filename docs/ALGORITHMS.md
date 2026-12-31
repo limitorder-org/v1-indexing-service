@@ -229,14 +229,15 @@ An account's claimable, the owner's own or one of its clones', is the same sum o
 
 ### 7.3 Flip-pending
 
-A pool record `r` of a clone `c` is **flip-pending** when a flip of its pair would claim it now and grow the pair's
-other leg by it (BROKER_HOSTING "FlipStrategy: Flip to Make pairs, just in time"; OI 4.5). With `s` the clone's
-strategy and `p` its policy, all of these hold:
+A pool record `r` of a clone `c` is **flip-pending** when a flip of a pair whose leg it is would claim it now and grow
+the pair's other leg by it (BROKER_HOSTING "FlipStrategy: Flip to Make pairs, just in time"; OI 4.5). `c` may have
+several strategies (EVENTS.md 5.5), each looked at on its own ("Several strategies", below). With `s` one of them and
+`p` its policy, a pair `P` of `s` **flips** `r` when all of these hold:
 
-1. `c` has a strategy, `p.enabled`, and `c` is not paused;
-2. `r` is a **leg** of a live pair `P` of `s` (EVENTS.md 5.6): `c`'s record at a position bound to `P`, on `P`'s side
-   for it and at `P`'s tick for that side, in `P`'s version; and `r.unclaimed > 0`. `O` is `P`'s other leg, `o` its
-   `open` (0 when that leg is empty);
+1. `p.enabled`, and `c` is not paused;
+2. `r` is a **leg** of the live pair `P` of `s` (EVENTS.md 5.6): `c`'s record at a position that `s` bound to `P`, on
+   `P`'s side for it and at `P`'s tick for that side, in `P`'s version; and `r.unclaimed > 0`. `O` is `P`'s other leg,
+   `o` its `open` (0 when that leg is empty);
 3. not "nothing to flip": a leg of `P` goes on its own, `r` or `O`: its `unclaimed > 0`, and its `open` is 0 or its
    `unclaimed ≥ p.minEligibleFilled`. A flip that flips one leg flips the other leg's fills too, below the minimum
    (FlipStrategy `_flipPair`), so `r` passes when `O` goes;
@@ -260,15 +261,22 @@ clone refuse that call and the whole flip revert. With the bid filled to `open` 
 filled, the flip amends the ask by the bid's base, claiming the bid, and then rests the ask's proceeds as a new bid:
 claim, amend and place.
 
+**Several strategies.** A strategy binds a position to one pair, so `r` is a leg of at most one pair of each strategy of
+`c`; it may be a leg of a pair of two of them, when one rested an order where the other's leg used to rest, on the same
+side and at the same tick. Each contract then takes `r` for its leg, and whichever is flipped first gets the fills. A
+filled order has **one** flip here, never two: that of the first pair that flips it by the conditions above, the pair
+`r` was placed for before the others (EVENTS.md 5.6, "An order's pair"), then by strategy address ascending. `r` is
+flip-pending when there is one.
+
 A pair of an older version is flip-pending too: its flip moves it into the current version, both legs cancelled there
 and rested again in the current version (BROKER_HOSTING "The pair's version, and its move"), and 4 uses `o`, the other
 leg's open in the older version. Each leg is judged on its own against the other leg as it is now, so a pair whose two
 legs both filled can have two flip-pending legs. Batch sub-orders are never flip-pending (a pair's legs are pool
 orders).
 
-A flip-pending leg's fill is shown as a JIT order on `O`'s side, at `O`'s tick in the market's current version, of size
-`n − o`: what the flip adds to `O` [product]. It is shown whoever holds `O`'s position, since a flip probes past a busy
-one (OLO_ROUTER "Flips").
+A flip-pending leg's fill is shown as a JIT order of its one flip, on `O`'s side, at `O`'s tick in the market's current
+version, of size `n − o`: what the flip adds to `O` [product]. It is shown whoever holds `O`'s position, since a flip
+probes past a busy one (FLIP_RULES "Before the take").
 
 ## 8. Saved vs taking [service]
 
@@ -376,8 +384,8 @@ key** `(block, logIndex, subIndex, seq, rank)`; the API lists the rows by it, de
 | Fill | a `fills` row of the owner's order | the fill's `(block, log_index, sub_index, 0, 0)` | side (the order's), price `P(tick)`, base `units × 10^q`, quote `quoteDown(base, tick)`, rebate (6, per fill), the order's pair (EVENTS.md 5.6) |
 | Claim | an `order_events` row of kind `claim`, or a `cancel`/`modify` row with `filled_paid > 0` | the row's `(block, log_index, sub_index, seq, 0)` | base received (a bid's `proceeds`), quote received (an ask's `proceeds`), rebate `maker_part`, the order's pair (EVENTS.md 5.6) |
 | Cancel | an `order_events` row of kind `cancel` | the row's `(block, log_index, sub_index, seq, 1)` | refund: an ask's base, a bid's quote, the order's pair (EVENTS.md 5.6) |
-| Market order | a `takes` row with `owner` = the owner and `taker ≠ router` (a take of a multicall TAKE op included: an uncross is two of them, EVENTS.md 3.3) | its take's `(block, log_index, fill_count, 0, 0)` | side, base, quote, fee |
-| Swap | the `takes` rows of one transaction with `taker = router` and `owner` = the owner | the last of those takes' `(block, log_index, fill_count, 0, 0)` | 10.1 |
+| Market order | a `takes` row with `owner` = the owner that is no router take (`flows_known` null, SCHEMA.md 4.1; a take of a multicall TAKE op included: an uncross is two of them, EVENTS.md 3.3) | its take's `(block, log_index, fill_count, 0, 0)` | side, base, quote, fee |
+| Swap | a `swaps` row with `owner` = the owner: one trade through a router (EVENTS.md 7.3) | its event's `(block, log_index, 0, 0, 0)`; without an event, its last take's `(block, log_index, fill_count, 0, 0)` | 10.1 |
 | Flip | a `flips` row of one of the owner's strategies (`flip_strategies.owner`), one leg of one of its pairs grown (EVENTS.md 5.6) | the `Flipped`'s `(block, log_index, 0, 0, 0)` | the pair, the leg's order, side and tick, price `P(tick)`, `grown_by`, `leg_amount`, `round_trip`, `from_version` |
 | Batch settle | a batch call of the owner (its `batch_updates` row) with an `order_events` row of `filled_paid > 0` (kinds 10 to 14) | the `BatchUpdated`'s `(block, log_index, 0, 0, 0)` | the slot; its sub-orders with fills settled; base received (`Σ proceeds` of its rows whose side before is a bid), quote received (`Σ proceeds` of those whose side before is an ask); fee and rebate, the call's `fee` and `maker_part` |
 | Pair hosted, updated, moved, cancelled | a `flip_pair_events` row of the owner (EVENTS.md 5.6), one row each by its kind | the `PairSet`'s or `PairCancelled`'s `(block, log_index, 0, 0, 0)` | the pair, its market, version, positions and ticks, and its legs' amounts |
@@ -388,6 +396,7 @@ The key is unique to a row:
 - At one Take log, the fills have `subIndex` 0 to `fill_count − 1`. At most one Market order or Swap row has
   `subIndex = fill_count`: a take belongs to a Market order or to a swap, never both. So descending order lists a
   take's row before its fills [here].
+- At a router's event, one row stands, its swap's.
 - At one settle log, `order_events` rows differ in `(sub_index, seq)`. A cancel row that also gives a Claim row (its
   `filled_paid > 0`) gives the two rows ranks 0 and 1.
 - At a `Flipped`, a `BatchUpdated`, a `PairSet` or a `PairCancelled`, one row stands: no other row is read at a
@@ -406,40 +415,75 @@ Rules:
 
 ### 10.1 Swap rows [product]
 
-A swap row is shown per transaction: the transaction's router takes in log order, with their fills, as the row's
-parts. A transaction may call the router more than once, or call it through another contract. Its amounts are given
-only where the takes' own flows (EVENTS.md 7.3) determine them, and are null otherwise. With `paid` and `got` as in
-EVENTS.md 7.3:
+A swap is one trade through a router, whatever orders it filled and wherever the rest of it went (EVENTS.md 7.3): one
+for each event of a router's, and one for all of a transaction's router takes without an event, since the logs do not
+part them. The epilogue writes its row (`swaps`, SCHEMA.md 4.10), with:
 
-- `sender` = the takes' `owner`: the transaction's sender (EVENTS.md 7.2).
-- `flowsKnown` = every take's flows are **known**: its `flows_known` is true, and no `account_mismatches` row of the
-  router (SCHEMA.md 4.8) has a window `batch_from .. block_number` that holds the take's block, in any token. Such a
-  row means the router's money did not add up in that batch (SYNC.md 5.4), so no flow read there is trusted. The rows
-  are read with the history; the state is not changed.
+- `sender`: who sent the trade, the event's sender; without an event, the transaction's. `owner = attr(sender)`
+  (EVENTS.md 1.4), as its takes' (7.2). A wallet's list has the swaps it owns. One that names it as the recipient alone
+  is not in it: anybody can name any wallet.
+- Its parts: its takes in log order, with their fills, then what its executor says of its own, `fills` as it stands
+  (EVENTS.md 3.2).
+- `channel`: the event's number of whoever built the trade, 0 for none and without an event. It is the sender's word.
+- `executor`: the contract that a `Traded` called; null of any other swap.
+- What the sender paid and the recipient received, below. The tokens are addresses, as the logs name them: a swap of an
+  executor alone may be of tokens that the book has never listed.
+
+**By its `Traded`.** The event says both sides whole, the executor's part in them, so `flowsKnown` is true whatever its
+takes' flows are: `tokenIn`, `amountIn` = `amounts[0..127]`, `payer` = `sender` and `nativeIn` = `flags[160]`;
+`tokenOut`, `amountOut` = `amounts[128..255]`, `recipient` = the event's and `nativeOut` = `flags[161]`. Of an output of
+2^128 or more the event has the low 128 bits alone (OLO_ROUTER "Logs"), and so has `amountOut`.
+
+**By its takes,** of any other swap. A side is given whole, only where the takes' own flows (EVENTS.md 7.3) determine
+it. Otherwise its four fields are null, also the payer or the recipient that an event names. With `paid` and `got` as in
+EVENTS.md 7.3, and a take's **router** its own `taker`:
+
+- `flowsKnown` = every take's `flows_known`.
+- **A take's payer and receiver.** A take whose `in_from` is its own router was paid in native ETH, and one whose
+  `out_to` is its own router was unwrapped and sent as ETH: its payer, or its receiver, is **native**, the same for
+  every router. Any other take's payer is its `in_from`, and its receiver its `out_to`.
 - **Pay side.** Let `P` be the takes with `in_from` set. The pay side is determined when `flowsKnown`, `P` is not
-  empty, and every take of `P` has the same input token and the same `in_from`. Then:
+  empty, and every take of `P` has the same input token and the same payer. Then:
   - `tokenIn` = that input token;
-  - `amountIn` = Σ `paid` over `P` (the router's `charged`);
-  - `payer` = that `in_from`, `nativeIn = false`. When `in_from` is the router, the input was native ETH: `payer` is
-    null (the ETH's sender is not in the logs) and `nativeIn = true`.
-
-  When the pay side is not determined, `tokenIn`, `amountIn`, `payer` and `nativeIn` are null.
-- **Receive side.** Let `R` be the takes with `out_to` set. The receive side is determined when `flowsKnown`, `R` is
-  not empty, and every take of `R` has the same output token and the same `out_to`. Then:
+  - `amountIn` = Σ `paid` over `P` (what its routers `charged`);
+  - `payer` = that payer, `nativeIn = false`; when it is native, `nativeIn = true` and `payer` is the `sender` of a swap
+    with an event, which sent the ETH, and null without one (no log says who did).
+- **Receive side, with an event.** The event names the `recipient` and says whether they were paid in native ETH,
+  `nativeOut` (EVENTS.md 3.2). `tokenOut` is the one token of which the swap gave something (EVENTS.md 7.3, "What a swap
+  gave"), and `amountOut` what the book paid the recipient of it, 0 when all of it stayed with the router. The side is
+  determined when `flowsKnown`, there is such a token, and the recipient was paid no more of it than the swap gave: with
+  more, a flow was misread.
+- **Receive side, without one.** Let `R` be the takes with `out_to` set. The receive side is determined when
+  `flowsKnown`, `R` is not empty, and every take of `R` has the same output token and the same receiver. Then:
   - `tokenOut` = that output token;
-  - `amountOut` = Σ `got` over `R` (the router's `received`);
-  - `recipient` = that `out_to`, `nativeOut = false`. When `out_to` is the router, the output was unwrapped and sent
-    as ETH: `recipient` is null (that transfer is not logged) and `nativeOut = true`.
+  - `amountOut` = Σ `got` over `R` (what its routers `received`);
+  - `recipient` = that receiver, `nativeOut = false`; when it is native, `recipient` is null (that transfer is not
+    logged) and `nativeOut = true`.
 
-  When the receive side is not determined, `tokenOut`, `amountOut`, `recipient` and `nativeOut` are null.
+A take that paid from or delivered to its router's own account (a route's middle hop) is in neither sum. What a route
+left over and got back (EVENTS.md 7.3) is not part of `amountOut`. The sums are held at `2^256 − 1` (EVENTS.md 1.5).
 
-A take that paid from or delivered to the router's own account (a route's middle hop) is in neither sum. A refund of
-the router's leftovers (EVENTS.md 7.3) is not part of `amountOut`.
+**What stayed with the router,** `kept`, of a swap with an event, by its takes or by its `Traded`: what the swap gave of
+`tokenOut` less what the book paid the recipient of it (EVENTS.md 7.3), and 0 of a swap that gave nothing. It is null of
+a swap without an event, and when the logs do not tell: a take of the swap has unknown flows, or the recipient was paid
+more than the swap gave.
+
+**On a read,** a swap with an event is shown as its row has it. `flowsKnown` of one without an event is false too, and
+its two sides null, when an `account_mismatches` row of a router of its takes (SCHEMA.md 4.8) has a window `batch_from ..
+block_number` that holds its block, in any token. Such a row means that router's money did not add up in that batch
+(SYNC.md 5.4), so no flow read there by the logs' order alone is trusted. The rows are read with the history; the state
+is not changed.
+
+A mismatch hides nothing of a swap with an event. The event bounds the swap's takes and names who paid them, so a
+misreading there (EVENTS.md 7.3) is its own trade's alone, and a mismatch does not say which trade's it is. It stays what
+it is for the operators, a row, a metric and an alert.
 
 ## 11. Hosting [service]
 
-A Hosting is a registered Broker clone (EVENTS.md 2.1) with a FlipStrategy. A Hosting's numbers are
-in its home market's quote token (EVENTS.md 7.5); the formulas too [product]. Without a home market, a Hosting has
+A Hosting is a registered Broker clone (EVENTS.md 2.1) with at least one FlipStrategy. Its value, deposits, withdrawals,
+home market and PnL are of the clone's money, and do not depend on how many strategies trade it; its flips and round
+trips are the sums over its strategies (11.4). A Hosting's numbers are in its home market's quote token (EVENTS.md 7.5);
+the formulas too [product]. Without a home market, a Hosting has
 no value, PnL or transfer values (null).
 
 ### 11.1 Value
@@ -520,13 +564,14 @@ A pair's **round trips in 24 hours** are its `flips` rows (by its strategy and i
 `block_time` in the last 24 hours (1.2): the app's "24h cycles" [product]. They are history rows, so the number is null
 unless its window is covered (1.5).
 
-`flips` = `retired_flips` + Σ over the strategy's live pairs of `bid_flips + ask_flips`; `roundTrips` =
-`retired_round_trips` + Σ over them of `min(bid_flips, ask_flips)`. A pair is counted by its id, which the strategy
-never reuses and which a move into a newer version keeps (the strategy stores a pair per version, `_pairKey`): its
-counts go on through a move. A cancelled pair leaves the state and its counts go to the strategy's retired counts at
-its `PairCancelled`, its only retirement (EVENTS.md 5.6), so every `Flipped` the strategy ever logged stays counted, as
-the app counts them, grouped by pair id. All of it is state (STATE.md 2), so an imported deployment's counts
-equal a replay's from the start with no carry (VERIFICATION.md 2, P6).
+A strategy's `flips` = `retired_flips` + Σ over its live pairs of `bid_flips + ask_flips`; its `roundTrips` =
+`retired_round_trips` + Σ over them of `min(bid_flips, ask_flips)`. A Hosting's `flips` and `roundTrips` are the sums of
+its strategies' [here]. A pair is counted by its strategy and its id, which the strategy never reuses and which a move
+into a newer version keeps (the strategy stores a pair per version, `_pairKey`): its counts go on through a move. A
+cancelled pair leaves the state and its counts go to the strategy's retired counts at its `PairCancelled`, its only
+retirement (EVENTS.md 5.6), so every `Flipped` the strategy ever logged stays counted, as the app counts them, grouped
+by pair id. All of it is state (STATE.md 2), so an imported deployment's counts equal a replay's from the start with no
+carry (VERIFICATION.md 2, P6).
 
 ### 11.5 A pair's hosting and its legs' stored amounts
 

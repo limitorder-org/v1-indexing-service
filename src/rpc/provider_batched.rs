@@ -33,19 +33,17 @@ impl<T: RpcTransport> Provider<T> {
         calls: &[(&str, Value)],
         missing: &(dyn Fn(usize, &Value) -> bool + Sync),
     ) -> Result<Vec<Value>, Attempt> {
-        self.batch_noting(calls, missing, 0, &|| ()).await
+        self.batch_noting(calls, missing, &|| ()).await
     }
 
     /// The answers of one read's calls, in the order asked: the calls go as batches of at most `BATCH_CALLS`, sent
     /// `BATCHES_IN_FLIGHT` at a time, each with SYNC.md 2.5's rules and its own retries. A call that fails for good
-    /// fails them all. The calls' block was already answered as not found `absent` times; `lacks` is called at each
-    /// answer saying the provider lacks the block (2.5, "Not found"), before it is asked again: a read of the live mode
-    /// then also asks a provider that has named the block (10.4, "Hedged asks").
+    /// fails them all. `lacks` is called at each answer saying the provider lacks the block (2.5, "Not found"), before it is
+    /// asked again: a read of the live mode then also asks a provider that has named the block (10.4, "Hedged asks").
     pub async fn batch_noting(
         &self,
         calls: &[(&str, Value)],
         missing: &(dyn Fn(usize, &Value) -> bool + Sync),
-        absent: u32,
         lacks: &(dyn Fn() + Sync),
     ) -> Result<Vec<Value>, Attempt> {
         let batches: Vec<&[(&str, Value)]> = calls.chunks(BATCH_CALLS).collect();
@@ -58,7 +56,7 @@ impl<T: RpcTransport> Provider<T> {
                 sent.push(async move {
                     // an index among the read's calls, far below usize::MAX
                     let named = |at: usize, value: &Value| missing(start.saturating_add(at), value);
-                    self.one_batch(batch, &named, absent, lacks).await
+                    self.one_batch(batch, &named, lacks).await
                 });
                 // at most calls.len()
                 first = first.saturating_add(batch.len());

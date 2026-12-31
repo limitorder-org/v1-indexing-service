@@ -69,6 +69,7 @@ pub(super) struct TakeRecord {
     pub(super) in_from: Option<Vec<u8>>,
     pub(super) out_to: Option<Vec<u8>>,
     pub(super) flows_known: Option<bool>,
+    pub(super) swap_log_index: Option<i32>,
 }
 
 impl TakeRecord {
@@ -92,6 +93,9 @@ impl TakeRecord {
             in_from: option_address(self.in_from, "in_from")?,
             out_to: option_address(self.out_to, "out_to")?,
             flows_known: self.flows_known,
+            swap_log_index: (self.swap_log_index)
+                .map(|log_index| narrow(log_index, "swap_log_index"))
+                .transpose()?,
         })
     }
 }
@@ -116,7 +120,8 @@ pub async fn takes(
             takes_query!(
                 r#"SELECT block_number, log_index, extract(epoch FROM block_time)::bigint AS "block_time!", tx_hash,
                           market_id, version, taker, owner, is_buy, base::text AS "base!", quote::text AS "quote!",
-                          fee::text AS "fee!", fill_count, first_tick, last_tick, in_from, out_to, flows_known
+                          fee::text AS "fee!", fill_count, first_tick, last_tick, in_from, out_to, flows_known,
+                          swap_log_index
                      FROM takes WHERE dep = $1 AND (block_number, log_index) < ($2, $3) AND block_number >= $4
                     ORDER BY block_number DESC, log_index DESC LIMIT $5"#,
                 dep, key.0, key.1, min_block, limit
@@ -128,7 +133,8 @@ pub async fn takes(
             takes_query!(
                 r#"SELECT block_number, log_index, extract(epoch FROM block_time)::bigint AS "block_time!", tx_hash,
                           market_id, version, taker, owner, is_buy, base::text AS "base!", quote::text AS "quote!",
-                          fee::text AS "fee!", fill_count, first_tick, last_tick, in_from, out_to, flows_known
+                          fee::text AS "fee!", fill_count, first_tick, last_tick, in_from, out_to, flows_known,
+                          swap_log_index
                      FROM takes WHERE dep = $1 AND (block_number, log_index) > ($2, $3)
                     ORDER BY block_number, log_index LIMIT $4"#,
                 dep, key.0, key.1, limit
@@ -155,7 +161,8 @@ async fn market_takes(
             takes_query!(
                 r#"SELECT block_number, log_index, extract(epoch FROM block_time)::bigint AS "block_time!", tx_hash,
                           market_id, version, taker, owner, is_buy, base::text AS "base!", quote::text AS "quote!",
-                          fee::text AS "fee!", fill_count, first_tick, last_tick, in_from, out_to, flows_known
+                          fee::text AS "fee!", fill_count, first_tick, last_tick, in_from, out_to, flows_known,
+                          swap_log_index
                      FROM takes WHERE dep = $1 AND market_id = $2 AND (block_number, log_index) < ($3, $4)
                       AND block_number >= $5
                     ORDER BY block_number DESC, log_index DESC LIMIT $6"#,
@@ -168,7 +175,8 @@ async fn market_takes(
             takes_query!(
                 r#"SELECT block_number, log_index, extract(epoch FROM block_time)::bigint AS "block_time!", tx_hash,
                           market_id, version, taker, owner, is_buy, base::text AS "base!", quote::text AS "quote!",
-                          fee::text AS "fee!", fill_count, first_tick, last_tick, in_from, out_to, flows_known
+                          fee::text AS "fee!", fill_count, first_tick, last_tick, in_from, out_to, flows_known,
+                          swap_log_index
                      FROM takes WHERE dep = $1 AND market_id = $2 AND (block_number, log_index) > ($3, $4)
                     ORDER BY block_number, log_index LIMIT $5"#,
                 dep, market_id, key.0, key.1, limit
@@ -191,7 +199,8 @@ async fn owner_takes(
             takes_query!(
                 r#"SELECT block_number, log_index, extract(epoch FROM block_time)::bigint AS "block_time!", tx_hash,
                           market_id, version, taker, owner, is_buy, base::text AS "base!", quote::text AS "quote!",
-                          fee::text AS "fee!", fill_count, first_tick, last_tick, in_from, out_to, flows_known
+                          fee::text AS "fee!", fill_count, first_tick, last_tick, in_from, out_to, flows_known,
+                          swap_log_index
                      FROM takes WHERE dep = $1 AND owner = $2 AND (block_number, log_index) < ($3, $4)
                       AND block_number >= $5
                     ORDER BY block_number DESC, log_index DESC LIMIT $6"#,
@@ -204,7 +213,8 @@ async fn owner_takes(
             takes_query!(
                 r#"SELECT block_number, log_index, extract(epoch FROM block_time)::bigint AS "block_time!", tx_hash,
                           market_id, version, taker, owner, is_buy, base::text AS "base!", quote::text AS "quote!",
-                          fee::text AS "fee!", fill_count, first_tick, last_tick, in_from, out_to, flows_known
+                          fee::text AS "fee!", fill_count, first_tick, last_tick, in_from, out_to, flows_known,
+                          swap_log_index
                      FROM takes WHERE dep = $1 AND owner = $2 AND (block_number, log_index) > ($3, $4)
                     ORDER BY block_number, log_index LIMIT $5"#,
                 dep, owner, key.0, key.1, limit
@@ -227,7 +237,8 @@ async fn tx_takes(
             takes_query!(
                 r#"SELECT block_number, log_index, extract(epoch FROM block_time)::bigint AS "block_time!", tx_hash,
                           market_id, version, taker, owner, is_buy, base::text AS "base!", quote::text AS "quote!",
-                          fee::text AS "fee!", fill_count, first_tick, last_tick, in_from, out_to, flows_known
+                          fee::text AS "fee!", fill_count, first_tick, last_tick, in_from, out_to, flows_known,
+                          swap_log_index
                      FROM takes WHERE dep = $1 AND tx_hash = $2 AND (block_number, log_index) < ($3, $4)
                       AND block_number >= $5
                     ORDER BY block_number DESC, log_index DESC LIMIT $6"#,
@@ -240,7 +251,8 @@ async fn tx_takes(
             takes_query!(
                 r#"SELECT block_number, log_index, extract(epoch FROM block_time)::bigint AS "block_time!", tx_hash,
                           market_id, version, taker, owner, is_buy, base::text AS "base!", quote::text AS "quote!",
-                          fee::text AS "fee!", fill_count, first_tick, last_tick, in_from, out_to, flows_known
+                          fee::text AS "fee!", fill_count, first_tick, last_tick, in_from, out_to, flows_known,
+                          swap_log_index
                      FROM takes WHERE dep = $1 AND tx_hash = $2 AND (block_number, log_index) > ($3, $4)
                     ORDER BY block_number, log_index LIMIT $5"#,
                 dep, tx, key.0, key.1, limit

@@ -22,6 +22,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_util::sync::CancellationToken;
 
 use crate::support::anvil::{Anvil, Fixture};
+use crate::support::contracts;
 use crate::support::pg::TestDb;
 use crate::support::rpc_proxy::RpcProxy;
 use crate::support::service::logged;
@@ -33,13 +34,6 @@ const AGREES: &str = "verification: the state agrees with the chain";
 /// under `export` (ACCEPTANCE 1).
 fn config_on(fixture: &Fixture, url: &str, every: u32, export: Option<&std::path::Path>) -> Config {
     let d = &fixture.deployment;
-    let source = |name: &str, key: &str| {
-        format!(
-            "  [chains.{name}]\n  address = \"{}\"\n  start_block = {}\n",
-            d[key].as_str().unwrap(),
-            d["startBlocks"][key].as_u64().unwrap()
-        )
-    };
     let export = export.map_or_else(String::new, |dir| {
         format!(
             "[snapshots.export]\nbucket = \"file://{}\"\nkms_key = \"file://{}\"\nstack = \"s1\"\npublish = true\n",
@@ -51,12 +45,9 @@ fn config_on(fixture: &Fixture, url: &str, every: u32, export: Option<&std::path
         "[service]\ninstance = \"acceptance\"\n[database]\nurl = \"postgres://localhost/unused\"\n{export}\
          [[chains]]\nchain_id = {}\nname = \"anvil\"\nrpc_http = [\"{url}\"]\nverify_every_blocks = {every}\n\
          finality = 1\n\
-         {}{}{}{}  [chains.fetch]\n  poll_ms = 100\n",
+         {}  [chains.fetch]\n  poll_ms = 100\n",
         d["chainId"].as_u64().unwrap(),
-        source("book", "book"),
-        source("router", "router"),
-        source("broker_factory", "brokerFactory"),
-        source("flip_strategy_factory", "flipFactory"),
+        contracts::toml(d),
     );
     config::parse(&text, &BTreeMap::<String, String>::new()).unwrap()
 }

@@ -68,7 +68,7 @@ pub(super) fn fill_json(
         RowOrder::Pool { pos } => ("pool", Some(pos.0), None, None),
         RowOrder::Batch { slot, idx } => ("batch", None, Some(slot.0), Some(idx)),
     };
-    let pair = Record::filled(fill).map_or(Value::Null, |record| pairs.of(state, record));
+    let pair = Record::filled(fill).map_or(Value::Null, |record| pairs.of(record));
     Ok(json!({
         "cursor": cursor,
         "block": fill.block_number,
@@ -98,7 +98,6 @@ pub(super) fn fill_json(
         "selfTrade": fill.self_trade,
         "rebate": fill_rebate(state, fill).map_err(derived)?.to_string(),
         "pair": pair,
-        "legPair": pair,
     }))
 }
 
@@ -169,9 +168,7 @@ fn embedded_scope(take: &TakeRow, generation: u64) -> Scope {
 }
 
 /// A Take (API.md 3.4).
-fn take_json(served: &Served, take: &TakeRow, cursor: String, fills: Vec<Value>) -> Value {
-    let chain = &served.chain;
-    let router = chain.router.as_ref().map(|s| s.address.0);
+fn take_json(take: &TakeRow, cursor: String, fills: Vec<Value>) -> Value {
     json!({
         "cursor": cursor,
         "block": take.block_number,
@@ -182,7 +179,7 @@ fn take_json(served: &Served, take: &TakeRow, cursor: String, fills: Vec<Value>)
         "version": take.version.0,
         "taker": hex_address(take.taker),
         "owner": hex_address(take.owner),
-        "viaRouter": Some(take.taker) == router,
+        "viaRouter": take.flows_known.is_some(),
         "side": if take.is_buy { "buy" } else { "sell" },
         "base": take.base.to_string(),
         "quote": take.quote.to_string(),
@@ -249,7 +246,7 @@ fn take_bound(page: &PageOf, key: Option<Vec<u64>>, floor: i64) -> Result<Bound,
 
 /// A take as a Take object with its first fills (API.md 3.4), its cursor `scope`'s, each fill's the take's fill list's.
 pub(super) fn take_object(
-    (served, state, pairs): (&Served, &DeploymentState, &Pairs),
+    (state, pairs): (&DeploymentState, &Pairs),
     take: &TakeRow,
     first: &std::collections::BTreeMap<(u64, u32), Vec<FillRow>>,
     scope: &Scope,
@@ -274,7 +271,7 @@ pub(super) fn take_object(
         })
         .collect::<Result<Vec<_>, _>>()?;
     let cursor = scope.encode(&[take.block_number, u64::from(take.log_index)]);
-    Ok(take_json(served, take, cursor, fills))
+    Ok(take_json(take, cursor, fills))
 }
 
 /// The takes list without a filter, newest first (API.md 5.1, 1.6): the cursor of a Take embedded in another list's
@@ -304,7 +301,7 @@ fn render_takes(
 ) -> Result<Vec<Value>, ApiError> {
     at_view(&served.publisher, meta, |s| {
         rows.iter()
-            .map(|take| take_object((served, s, pairs), take, first, scope))
+            .map(|take| take_object((s, pairs), take, first, scope))
             .collect::<Result<Vec<_>, ApiError>>()
     })?
 }

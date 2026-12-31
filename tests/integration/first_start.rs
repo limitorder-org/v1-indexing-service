@@ -7,7 +7,7 @@ use olobook_indexer::fetch::once::OnceError;
 use olobook_indexer::pipeline::first_start::{FirstStartError, from_start};
 use serde_json::Value;
 
-use crate::sample_batch::{FIXTURE, devnet, devnet_starts, pool_of};
+use crate::sample_batch::{FIXTURE, devnet, devnet_sources, pool_of};
 use crate::support::fake_chain::{StreamBlock, read_stream};
 use crate::support::pg::TestDb;
 
@@ -38,7 +38,7 @@ async fn count(db: &TestDb, table: &str) -> i64 {
 }
 
 /// Spec: SYNC 7.1 (phase 2: the deployments row, chain_cursor at the block before the book's deployment block with
-/// that block's hash and time, status backfill, epoch 1; the constructor's settings row alone, the deployer as owner),
+/// that block's hash and time, status backfill, epoch 1; the constructor's settings row, the deployer as owner),
 /// 2.4 (the deployer: the sender of the book's first log's transaction); SCHEMA 2.1 (the history coverage of a replay
 /// from the book's start: book_start_block and its parent's time); EVENTS 4.16
 #[tokio::test]
@@ -57,8 +57,8 @@ async fn a_first_start_writes_the_deployment_its_cursor_and_the_settings_row() {
     let started = from_start(
         &db.pool,
         &pool_of(&stream),
-        devnet(),
-        &devnet_starts(&stream),
+        (devnet(), devnet_sources()),
+        first.number,
     )
     .await
     .unwrap();
@@ -145,9 +145,8 @@ async fn a_start_block_that_is_not_the_deployment_block_writes_nothing() {
     };
     let stream = read_stream(&format!("{FIXTURE}/blocks.jsonl"));
     let block = not_a_deployment_block(&stream);
-    let mut starts = devnet_starts(&stream);
-    starts.book = block;
-    let error = from_start(&db.pool, &pool_of(&stream), devnet(), &starts)
+    let deployment = (devnet(), devnet_sources());
+    let error = from_start(&db.pool, &pool_of(&stream), deployment, block)
         .await
         .unwrap_err();
     assert!(
@@ -155,6 +154,38 @@ async fn a_start_block_that_is_not_the_deployment_block_writes_nothing() {
             error,
             FirstStartError::Read(OnceError::NotDeploymentBlock { block: b, .. }) if b == block
         ),
+        "{error}"
+    );
+    for table in ["deployments", "chain_cursor", "book_settings"] {
+        assert_eq!(count(&db, table).await, 0, "{table} is empty");
+    }
+}
+
+/// Spec: SYNC 7.1 (the start fails when the current router, BrokerFactory or FlipStrategyFactory of the configuration
+/// does not answer as 7.9's table asks of one that is to become current; it writes nothing), 7.9 (a
+/// FlipStrategyFactory's `brokerFactory()`, the one it is listed with)
+#[tokio::test]
+async fn a_current_factory_that_serves_another_writes_nothing() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let stream = read_stream(&format!("{FIXTURE}/blocks.jsonl"));
+    let mut sources = devnet_sources();
+    let another = Address::repeat_byte(0xbf);
+    sources.broker_factories.push(another);
+    sources.flip_factories[0].broker_factory = another;
+    let (serves, factory) = (
+        sources.broker_factories[0],
+        sources.flip_factories[0].address,
+    );
+    let deployment = (devnet(), sources);
+    let error = from_start(&db.pool, &pool_of(&stream), deployment, stream[0].number)
+        .await
+        .unwrap_err();
+    let said = format!("brokerFactory() {serves}");
+    assert!(
+        matches!(&error, FirstStartError::Sources { contract, answered }
+            if (*contract, answered) == (factory, &said)),
         "{error}"
     );
     for table in ["deployments", "chain_cursor", "book_settings"] {

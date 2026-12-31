@@ -1,9 +1,7 @@
 //! A writer's start of one deployment (SYNC.md 7.2 steps 1 and 3, 7.3, 7.7): a deployment without a `deployments`
 //! row is first-started (7.1); any other has its epoch raised, its reducer version checked, and its state loaded from
-//! the database, unless it is `resyncing`. A deployment whose config sources differ from its row is loaded, then
-//! paused with `config_changed` over no pause or an `rpc_unavailable` one; one whose sources equal its row again has a
-//! `config_changed` pause lifted. A planned handover's successor first follows on until the state it follows is at the
-//! raised cursor (7.8).
+//! the database, unless it is `resyncing`. A planned handover's successor first follows on until the state it follows
+//! is at the raised cursor (7.8).
 
 use olobook_core::state::DeploymentState;
 use sqlx::PgPool;
@@ -81,11 +79,6 @@ pub enum StartError {
     Store(#[from] StoreError),
 }
 
-/// Whether the config's sources and start blocks equal the row's (SCHEMA.md 2.1).
-fn same_sources(stored: &Stored, chain: &ChainConfig) -> bool {
-    stored.config == chain.core_config() && stored.starts == first_start::start_blocks(chain)
-}
-
 /// Starts the deployment `chain` names.
 pub async fn start<T: RpcTransport>(
     pool: &PgPool,
@@ -113,9 +106,9 @@ pub async fn start_catching_up<T: RpcTransport>(
     }
     drop(conn);
     catch_up(None).await;
-    let starts = first_start::start_blocks(chain);
+    let book_start = chain.book.start_block;
     let started = if chain.snapshot_import == "none" {
-        first_start::from_start(pool, rpc, config, &starts).await?
+        first_start::from_start(pool, rpc, (config, chain.sources()), book_start).await?
     } else {
         crate::snapshot::import::import(pool, rpc, chain, &reqwest::Client::new()).await?
     };
@@ -125,7 +118,7 @@ pub async fn start_catching_up<T: RpcTransport>(
             generation: started.row.generation,
             epoch: FIRST_EPOCH,
             config,
-            book_start: starts.book,
+            book_start,
         },
         state: started.state,
         status: CursorStatus::Backfill,
@@ -225,7 +218,7 @@ async fn start_existing(
         generation: stored.row.generation,
         epoch: raised.epoch,
         config: stored.config,
-        book_start: stored.starts.book,
+        book_start: stored.book_start,
     };
     if standing.status == CursorStatus::Resyncing {
         return Ok(Start::Resyncing { deployment });
@@ -245,20 +238,17 @@ async fn start_existing(
         step = "loaded",
         "handover"
     );
-    let reason = settle_config_pause(
-        conn,
-        &deployment,
-        standing.paused_reason.as_deref(),
-        same_sources(stored, chain),
-    )
-    .await?;
     // `live` once a batch ended at the head, until a resync (SYNC.md 5.1)
     let status = if standing.live_since_block.is_some() {
         CursorStatus::Live
     } else {
         CursorStatus::Backfill
     };
-    Ok(started((deployment, state, kept), status, reason))
+    Ok(started(
+        (deployment, state, kept),
+        status,
+        standing.paused_reason,
+    ))
 }
 
 /// A loaded deployment's start: running, `unavailable` under `rpc_unavailable`, or paused for another `reason`.
@@ -289,40 +279,4 @@ fn started(
             kept,
         },
     }
-}
-
-/// SYNC.md 7.3: pauses with `config_changed` when the sources differ (over no pause or `rpc_unavailable`), lifts it
-/// when they are equal again; the pause's reason after it.
-async fn settle_config_pause(
-    conn: &mut sqlx::PgConnection,
-    deployment: &Deployment,
-    reason: Option<&str>,
-    same: bool,
-) -> Result<Option<String>, StartError> {
-    let dep = deployment.dep;
-    Ok(match (same, reason) {
-        (false, None | Some("rpc_unavailable")) => {
-            cursor::pause(
-                conn,
-                dep,
-                deployment.epoch,
-                &PauseReason::ConfigChanged.row(),
-            )
-            .await?;
-            tracing::error!(
-                dep,
-                "the config's sources differ from the deployment's: paused"
-            );
-            Some(PauseReason::ConfigChanged.as_str().to_owned())
-        }
-        (true, Some("config_changed")) => {
-            cursor::lift_config_changed(conn, dep, deployment.epoch).await?;
-            tracing::info!(
-                dep,
-                "the config's sources equal the deployment's again: config_changed lifted"
-            );
-            None
-        }
-        (_, other) => other.map(str::to_owned),
-    })
 }

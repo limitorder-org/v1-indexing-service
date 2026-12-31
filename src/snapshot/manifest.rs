@@ -30,7 +30,7 @@ pub enum ManifestError {
     Signature(String),
 }
 
-/// A source the deployment was configured with (STATE.md 8.5 `sources`).
+/// A source a manifest names (STATE.md 8.5 `sources`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Source {
@@ -70,7 +70,8 @@ pub struct Manifest {
     pub block_time: u64,
     /// The full hash (STATE.md 9.1) of the state at the block.
     pub state_hash: String,
-    /// Every configured source, by name (`book`, `router`, `brokerFactory`, `flipFactory`).
+    /// `book`, the one source this build names. An exporter also reads the pointer of the stack before it, which may
+    /// name more.
     pub sources: BTreeMap<String, Source>,
     /// The coverage of the deployment that made it.
     pub history_from: HistoryFrom,

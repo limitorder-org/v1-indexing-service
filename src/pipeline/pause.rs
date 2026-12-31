@@ -32,8 +32,6 @@ pub enum PauseReason {
     DeepReorg,
     /// A verification pass found a difference (STATE.md 9.2).
     VerifyMismatch,
-    /// The config's sources differ from the deployment's (SCHEMA.md 2.1, SYNC.md 7.3).
-    ConfigChanged,
     /// The commit refused the batch's data (SYNC.md 6.2).
     CommitRefused,
     /// A block too big for so many providers that too few are left (SYNC.md 2.3, 3.6).
@@ -52,7 +50,6 @@ impl PauseReason {
             PauseReason::RpcUnavailable => "rpc_unavailable",
             PauseReason::DeepReorg => "deep_reorg",
             PauseReason::VerifyMismatch => "verify_mismatch",
-            PauseReason::ConfigChanged => "config_changed",
             PauseReason::CommitRefused => "commit_refused",
             PauseReason::BlockTooBig => "block_too_big",
         }

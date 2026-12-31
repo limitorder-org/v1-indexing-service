@@ -31,13 +31,14 @@ const METADATA: &str =
 
 /// Columns of SCHEMA.md 3 and 4 the expected files leave out, each with why no formula of the specification gives it
 /// (ACCEPTANCE.md 1). Any other column a file leaves out fails the comparison.
-const NOT_IN_FILES: [(&str, &str); 16] = [
+const NOT_IN_FILES: [(&str, &str); 17] = [
     ("batch_orders.created_tx", TX),
     ("batch_orders.last_fill_tx", TX),
     ("batch_updates.tx_hash", TX),
     ("broker_transfers.tx_hash", TX),
     ("flips.tx_hash", TX),
     ("flip_pair_events.tx_hash", TX),
+    ("swaps.tx_hash", TX),
     ("market_versions.tx_hash", TX),
     ("markets.listed_tx", TX),
     ("order_events.tx_hash", TX),
@@ -134,6 +135,8 @@ pub(crate) fn names(d: &Value) -> BTreeMap<String, String> {
     for (name, key) in [
         ("book", "book"),
         ("router", "router"),
+        ("brokerFactory", "brokerFactory"),
+        ("flipFactory", "flipFactory"),
         ("C", "clone"),
         ("S", "strategy"),
         ("WETH", "weth"),

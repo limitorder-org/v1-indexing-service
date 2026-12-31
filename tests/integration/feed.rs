@@ -1,4 +1,4 @@
-//! The global fill feed with its flips (API.md 5.2, `flips=true`; 1.6, list 10; 3.3 `legPair`; 3.5) over HTTP on
+//! The global fill feed with its flips (API.md 5.2, `flips=true`; 1.6, list 10; 3.3 `pair`; 3.5) over HTTP on
 //! scenario A's committed state, against the rows the independent computation expects
 //! (tests/acceptance/expected/A.json `api.feed`); and what each flip paid where a transaction flips several pairs, which
 //! scenario A does not do, on rows written by hand.
@@ -93,7 +93,7 @@ async fn takes_name_the_same_pairs(base: &str, fills: &Value) {
 /// Spec: API 5.2 (`flips=true`: one list of the fills and the flips in log order, `limit` counting both, `next` the last
 /// row's cursor of either kind; without it `flips` is null and the fills are the same), 1.6 (list 10: every row's
 /// cursor resumes after it, a page boundary skips and repeats none; oldest first, an empty page's `next` is the
-/// request's cursor), 3.3 (`pair`, `legPair`), 3.4 (a take's fills), 3.5 (every field of a Flip, and no other); ACCEPTANCE 2 ("Fills and flips")
+/// request's cursor), 3.3 (`pair`), 3.4 (a take's fills), 3.5 (every field of a Flip, and no other); ACCEPTANCE 2 ("Fills and flips")
 #[tokio::test]
 async fn the_feed_lists_the_fills_and_the_flips_as_one_list() {
     let Some(db) = TestDb::new().await else {
@@ -329,9 +329,9 @@ async fn written(rows: &HistoryRows) -> Option<TestDb> {
     for sql in [
         "SET session_replication_role = replica",
         "INSERT INTO flip_strategies (dep, strategy, broker, owner, enabled, min_eligible_filled, retired_flips,
-           retired_round_trips, created_block)
+           retired_round_trips, created_block, factory)
          VALUES (1, decode(repeat('5a', 20), 'hex'), decode(repeat('c1', 20), 'hex'), decode(repeat('0a', 20), 'hex'),
-           true, 0, 0, 0, 1)",
+           true, 0, 0, 0, 1, decode(repeat('f1', 20), 'hex'))",
         "SET session_replication_role = origin",
     ] {
         sqlx::query(sqlx::AssertSqlSafe(sql))

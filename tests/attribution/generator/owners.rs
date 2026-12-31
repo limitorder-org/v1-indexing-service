@@ -169,7 +169,7 @@ impl Generator {
             },
             list: TakeList::pool([PoolEntry { pos, tick: tick.0 }]).ok()?,
         });
-        let tx = actions::router_call(o.owner, self.d.router, swap, "swap");
+        let tx = actions::router_call(o.owner, self.router(), swap, "swap");
         let swap = Action::of(
             tx,
             format!("{:#x} swaps into itself, its hook paying TKA", o.owner),

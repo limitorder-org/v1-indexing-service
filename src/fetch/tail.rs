@@ -11,7 +11,7 @@ use futures_util::future::BoxFuture;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-use super::plan;
+use super::plan::{self, Created};
 use super::range::{Part, RangeError, Reader, creations, fetched, group, needed_senders, rest};
 use super::reads;
 use super::whole;
@@ -56,11 +56,11 @@ impl<T: RpcTransport> Reader<'_, T> {
     pub async fn range(
         &self,
         sizer: &mut super::sizer::RangeSizer,
-        watched: &[Address],
+        watched: &Created,
         cursor: Parent,
         (final_to, to): (u64, u64),
     ) -> Result<Vec<super::range::FetchedBlock>, PartError> {
-        let mut watched = watched.to_vec();
+        let mut watched = watched.clone();
         let mut parent = cursor;
         let mut blocks = Vec::new();
         if final_to > cursor.number {
@@ -83,7 +83,7 @@ impl<T: RpcTransport> Reader<'_, T> {
                 hash: last.hash,
                 is_cursor: false,
             };
-            watched.extend(part.creations.iter().copied());
+            watched.extend(&part.creations);
             blocks.extend(part.blocks);
         }
         if to > parent.number {
@@ -100,16 +100,16 @@ impl<T: RpcTransport> Reader<'_, T> {
     /// discovery watermark, the final part's creations included.
     pub async fn tail_part(
         &self,
-        watched: &[Address],
+        watched: &Created,
         parent: Parent,
         to: u64,
     ) -> Result<TailPart, RangeError> {
         let from = parent.number.saturating_add(1);
         let headers = self.chain(parent, from, to).await?;
         let (q1, creations) = self.q1_step(watched, &headers).await?;
-        let mut watched = watched.to_vec();
-        watched.extend(creations.iter().copied());
-        let requests = rest(self.config, &watched);
+        let mut watched = watched.clone();
+        watched.extend(&creations);
+        let requests = rest(self.contracts, &watched);
         let rest = self.logs_step("Q2 to Q4", &headers, &requests).await?;
         let mut blocks = Vec::with_capacity(headers.len());
         for ((header, q1), rest) in headers.iter().zip(q1).zip(rest) {
@@ -139,21 +139,20 @@ impl<T: RpcTransport> Reader<'_, T> {
 
     /// Q1 of every block by its hash (SYNC.md 2.3, tail step 2): each block's logs, and the clones and strategies they
     /// create, in block order, the part's Q1 one read taken with `watched` (EVENTS.md 2.1, "Creations of a read").
-    /// Without the Broker source no Q1 is sent.
+    /// Without a BrokerFactory listed no Q1 is sent.
     async fn q1_step(
         &self,
-        watched: &[Address],
+        watched: &Created,
         headers: &[Header],
-    ) -> Result<(Vec<Vec<RpcLog>>, Vec<Address>), RangeError> {
-        let Some(q1) = plan::q1(self.config) else {
-            return Ok((headers.iter().map(|_| Vec::new()).collect(), Vec::new()));
+    ) -> Result<(Vec<Vec<RpcLog>>, Created), RangeError> {
+        let Some(q1) = plan::q1(self.contracts) else {
+            return Ok((
+                headers.iter().map(|_| Vec::new()).collect(),
+                Created::default(),
+            ));
         };
         let found = self.logs_step("Q1", headers, &[q1]).await?;
-        let creations = creations(
-            self.config,
-            |broker| watched.contains(broker),
-            found.iter().flatten(),
-        )?;
+        let creations = creations(self.contracts, watched, found.iter().flatten())?;
         Ok((found, creations))
     }
 
@@ -216,7 +215,7 @@ impl<T: RpcTransport> Reader<'_, T> {
                 },
             );
         }
-        let needed = needed_senders(self.config, self.book_start, &by_block);
+        let needed = needed_senders(self.contracts, self.book_start, &by_block);
         // the tail's blocks, the lowest first
         let lowest = by_block.keys().next().copied().unwrap_or(0);
         let senders = reads::senders(self.pool, &needed, lowest)

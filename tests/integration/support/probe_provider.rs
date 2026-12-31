@@ -3,7 +3,8 @@
 //! misbehave: a block above its head answered with `null`, with a not-found error, with a rate limit, or with errors
 //! that quote the block asked or the key; every read by number refused, or answered `null`; batches answered, answered
 //! with an error for each call, or refused with an HTTP status; heads sent or not, as the blocks its HTTP side reads or
-//! as preconfirmations of other hashes; the `safe` and `finalized` tags
+//! as preconfirmations of other hashes, with the block's fields, one less or one other; the logs of a block asked by
+//! its hash, or none for one it lacks or has only just; the `safe` and `finalized` tags
 //! answered, at blocks that stay where they are, or refused; the state of every block, of its latest blocks only, or
 //! no `eth_call` at all. Its chain moves one block every 50 ms. It records every method it was asked.
 
@@ -39,6 +40,28 @@ pub(crate) enum UnknownBlock {
     KeyQuoted,
 }
 
+/// How it answers the logs of a block asked by its hash.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum LogsByHash {
+    /// As geth: a block it has with its log, one it lacks with `unknown block`.
+    Known,
+    /// A block it lacks with no logs, as a gateway that answers from an index does.
+    EmptyForUnknown,
+    /// A block of its own with no logs for this long after the block came, then with its log.
+    EmptyFor(Duration),
+}
+
+/// What a head it sends has beside its number, hash, parent and time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Pushed {
+    /// The fields its HTTP side answers.
+    Same,
+    /// All but `gasUsed`.
+    Less,
+    /// Another `gasUsed`.
+    Other,
+}
+
 /// Which blocks' state an `eth_call` pinned by a block's hash reads.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Kept {
@@ -59,6 +82,17 @@ pub(crate) enum Gas {
     Refuses(u64),
     /// Runs a call naming more than this with this, as geth does above its `rpc.gascap`.
     Caps(u64),
+}
+
+/// How it answers an `eth_getCode` at a block named by its hash.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Code {
+    /// As a node: a contract's code, `0x` for any other address, an error for a block it lacks.
+    Node,
+    /// `0x` for a block it lacks.
+    EmptyWithoutTheBlock,
+    /// With an error: it takes a block's number alone.
+    NumbersOnly,
 }
 
 /// How it answers a call that fails in execution.
@@ -104,10 +138,16 @@ pub(crate) struct Behaviour {
     pub(crate) state: Kept,
     /// What its `eth_call` does with the gas a call names.
     pub(crate) gas: Gas,
+    /// How it answers an `eth_getCode` at a block named by its hash.
+    pub(crate) code: Code,
     /// How it answers a call that fails in execution.
     pub(crate) failures: Failures,
     /// What it does with a call that burns all its gas.
     pub(crate) burn: Burn,
+    /// How it answers the logs of a block asked by its hash.
+    pub(crate) logs: LogsByHash,
+    /// What the heads it sends have.
+    pub(crate) pushed: Pushed,
 }
 
 impl Behaviour {
@@ -125,8 +165,11 @@ impl Behaviour {
             tags: true,
             state: Kept::Archive,
             gas: Gas::Takes,
+            code: Code::Node,
             failures: Failures::Geth,
             burn: Burn::Runs,
+            logs: LogsByHash::Known,
+            pushed: Pushed::Same,
         }
     }
 }
@@ -215,6 +258,8 @@ impl Shared {
             "hash": hash(number),
             "parentHash": hash(number - 1),
             "timestamp": format!("{:#x}", 1_800_000_000 + number),
+            "gasUsed": "0x5208",
+            "transactions": [],
         })
     }
 
@@ -242,6 +287,8 @@ impl Shared {
                 None => Err((-32_602, "missing value for required argument 0".to_owned())),
             },
             "eth_call" => self.call(params),
+            "eth_getCode" => self.code(params),
+            "eth_getLogs" => self.logs(params),
             _ => Err((-32_601, self.behaviour.no_method.clone())),
         };
         match result {
@@ -250,6 +297,52 @@ impl Shared {
                 json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
             }
         }
+    }
+
+    /// An `eth_getCode` at the block `params[1]` names by its hash (EIP-1898): the book has code, no other address does.
+    fn code(&self, params: &Value) -> Result<Value, (i64, String)> {
+        let pinned: B256 = params[1]["blockHash"].as_str().unwrap().parse().unwrap();
+        let number = u64::from_be_bytes(pinned[24..].try_into().unwrap());
+        let held = pinned == hash(number) && number <= self.head();
+        match self.behaviour.code {
+            Code::NumbersOnly => Err((-32_602, "invalid argument 1: a block number".to_owned())),
+            Code::Node if !held => Err((-32_000, "header for hash not found".to_owned())),
+            Code::EmptyWithoutTheBlock if !held => Ok(json!("0x")),
+            Code::Node | Code::EmptyWithoutTheBlock => {
+                let book = params[0].as_str().unwrap().ends_with("b0");
+                Ok(json!(if book { "0x6001" } else { "0x" }))
+            }
+        }
+    }
+
+    /// The logs of the block `params[0]` names by its hash: one, of the block's own contract.
+    fn logs(&self, params: &Value) -> Result<Value, (i64, String)> {
+        let asked: B256 = params[0]["blockHash"].as_str().unwrap().parse().unwrap();
+        let number = u64::from_be_bytes(asked[24..].try_into().unwrap());
+        let behind = self.head().checked_sub(number);
+        let (true, Some(behind)) = (asked == hash(number), behind) else {
+            return match self.behaviour.logs {
+                LogsByHash::EmptyForUnknown => Ok(json!([])),
+                LogsByHash::Known | LogsByHash::EmptyFor(_) => {
+                    Err((-32_000, "unknown block".to_owned()))
+                }
+            };
+        };
+        if let LogsByHash::EmptyFor(wait) = self.behaviour.logs
+            && u128::from(behind) * BLOCK.as_millis() < wait.as_millis()
+        {
+            return Ok(json!([]));
+        }
+        Ok(json!([{
+            "address": format!("{:#042x}", 0xbeef),
+            "topics": [],
+            "data": "0x",
+            "blockNumber": format!("{number:#x}"),
+            "blockHash": asked,
+            "logIndex": "0x0",
+            "transactionHash": asked,
+            "transactionIndex": "0x0",
+        }]))
     }
 
     /// An `eth_call` at the block `params[1]` names by its hash (EIP-1898): the owner's word, where it has the block's
@@ -428,6 +521,13 @@ async fn connection(shared: Arc<Shared>, socket: WebSocket) {
                     let mut header = shared.header(sent);
                     if shared.behaviour.preconfirmed {
                         header["hash"] = json!(preconfirmed(sent));
+                    }
+                    let fields = header.as_object_mut().unwrap();
+                    fields.remove("transactions");
+                    match shared.behaviour.pushed {
+                        Pushed::Same => {}
+                        Pushed::Less => drop(fields.remove("gasUsed")),
+                        Pushed::Other => drop(fields.insert("gasUsed".to_owned(), json!("0x1"))),
                     }
                     for name in &subscriptions {
                         let params = json!({ "subscription": name, "result": header });

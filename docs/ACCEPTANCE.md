@@ -1,15 +1,17 @@
 # Acceptance
 
-Six scenarios exercise the paths where an implementation is most likely to read the design two ways:
+Seven scenarios exercise the paths where an implementation is most likely to read the design two ways:
 
 - a full replay of factory and order lifecycles;
 - a reused position caught in a reorg and a restart;
 - a snapshot import followed by an immediate restart;
 - a writer that stops between commit and publish;
 - the live mode, block by block (SYNC.md 10);
-- a planned handover from a writer stopped by `SIGTERM` to a follower that prepared (SYNC.md 7.8).
+- a planned handover from a writer stopped by `SIGTERM` to a follower that prepared (SYNC.md 7.6, 7.8);
+- several routers, BrokerFactories and FlipStrategyFactories, listed while the service runs, and several strategies of
+  one clone (SYNC.md 7.9).
 
-Each scenario's expected results follow from the other documents alone. Section 8 makes them the gate before the
+Each scenario's expected results follow from the other documents alone. Section 9 makes them the gate before the
 schema and the wire formats are frozen.
 
 ## 1. Method
@@ -39,9 +41,10 @@ schema and the wire formats are frozen.
   `tools/chain/Aggregate3.sol` (the same ABI and semantics), frozen in the fixture's `multicall3.json`.
 - A reorg is made with `anvil_reorg`, which replaces the newest blocks with blocks the script names.
 
-**Service.** Every source is configured, with `rpc_http` set to the anvil node and `rpc_threshold = 1`. Faults are
-injected through a test-only build feature, `fault-injection`, that no release image has. It adds hooks that kill the
-process at a named point: `after_commit_before_publish` (SYNC.md 6.2, 6.3), `after_import` (STATE.md 8.3 step 5) and
+**Service.** Every source is configured, with `rpc_http` set to the anvil node and `rpc_threshold = 1`, and
+`service.stop_delay_ms = 0`, so that a process stops at its signal (SYNC.md 7.6), unless a run says otherwise. Faults
+are injected through a test-only build feature, `fault-injection`, that no release image has. It adds hooks that kill
+the process at a named point: `after_commit_before_publish` (SYNC.md 6.2, 6.3), `after_import` (STATE.md 8.3 step 5) and
 `export_after_upload` (STATE.md 8.2, between steps 3 and 4).
 
 In a `fault-injection` build, and only there, the snapshot export and import can use a local object store (a directory)
@@ -54,12 +57,13 @@ writes and tells whose each is (5, D5). A release build has none of these: it is
 
 **Providers.** Scenarios A to D give the service one provider, and so do L1 and L2 of scenario L (6): there `rpc_ws`
 names the anvil node's own WebSocket endpoint, with no proxy between. L9 gives it two, both the same anvil node, with
-`rpc_threshold = 1`: `rpc_http` names its HTTP endpoint twice, and `rpc_ws` names two **WebSocket fault proxies** in
-front of its WebSocket endpoint (`tests/acceptance/support/ws_proxy.rs`), one per provider. Each proxy passes
-`eth_subscribe` notifications through and, on the script's order and for its own provider alone, drops every header of
-a named block. L9 also puts the JSON-RPC proxy (`tests/acceptance/support/rpc_proxy.rs`) in front of provider 0's HTTP
-endpoint: on the script's order, it holds every request, a batch included, that names a given block by number until
-told to let them pass, or answers the first such call with `null` and holds the later ones.
+`rpc_threshold = 1`: `rpc_http` names its HTTP endpoint twice, and `rpc_ws` its WebSocket endpoint, provider 1's through
+a **WebSocket fault proxy** (`tests/acceptance/support/ws_proxy.rs`). The proxy passes `eth_subscribe` notifications
+through and, on the script's order and for its own provider alone, keeps every header of a named block back until told
+to let it pass. L9 also puts the JSON-RPC proxy (`tests/acceptance/support/rpc_proxy.rs`) in front of provider 0's HTTP
+endpoint: on the script's order, it holds every request, a batch included, for a given block, by its number or its logs
+by its hash, until told to let them pass, or answers the first such request as a node without the block and holds the
+later ones, or holds the balance reads of SYNC.md 5.1.
 
 **Scripts.** Each scenario is a test in `tests/acceptance/`. It drives the chain, starts and kills processes, and
 compares their results.
@@ -177,7 +181,7 @@ uniquely is a defect of the specification: it is fixed there first, then here.
   `paid` the bid leg's fills; A21's of the bid leg, `paid` the ask leg's; and A22's of the ask leg in version 2,
   `fromVersion` 1, `paid` the bid leg's in version 1. A page of one row at a time gives the same rows in log order,
   A16's flip before the fills of A16's take. After A15, `pair` is `P` for each fill of its legs, after A23's cancel
-  too, and null for every other fill; `legPair` is the same.
+  too, and null for every other fill.
 - **An order's pair** (EVENTS.md 5.6; API.md 3.1). Every record the pair logs of A15, A21 and A22 bound is of `P`,
   live or ended: its Order, its fills, and its `fill`, `claim` and `cancel` History rows name `P`. Every other record is
   of no pair.
@@ -391,7 +395,7 @@ the block before it, so each step's block is taken by the live mode (SYNC.md 10.
 | --- | --- | --- |
 | L1 | scenarios A to D again, with every step's block taken by the live mode | each scenario's expected results unchanged, its expected files included; in B, the rollback comes from the rollback handler (SYNC.md 10.5): a stream subscriber gets `rollback { toBlock: X − 1 }` then `X'` |
 | L2 | L1's run of scenario A, whose step blocks the live mode took, against the reference run, which replays the chain already mined, by catch-up rounds alone (1) | at every block both applied, the same full hash; at the end, equal state and tables (1). The reference skips final blocks with no log (SYNC.md 6.1), so only the blocks both applied are compared |
-| L9 | scenario A with two providers (1, "Providers"), run twice. L9a, `live.fetch_hedge_ms = 2500`, far above any block's answer on a loaded runner, so that the step's block is its one hedged ask: at A3, provider 0's WebSocket proxy drops the step block's header and its JSON-RPC proxy holds every request that names the block. L9b, `live.fetch_hedge_ms = 0`: at A3, the JSON-RPC proxy answers provider 0's first call that names the block with `null` and holds the later ones. Each hold lasts until the block is published | the step's block published while provider 0's requests for it are still held, so from provider 1's answer (SYNC.md 10.4, "Hedged asks"): `olobook_fetch_hedges_total{provider="1",trigger="time",outcome="used"}` 1 in L9a, `{provider="1",trigger="not_found",outcome="used"}` 1 in L9b, and no other hedged ask in either run; every block counted with `reason` `fetched` (SYNC.md 9); the reference's full hash at every block, and its state and tables at the end |
+| L9 | scenario A with two providers (1, "Providers"), run three times. L9a, `live.fetch_hedge_ms = 2500`, far above any block's answer on a loaded runner, so that the step's block is its one hedged ask: at A3, the JSON-RPC proxy holds every request for the block. L9b, `live.fetch_hedge_ms = 0`: at A3, the JSON-RPC proxy answers provider 0's first request for the block as a node without it and holds the later ones. L9c, `live.fetch_hedge_ms = 2500`: at A3, the JSON-RPC proxy holds provider 0's balance reads (SYNC.md 5.1), its other requests passing. In each, provider 1's WebSocket proxy keeps the block's header back until provider 0 was asked, so that provider 0, the only one to have named the block, is asked first; and each hold of the JSON-RPC proxy lasts until the block is published | the step's block published while provider 0's requests for it are still held, so from provider 1's answer (SYNC.md 10.4, "Hedged asks"): `olobook_fetch_hedges_total{provider="1",trigger="time",outcome="used"}` 1 in L9a and in L9c, `{provider="1",trigger="not_found",outcome="used"}` 1 in L9b, and no other hedged ask in any run; every block counted with `reason` `fetched` (SYNC.md 9); the reference's full hash at every block, and its state and tables at the end |
 
 **The reference** for L9 is scenario A's (1).
 
@@ -405,17 +409,23 @@ takes every block.
 
 - Two processes of one instance, each with its own API: writer `P1`, and follower `P2` on `P1`'s snapshot and stream
   (SYNC.md 7.5), their providers' WebSocket anvil's own. The stop is the planned one, `SIGTERM`.
-  `service.handover_wait_ms` is 5,000 unless a run says otherwise.
+  `service.handover_wait_ms` is 5,000 unless a run says otherwise, and `service.stop_delay_ms` 0 (1) but in H12 to
+  H14.
 - `P1`'s providers go through a JSON-RPC proxy (`tests/acceptance/support/rpc_proxy.rs`) that the script can hold:
   held, it answers no request, so `P1` reads no new block. That puts a block in the handover's window, read by `P2`
   alone. In H2 to H4 and H7 to H9, `P2`'s providers go through such a proxy too, held from the start, so that `P2` can
   claim but not prepare until the script lets it.
 - A thick client `K` follows `P1`'s stream. When its stream closes with 1012 it resumes from its last applied block at
   `P2`, as a load balancer that took `P1` out of rotation would send it (SYNC.md 7.8, the writer's step 1).
-- In H1 to H4 and H7 to H9, `P1` goes on writing only once it read `P2`'s claim within 1 s of its announcement
-  (SYNC.md 7.8, the writer's step 3; its `claimed` step). A loaded machine can make the claim later (each of `P2`'s
-  statements taking a second): `P1` then stops at once as unclaimed, which is H2b's end, not the run's. Such a run is
-  made again from its setup, at most three times; a `P1` that reads no claim in time in all three fails it.
+- In H1 to H4, H7 to H9, H12 and H14, a writer goes on writing only once it read the claim of its handover within 1 s of
+  its announcement (SYNC.md 7.8, the writer's step 3; its `claimed` step). A loaded machine can make the claim later
+  (each of the follower's statements taking a second): the writer then stops at once as unclaimed, which is H2b's end,
+  not the run's. It can also make a leaving process's delay pass before the run had it do what it is to do while
+  leaving: in H12, before the three processes served A9; in H14, before `P2` served its block. Such a run is made again
+  from its setup, at most three times; one that comes too late all three times fails. A run whose delay passed too early
+  for it is held all the same to what a leaving process does: that process went on for its whole `stop_delay_ms` and
+  announced nothing before; in H12 `P1` answered every request 200 meanwhile, and in H14 `P2` did not abandon the
+  handover it had claimed.
 - The **published gap** is counted in blocks, never in time: the blocks the chain holds above `P1`'s last published
   block when `P2` publishes its first.
 - **The reference** is a process on a database of its own, stopped while the chain is mined, which then syncs it by
@@ -428,7 +438,7 @@ takes every block.
 | --- | --- | --- |
 | H1 | scenario A to A7, live, `P1` started as release `0.4.1` and `P2` as `0.5.0` (`OLOBOOK_VERSION`, API.md 2.1); the script holds `P1`'s proxy, sends A8, then sends `P1` `SIGTERM`; A9 to A12 once `P2` writes | Before the stop, `P1`'s `/v1/info` names version `0.4.1` and role `writer`, `P2`'s `0.5.0` and `follower`; once `P2` writes, `0.5.0` and `writer`. The row: `P1`'s epoch, claimed by `P2`, `ready_at` and `taken_at` set; `P2` was ready once its first fetch, A8's, answered, A8's input then held (SYNC.md 7.8, the successor's steps 2 and 3). `P1` publishes A7 last, stops 1 s after reading the ready (it waits that long for a publish that cannot come; under 2 s on a loaded runner), and exits 0. `P2` takes over with no catch-up round: `olobook_takeovers_total{path="live"}` 1, none `catch_up`, its `started` step `live` with one input; its first published block is A8, from the input it fetched while it prepared (`olobook_live_blocks_total{reason="prepared"}` 1): the published gap is one block. A8 to A12 reach `K` once each, in order. `K` gets one close, 1012 at the announcement, resumes at `P2` with no 4410 and no snapshot load. `P1`, the first writer, exported `olobook_planned_handovers_total` at 0 for each outcome; `P2` counts `P1`'s handover `ready` 1, the others 0 (SYNC.md 9). At the end, the reference's state and tables |
 | H2 | as H1, but `P2` cannot prepare (its providers held until it holds the lock), `handover_wait_ms` 10,000; after A7, `SIGTERM` to `P1`; A8 sent during the wait, A9 to A12 after the takeover. **H2b**: `P1` alone, with no follower | H2: `P1` goes on writing, A8 published by `P1`, and stops when the wait runs out: the row claimed by `P2`, `ready_at` null; `P1` logs `not_ready`. `P2`, queued for the lock, starts by SYNC.md 7.3: `path="catch_up"`, and counts `P1`'s handover `not_ready` 1, the others 0 (SYNC.md 9). `K` resumes at `P2` with no reload. At the end, the reference's state and tables. H2b: `P1` stops 1 s after its announcement and exits 0, the row unclaimed, `unclaimed` logged |
-| H3 | `K` follows `P2`'s stream from the start (as in scenario D, 5); `P2` reaches `P1`'s API through a TCP proxy (`support/tcp_hold.rs`) at `P1`'s advertised endpoint; `P1`'s proxy is not held, `handover_wait_ms` 30,000. After A7, `SIGTERM` to `P1`; once `P2` has claimed, the TCP proxy holds what `P1` sends `P2`, without closing; the script sends A8, which `P1` commits and publishes, then lets `P2`'s providers through; once `P2` holds the lock, the TCP proxy lets everything held through. **H3b**: the TCP proxy cuts `P2`'s stream instead, A8 undelivered | H3: `P2` prepares from A7 (fetching A8) and is ready; at the lock it waits for A8 (SYNC.md 7.8, the successor's step 4: `caught_up` true), keeps its state at A8 and starts in the live mode (`path="live"`), its events window and `K`'s stream going on (`K` sees no close, and A8 once); `P2` never publishes A8. H3b: after 1 s, `P2`'s state is not at the cursor A8 (`caught_up` false): it empties its events window and closes every stream with 4410 (SYNC.md 7.3); `K` loads a snapshot at A8 or later; `path="catch_up"`. Both: the reference's state and tables at the end |
+| H3 | `K` follows `P2`'s stream from the start (as in scenario D, 5); `P2` reaches `P1`'s API through a TCP proxy (`support/tcp_hold.rs`) at `P1`'s advertised endpoint; `P1`'s proxy is not held, `handover_wait_ms` 30,000. After A7, `SIGTERM` to `P1`; once `P2` has claimed and has resumed the stream that the announcement closed (SYNC.md 7.8, the writer's step 1), the TCP proxy holds what `P1` sends `P2`, without closing; the script sends A8, which `P1` commits and publishes, then lets `P2`'s providers through; once `P2` holds the lock, the TCP proxy lets everything held through. **H3b**: the TCP proxy cuts `P2`'s stream instead, A8 undelivered | H3: `P2` prepares from A7 (fetching A8) and is ready; at the lock it waits for A8 (SYNC.md 7.8, the successor's step 4: `caught_up` true), keeps its state at A8 and starts in the live mode (`path="live"`), its events window and `K`'s stream going on (`K` sees no close, and A8 once); `P2` never publishes A8. H3b: after 1 s, `P2`'s state is not at the cursor A8 (`caught_up` false): it empties its events window and closes every stream with 4410 (SYNC.md 7.3); `K` loads a snapshot at A8 or later; `path="catch_up"`. Both: the reference's state and tables at the end |
 | H4 | scenario B's reorg during the preparation, `handover_wait_ms` 30,000: after A7 and the final lag's blocks, `SIGTERM` to `P1`; once `P2` has claimed, the script mines `X` in the tail, which `P1` publishes, then `anvil_reorg` replaces `X` with `X'`, which `P1` rolls back and applies; then it holds `P1`'s proxy, mines `X' + 1` and lets `P2`'s providers through | `P2` follows the rollback (SYNC.md 7.8, the successor's step 2), prepares on `X'`, fetching `X' + 1`, is ready, and takes over in the live mode (`path="live"`, its `started` step with one input); its first published block is `X' + 1`, from that input (`olobook_live_blocks_total{reason="prepared"}` 1), committed with the chain's hash of `X' + 1` and `X'`'s as its parent. `K`, at `P2` since the announcement, gets `rollback { toBlock: X − 1 }` then `X'`, then every later block once, with no reload. At the end, the reference's state and tables |
 | H6 | a second deployment, the acceptance deployment's contracts on a second anvil node of chain id 31,338 loaded with the same prologue, on both processes; `P2` reaches that chain through a proxy held until it holds the lock, so that it cannot prepare that deployment; no `K`, no reference; `handover_wait_ms` 30,000; both deployments `live`, `SIGTERM` to `P1` | `P2` is ready with the first deployment alone (its `ready` step's `carried`), 2 s after its claim on the database's clock (`ready_at` − `claimed_at`, under 10 s on a loaded runner), and logs the second `left_out`, its head not read (`head_read` false, SYNC.md 9); `P1` logs `ready`, never `not_ready`, stops within 15 s of its announcement and exits 0. `P2` starts the first deployment in the live mode and the second by SYNC.md 7.3: `olobook_takeovers_total` `live` 1 for chain 31,337, `catch_up` 1 for chain 31,338; once its proxy lets it through, a block mined on the second chain is served |
 | H7 | as H2, `handover_wait_ms` 30,000; after A7, `SIGTERM` to `P1`; once `P2` has claimed, `SIGTERM` to `P2`; then a second `SIGTERM` to `P1` | `P2` abandons the preparation (`abandoned`, why `shutdown`) and exits 0. `P1` stops at its second signal, within 5 s of it, logging neither `ready` nor `not_ready`, and exits 0 |
@@ -436,15 +446,135 @@ takes every block.
 | H9 | as H8, `P2` following `P1` through a TCP proxy at `P1`'s advertised endpoint (`support/tcp_hold.rs`), `handover_wait_ms` 30,000; once `P2` has claimed, the proxy cuts `P2`'s stream and accepts its new connections without ever answering them; the script sends A8, which `P1` publishes, then `SIGKILL`s `P1` once `P2`'s follower has opened such a connection; A9 to A12 once `P2` writes | `P2`, queued, takes over: its state is not at the cursor A8 after 1 s (`caught_up` false), its following is stopped at once though it waits on its connection (`caught_up`'s `stopped_ms` under 1 s, not the rest of the connection's 5 s), and the deployment is loaded by SYNC.md 7.3 (`kept` false); `path="catch_up"`. At the end, the reference's state and tables |
 | H10 | its own setup, as H6's: `P1` and `P2` on scenario A's prologue, each through a JSON-RPC proxy of its own, their WebSocket anvil's own, no `K`, no reference, `handover_wait_ms` 10,000. Once both serve the prologue's last block, `P1`'s proxy answers the per-block fetch's requests (SYNC.md 10.4: a header by its number, logs by a block's hash, a receipt) 2.5 s late and `P2`'s 2.6 s late, and anvil mines a block every second; once `P1`'s cursor is two blocks or more below the chain's head, `SIGTERM` to `P1`. After the takeover, the mining stops, `P2`'s proxy answers at once and one block is mined | `P2` fetches a block only once `P1` has published the one below it, 1 s before `P1` publishes it, so that its fetches, answered more than 1 s late, lose every block to `P1`: its inputs never reach its known head. It is prepared once its first fetch answers (SYNC.md 7.8, the successor's step 2): its `prepared` step with `answered` true and its known head above its cursor plus its inputs; it is ready with the deployment (`carried`) and logs no `left_out`. `P1` logs `ready`, never `not_ready`, stops within 9 s of its announcement and exits 0. `P2` takes over in the live mode: its `started` step `live`, `olobook_takeovers_total{path="live"}` 1 and none `catch_up`; then it serves the block mined after |
 | H11 | its own setup: anvil's chain 31,337, which every process configures, and two more anvil nodes loaded with the same prologue, of chain ids 31,338 and 31,339, each the second deployment (the same contracts, as H6's) of some; no `K`, no reference; `handover_wait_ms` 30,000. A release that adds a chain and drops another: `P1` configures 31,338, `P2` 31,339; once `P1`'s deployments are `live` and `P2` passes its health check, `SIGTERM` to `P1`; then a block is mined on 31,339. Its rollback: a block is mined on 31,338, `P3` starts with `P1`'s config, and once it passes its health check, `SIGTERM` to `P2` | The writer answers `404 not_found` for the chain only its follower configures (SYNC.md 7.5); the follower passes its health check all the same (`/v1/live` 200, role `follower`) and answers `503 syncing` for that chain (`details` `{ "phase": "starting" }`) and `404 not_found` for the one only the writer configures. Both handovers are claimed and ready, the writer exiting 0. `P2` starts 31,337 in the live mode (`olobook_takeovers_total{path="live"}` 1) and first-starts 31,339 (`path="catch_up"` 1, its deployment's epoch 1), which is then `live` and serves the block mined on it; 31,338's deployment keeps `P1`'s epoch. `P3` starts 31,337 in the live mode and 31,338 by SYNC.md 7.3 (`path="catch_up"` 1, its epoch raised to 2), which serves the block mined while no process followed it; 31,339's deployment keeps epoch 1 |
+| H12 | a rolling deploy that stops two old processes one after the other: H1's setup, `P1`'s proxy not held, and a third process `P3`, a follower of `P1`'s release, started after A7; `P1` and `P3` with `stop_delay_ms` 10,000 and `handover_wait_ms` 30,000. `SIGTERM` to `P1`, and 1 s later to `P3`; A8 and A9 sent while both are leaving, A10 to A12 once `P2` writes | `P1`, leaving, goes on as before: it publishes A8 and A9, its `/v1/info` still names it the writer, and it has announced nothing; `P3` follows it to A9. Every request sent to `P1` and to `P3` from the first signal until the process logs `shutting down`, 10 s after its own signal (`/v1/live` and the chain's takes, each on a connection of its own), is answered 200. `P1` then announces its handover, which `P2` alone claims, `P3` logging no `claimed` and never holding the lock: `handovers` has one row, `P1`'s, claimed by `P2`, ready and taken, and `P2` writes under the epoch after `P1`'s. `P2` takes over with no catch-up round (`path="live"` 1, none `catch_up`). A8 to A12 reach `K` once each, in order, with one close, 1012 at the announcement, no 4410 and no snapshot load. `P3` exits 0. At the end, the reference's state and tables |
+| H13 | its own setup: `P1`, `stop_delay_ms` 3,000, and `P2`, `stop_delay_ms` 60,000, on scenario A's prologue, no `K`, no reference; `SIGTERM` to `P2`, then to `P1`; once `P2` writes, a block is mined; then a second `SIGTERM` to `P2` | `P2`, leaving, claims nothing: `P1`, its delay passed, announces its handover, stops 1 s later as unclaimed (`unclaimed` logged, the row's `successor` null) and exits 0. `P2`, still leaving, takes the lock no one holds (SYNC.md 7.2), starts by SYNC.md 7.3 (`path="catch_up"`) and serves the block mined after. At its second signal, during its delay, it stops within 5 s, announcing no handover, and exits 0 |
+| H14 | its own setup: `P1`, `stop_delay_ms` 0, and `P2`, 15,000, on scenario A's prologue, `handover_wait_ms` 60,000 in every process, `P2`'s providers through a proxy held from the start, no `K`, no reference; `SIGTERM` to `P1`; once `P2` has claimed, a third process `P3` starts, `stop_delay_ms` 0; once it follows, `SIGTERM` to `P2`, then `P2`'s proxy lets its requests through; once `P2` has started, a block is mined, and another once `P3` writes | `P2`, leaving, goes on with the handover it claimed before its signal (SYNC.md 7.6), with no `abandoned`: it is ready, is granted the lock when `P1` stops, starts in the live mode (its `started` step `live`) and serves the block mined after, all before its delay has passed. It goes on for its whole delay, then announces its own handover, which `P3` claims, and exits 0; `P3` starts in the live mode and serves the block mined after. `handovers` has two rows, `P1`'s claimed by `P2` and `P2`'s claimed by `P3`, both ready and taken, and `P3` writes under the epoch after `P2`'s |
 
 **In every run** `P1` exits 0 (but in H8 and H9, where it is killed), and every block a test's client applies after
 the announcement reaches it once.
 
-## 8. The freeze
+## 8. Scenario M: several routers and factories, and several strategies of a clone
+
+**Setup.**
+
+- **Set 1** is the acceptance chain's (1): the router `R1`, the BrokerFactory `B1` and the FlipStrategyFactory `F1`,
+  which serves B1's clones. **Set 2** is deployed by the scenario's own first transactions, so the frozen chain stays as
+  it is, with CREATE2, so that its addresses are known before (CONFIG.md 5.1): two routers over the same WETH, `R2` of
+  R1's code and `R3`, the OloRouter that logs an event for each trade (EVENTS.md 3.2), with its rules FlipRules, which
+  no list names; `F2`, a second FlipStrategyFactory for B1's clones; a BrokerFactory `B2`; and `F3`, which serves B2's
+  clones, and whose strategies the FlipRules asks for.
+- **Configuration 1** lists set 1 alone, one entry a list. **Configuration 2** lists set 2 before it, so that set 1
+  stays the current one: `routers` `[R2, R3, R1]`, `broker_factories` `[B2, B1]`, `flip_strategy_factories`
+  `[F2, F3, F1]`. **Configuration 3** has set 2 last: `[R1, R2, R3]`, `[B1, B2]`, `[F1, F2, F3]`.
+- What the trades through `R3` name beside FlipRules is placed on the chain before the processes start: a second
+  contract `Z2` of the code of M4's `Z`, so that two smart wallets trade; one contract that is both rules and an executor
+  and does what a trade tells it (`tools/chain/Told.sol`); Permit2 at its address; and a token that no market lists.
+- **The reference** (1) replays the chain from the book's first block under configuration 2, so with every address
+  listed from the start.
+- `P1` is the first writer, under configuration 1; `P2` the follower that takes over from it, under configuration 2; `K`
+  a thick client, which has no address of any source in its own configuration. One transaction a block, unless a step
+  says otherwise, each step sent as in scenario L (6).
+
+**Script.** M1 is sent once the state lists set 2 and the block that listed it is final, unless a run says otherwise.
+Every run ends with M6 but Ma, which goes on with M7:
+
+| Step | Action |
+| --- | --- |
+| M1 | deploy set 2, one contract a transaction |
+| M2 | `O` creates clone `C1` at `B1` with strategy `S1` of `F1` in one transaction (`createWith`), then `S2` for `C1` by `F2.create(C1)`; `O` creates `C2` at `B2` with `S3` of `F3` in one transaction. Each strategy is enabled, and seated with place, amend, cancel and claim on every market |
+| M3 | `O` hosts a pair on each of `S1`, `S2` and `S3`, each strategy's pair 0, both legs funded |
+| M4 | `W2` swaps through `R1`, then through `R2`; then, in one transaction each, through both by a contract `Z` that `W2` calls and that calls one router after the other with `W2` as the recipient: once paying both from its own tokens, once sending native ETH to both |
+| M4b | T1 to T15, the trades through `R3` (below) |
+| M5 | S1's pair `X` loses its bid leg at position `p`: `W2` takes it whole and a flip claims it into X's ask leg. `S2` hosts a pair `Y` whose bid leg rests at `p`, on the same side and at the same tick. `W2` takes the order at `p` whole |
+| M6 | **a**: a flip of `X`, then one of `Y`. **b**: from the same block, a flip of `Y`, then one of `X`. **c**, after either: on two other pairs, `X'` of `S1` and `Y'` of `S2`, whose ask legs are one order that `Y'` placed, as M5's bid legs are, and whose bid legs rest at positions of their own: `W2` takes both bid legs whole, then swaps through `R2` with a FLIPS hop that flips `X'`, then `Y'`, and takes the whole ask leg |
+| M7 | the configuration is changed to 3 by a planned restart; then `O` creates a clone at `B2` with a strategy of `F3`, and `W2` trades through `R3` |
+
+**M4b.** One transaction each, after what they need: approvals, an ask of `W1`'s in `M` and its bid for BASE in
+BASE/WETH, both beside the pairs' legs, and, for T7, a fill of the bid leg of `S3`'s pair. A trade is `W2`'s and pays
+QUOTE for BASE to its sender, unless it says otherwise; "waits" is output that the trade's rules have wait (EVENTS.md 7.3).
+
+| | Trade |
+| --- | --- |
+| T1 | one take, to `O`, with a channel |
+| T2 | one take in BASE/WETH, paid in native ETH, most of which comes back |
+| T3 | to `O`, paid out in native ETH: one take in BASE/WETH that sells BASE |
+| T4 | a route, QUOTE to BASE to WETH, whose second take sells half of what the first gave: the other half goes back to `W2` after the event |
+| T5 | two takes whose outputs wait, of which a part stays |
+| T6 | one take whose output waits, all of which stays |
+| T7 | one take by FlipRules, with a chance on `S3`'s filled bid leg: the flip makes an order at a better price than the list's, and what it brings above the expected amount stays |
+| T8 | an executor alone, which gives a token that no market lists and answers 3,001 bytes of no form, with the largest channel |
+| T9 | one take whose output waits, of which a part stays, and an executor for the rest |
+| T10 | one transaction of `W2`'s through `Z`: a swap of `Z`'s through `R1`, a trade of `Z`'s through `R3`, a swap of `Z`'s through `R2`, both swaps to `W2`, and a trade of `Z2`'s through `R3` |
+| T11 | one transaction of `W2`'s through `Z`: a trade all of whose output waits and stays, the sweep of R3's BASE, and another trade |
+| T12 | one take, paid by Permit2 |
+| T13 | two takes: the output of the first waits and all of it stays, that of the second goes to `W2` |
+| T14 | the same two takes without rules, the first of which gives its output to the route. No other take spends it, so it goes back to `W2` after the event |
+| T15 | to `O`, paid out in native ETH: one take in BASE/WETH that sells BASE, and an executor that sells more of it for WETH |
+
+**Expected.**
+
+- **Registration.** `C1` and `C2` are `O`'s, `C1` with the factory `B1` and `C2` with `B2`; `S1`, `S2` and `S3` have the
+  factories `F1`, `F2` and `F3`. API.md 6.5 lists `C1`'s two strategies by address. No anomaly row exists.
+- **The pairs are apart.** `S1`'s, `S2`'s and `S3`'s pair 0 are three pairs, listed by API.md 6.7 by clone, strategy and
+  pair id.
+- **Takes and swaps** (EVENTS.md 7.2, 7.3; ALGORITHMS.md 10.1). Every take of M4, of either router, has `W2`, the
+  transaction's sender, as its owner, and `flows_known = true`. Each transaction of M4 is one swap row, whose two sides
+  are determined: one through both routers has the sums of both, `recipient` `W2`, and `payer` `Z`, or, with native ETH
+  in, null with `nativeIn` true, though the takes' `in_from` are two addresses, each take's its own router. Each
+  router's reconciliation is its own: `ok` at every touch after its first, `skipped_unread` at its first (SYNC.md 5.4).
+- **R3's trades** (EVENTS.md 3.2, 7.1 to 7.3; ALGORITHMS.md 10.1; API.md 6.3), held to what owes nothing to a log:
+  - Each trade is one swap row of who called `R3`, by the node's call trace: `W2`'s own, and `Z`'s and `Z2`'s in T10 and
+    T11, never the transaction's sender's. Its `channel` is the call's.
+  - `amountIn` and `amountOut` are the `charged` and `received` that `R3` returned for it; `payer` is its sender, also of
+    native ETH; `recipient` and `nativeOut` are the call's, also in T3, whose native ETH no log follows. In T6 and in
+    T11's first trade nothing was received: `amountOut` is 0 of BASE and `flowsKnown` true.
+  - In T3, and in T8, T9 and T15, whose executor pays `R3`, which sends on what came, `amountOut` is also what the
+    recipient gained on the chain, of the token or in native ETH.
+  - Its takes are its own, every one with `flowsKnown` true and its owner the trade's sender. T8 has none. T7's
+    flip is a Flip row of `O`'s whose `caller` is the FlipRules.
+  - `executor` is null but in T8, T9 and T15, where it is the contract called, `fillsLength` the length of what it
+    answered and `fills` the first 2,048 bytes of it.
+  - T10's two swaps through `R1` and `R2` are one row of `W2`'s, the transaction's sender's, with the sums of both.
+  - `R3`'s book account adds up (SYNC.md 5.4): at each of the transactions, token by token, it changes on the chain by what
+    the rows' takes and the book's own Withdraws say. T5, T6, T7, T9 and T13 each leave more there than they found, and
+    every touch of it is `ok` after its first.
+  - Each trade's `kept` is what it changed that account by, read from the chain: after each transaction the account holds,
+    token by token, the `kept` of all trades so far less what was swept, and so it does at the end of Ma; T11's sweep
+    answers that it found what the trades before it left. T13's row and T14's differ only in their places and in `kept`:
+    all that the first take gave, and 0.
+- **One order, two pairs** (ALGORITHMS.md 7.3; API.md 3.1, 6.7). After M5 the order at `p` is of the pair `Y`, and the
+  bid leg of both `X` and `Y`. It is flip-pending once, by `Y`: the balances' `flipPending` and the JIT order count its
+  fills once. With `S2` disabled, or its seat on `C1` retired, it is flip-pending by `X`.
+- **M6a and M6b.** The first flip gets the fills: one `flips` row, of `X` in **a** and of `Y` in **b**. The second finds
+  nothing to flip and logs nothing. The order's pair stays `Y`.
+- **M6c.** Both bid legs' fills go into the one ask order: two `flips` rows, of `X'` and of `Y'`, each `grown_by` what
+  its own flip added, so that the second's `leg_amount` is the first's and its own `grown_by` together. The order's pair
+  is `Y'`, and what it holds open after the two flips is what the swap's take fills.
+- **The chain agrees.** At the end of every step, for each strategy, the `bindings` equal its `legPairOf`, and each live
+  pair's version, positions and ticks its `pairOf`, both read from the chain.
+- **M7.** From the block that takes configuration 3 on, `/v1/info` gives `R3`, `B2` and `F3` as the current ones; no
+  state but `sources` changes with it. At the end, Ma equals a replay under configuration 3 in state, tables and
+  answers.
+
+**Runs.** From the block that lists set 2 on, each run whose state then lists every address equals the reference by the
+full hash at every block both applied, and after M6 in state, tables and the answers of the API (1). Before that block
+the full hash differs from the reference's, whose state has other `sources`, and the book hash does not.
+
+| Id | Script | Expected |
+| --- | --- | --- |
+| Ma | `P1` runs live under configuration 1. `P2` starts, and `SIGTERM` to `P1` hands over to it as in scenario H (7) | `P2` follows `P1` under set 1's lists, and takes over in the live mode. The first block it applies lists set 2: its message has `sources`, and every other message null. `olobook_sources_missing` is 0. `K` sees no reload |
+| Mb | as Ma, and `anvil_reorg` replaces the block that lists set 2 before it is final | the rollback undoes the lists, and the first block of the new branch sets them again, in its message; `K` follows both |
+| Mc | as Ma, with `P1` started again as a follower under configuration 1, `K`, and a second thick client that was away across the block that lists set 2; then a process of configuration 1 on an empty database imports an export made after that block | every one of them has the reference's full hash at each block it applies after it. The importer's lists stay the snapshot's |
+| Md | as Ma, but M1 is sent before `P2` starts; then M2 to M6 | the chain is `live` throughout under set 1's lists, and `olobook_sources_missing` is 5. After `resync-chain --from-start` it is 0, and the run equals the reference |
+| Me | one writer, under configuration 2 from its start: M1 to M4b, then a transaction with a swap through `R1` and a trade through `R3` whose output waits; `anvil_reorg` replaces its block by one with a trade of two takes through `R3`, then a swap through `R1` | after the rollback the block has the two swaps that replaced the others, and no row or take of those. The writer then equals a replay from the start, in state, tables and answers. And every account's history, by every filter of API.md 6.3 and in pages of 1, 3 and 7 rows, is the rows of its whole list that the filter's words keep |
+| Mf | one writer as in Me, after M4b. `W1` trades to be misread, by rules of its own that make calls (`tools/chain/Meddler.sol`), each time in one block with a plain trade of `W2`'s: **first** a route from QUOTE to BASE and back whose last take pays QUOTE out of the route, while its rules send exactly what it costs from `W1`'s wallet into the book; **then** a route that pays the contract of its rules, whose last take's output waits, while that contract cancels a bid of its own in BASE/WETH that gives back exactly that output | both times `W2`'s row is, but for its place, that of the same trade alone in a block. The first trade's own row has `flowsKnown` false, no side and no `kept`, and no `account_mismatches` row stands (EVENTS.md 7.3, step 3). The second's own row has a take with a wrong `outTo`, no receive side and no `kept`, and `R3`'s account in WETH one `mismatch` (SYNC.md 5.4), which no other row shows anything of (ALGORITHMS.md 10.1). A replay from the start, which makes no such check, gives the same answers |
+| Mg | one writer as in Me and a follower, after M4b: one transaction of `W1`'s through `Z`, a trade of `Z`'s through `R3` whose rules swap through `R1` before its take, paying `R3`, and whose executor takes from the book itself, paid by the trade's sender, swaps through `R1` too, has both pay `R3`, and answers 300,000 bytes | both processes have one full hash and the same rows: the trade is `Z`'s, with what `R3` returned, which is what `Z` got on the chain, a `kept` of 0, its one take, and the length and the first 2,048 of the executor's bytes; the two swaps through `R1` are one of `W1`'s, the transaction's sender's; the executor's own take is a market order of its own. No anomaly, and every router's account adds up |
+
+## 9. The freeze
 
 **What is frozen.**
 
-- The schema: migration `0001` (SCHEMA.md).
+- The schema: migrations `0001` to `0009` (SCHEMA.md).
 - The wire formats:
   - the API's JSON (API.md);
   - the event and stream messages (API.md 4.2, 4.3);
@@ -454,7 +584,7 @@ the announcement reaches it once.
 
 **When it is frozen.** All of these must hold:
 
-1. Each scenario's expected results, sections 2 to 7 and the files of 1, are written down.
+1. Each scenario's expected results, sections 2 to 8 and the files of 1, are written down.
 2. They are reviewed against the specification, and every point where the specification allowed two answers has been
    fixed in the specification.
 3. The service meets them, with its invariances.
@@ -468,5 +598,5 @@ the announcement reaches it once.
 
 The scenarios run in CI on every change from then on.
 
-**The rebuild epoch.** The rebuild epoch is 1: migration `0001` is the only rebuild migration. SYNC.md 7.7's rule, a
-new `REDUCER_VERSION` for every change of output, applies from the first deployment on.
+**The rebuild epoch.** The rebuild epoch is 2: migrations `0001` and `0009` are the rebuild migrations. SYNC.md 7.7's
+rule, a new `REDUCER_VERSION` for every change of output, applies from the first deployment on.

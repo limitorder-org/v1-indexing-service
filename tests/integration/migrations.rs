@@ -1,7 +1,8 @@
 //! A contract migration on a database in use (SCHEMA.md, opening section; SYNC.md 7.7, "Contract migrations"): the
 //! writer of the release before it commits its tail on both sides of the migration that drops a column of the tail's
 //! table (SCHEMA.md 2.3, 6 step 6), on the connection it holds. An additive one that widens a `CHECK`: `0005`, whose
-//! `commands` keep the previous release's commands and take its inserts (SCHEMA.md 2.5).
+//! `commands` keep the previous release's commands and take its inserts (SCHEMA.md 2.5). A rebuild one: `0009`, which a
+//! database that holds a cursor refuses (SYNC.md 7.7, "Guards in the process").
 
 use olobook_indexer::store::Held;
 
@@ -10,13 +11,29 @@ use crate::sample_batch::{FIXTURE, assert_loads_back};
 use crate::support::fake_chain::read_stream;
 use crate::support::pg::TestDb;
 
+/// A new database with the migrations whose version `kept` keeps, as a release without the others left it; none (the
+/// test skips) as for [`TestDb::new`].
+pub(crate) async fn migrated_with(kept: impl Fn(i64) -> bool) -> Option<TestDb> {
+    let db = TestDb::empty().await?;
+    let migrations = olobook_indexer::store::migrate::migrator()
+        .iter()
+        .filter(|migration| kept(migration.version))
+        .cloned()
+        .collect();
+    sqlx::migrate::Migrator::with_migrations(migrations)
+        .run(&db.pool)
+        .await
+        .unwrap();
+    Some(db)
+}
+
 /// Spec: SCHEMA (opening section: a contract migration runs on a database in use, and an image of the previous release
 /// keeps working on the migrated schema), 2.3 (the table's columns once `0004` dropped 0002's), 6 step 6; SYNC 7.7
 /// ("Contract migrations": the writer commits on while a new task's start drops what it no longer names)
 #[tokio::test]
 async fn a_writer_commits_on_both_sides_of_a_contract_migration() {
-    // the schema the previous release ran on: migrations 0001 to 0003
-    let Some(db) = TestDb::migrated_through(Some(3)).await else {
+    // the schema of a release of this rebuild epoch before 0004: every migration but it
+    let Some(db) = migrated_with(|version| version != 4).await else {
         return;
     };
     let stream = read_stream(&format!("{FIXTURE}/blocks.jsonl"));
@@ -150,7 +167,7 @@ async fn insert(
 #[tokio::test]
 async fn the_commands_check_widens_while_the_previous_release_inserts_its_commands() {
     // the schema the previous release runs on: migrations 0001 to 0004
-    let Some(db) = TestDb::migrated_through(Some(4)).await else {
+    let Some(db) = migrated_with(|version| version <= 4).await else {
         return;
     };
     const OLD: [&str; 4] = [
@@ -212,4 +229,55 @@ async fn the_commands_check_widens_while_the_previous_release_inserts_its_comman
         "a name neither release knows is still refused"
     );
     assert_eq!(command_rows(&db).await.len(), 9);
+}
+
+/// Spec: SCHEMA (opening section: a rebuild migration only runs on a new, empty database); SYNC 7.7 ("Guards in the
+/// process": before migrating, a process refuses with `rebuild_required` to apply one to a database that holds any
+/// `chain_cursor` row)
+#[tokio::test]
+async fn a_rebuild_migration_refuses_a_database_with_a_cursor() {
+    // the schema of rebuild epoch 1, with a deployment and its cursor
+    let Some(db) = migrated_with(|version| version <= 8).await else {
+        return;
+    };
+    for statement in [
+        "INSERT INTO deployments (dep, chain_id, book, book_start_block, history_from_block, history_from_time)
+         VALUES (1, 56, decode(repeat('11', 20), 'hex'), 100, 100, now())",
+        "INSERT INTO chain_cursor (dep, block_number, block_hash, block_time, finalized_number, finalized_hash, epoch,
+                                   status, reducer_version, updated_at)
+         VALUES (1, 99, decode(repeat('22', 32), 'hex'), now(), 99, decode(repeat('22', 32), 'hex'), 1, 0, 5, now())",
+    ] {
+        sqlx::query(statement).execute(&db.pool).await.unwrap();
+    }
+    let refused = olobook_indexer::store::migrate::run(&db.pool).await;
+    assert!(
+        refused
+            .unwrap_err()
+            .to_string()
+            .contains("rebuild_required"),
+        "a database in use"
+    );
+    assert_eq!(epoch_two(&db).await, (false, true), "nothing ran");
+
+    // without a cursor it runs
+    sqlx::query("DELETE FROM chain_cursor")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    olobook_indexer::store::migrate::run(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(epoch_two(&db).await, (true, false));
+}
+
+/// Whether the database has the table `sources`, which `0009` creates, and `deployments.router`, which it drops.
+async fn epoch_two(db: &TestDb) -> (bool, bool) {
+    sqlx::query_as(
+        "SELECT to_regclass('sources') IS NOT NULL,
+                EXISTS (SELECT 1 FROM information_schema.columns
+                         WHERE table_name = 'deployments' AND column_name = 'router')",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap()
 }

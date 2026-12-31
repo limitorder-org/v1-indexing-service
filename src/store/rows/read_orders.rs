@@ -5,7 +5,7 @@ use olobook_core::state::encoding::decode;
 use olobook_core::state::tables::rows::{BatchOrderRow, BatchSlotRow, PoolOrderRow};
 use sqlx::PgConnection;
 
-use super::read::{market, position, slot, tick, version};
+use super::read::{market, option_address, position, slot, tick, version};
 use crate::store::StoreError;
 use crate::store::columns::{
     narrow, parse_address, parse_amount, parse_code, parse_word, parse_word_of, unsigned,
@@ -56,6 +56,8 @@ pub(super) struct PoolRecord {
     pub(super) last_fill_sub_index: Option<i32>,
     pub(super) last_fill_time: Option<i64>,
     pub(super) last_fill_tx: Option<Vec<u8>>,
+    pub(super) pair_strategy: Option<Vec<u8>>,
+    pub(super) pair_id: Option<i64>,
 }
 
 /// A `batch_orders` row as the query reads it.
@@ -121,7 +123,8 @@ pub(super) async fn pool_orders(
                   svt_walk_quote_exp, created_block, created_log_index, created_sub_index, created_tx,
                   extract(epoch FROM created_time)::bigint AS "created_time!", closed_block, closed_log_index,
                   extract(epoch FROM closed_time)::bigint AS closed_time, last_fill_block, last_fill_log_index,
-                  last_fill_sub_index, extract(epoch FROM last_fill_time)::bigint AS last_fill_time, last_fill_tx
+                  last_fill_sub_index, extract(epoch FROM last_fill_time)::bigint AS last_fill_time, last_fill_tx,
+                  pair_strategy, pair_id
              FROM pool_orders WHERE dep = $1 ORDER BY market_id, version, pos, incarnation DESC"#,
         dep
     )
@@ -185,6 +188,8 @@ pub(super) fn pool_orders_of(r: PoolRecord) -> Result<PoolOrderRow, StoreError> 
             .last_fill_tx
             .map(|h| parse_word(&h, "last_fill_tx"))
             .transpose()?,
+        pair_strategy: option_address(r.pair_strategy, "pair_strategy")?,
+        pair_id: r.pair_id.map(|p| narrow(p, "pair_id")).transpose()?,
     })
 }
 

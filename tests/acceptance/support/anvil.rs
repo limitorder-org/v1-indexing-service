@@ -289,8 +289,16 @@ impl Anvil {
         quantity(block["number"].as_str().unwrap())
     }
 
+    /// The `eth_sendTransaction` object of a step: its sender, target and calldata, and its value and gas limit when it
+    /// names them.
     fn transaction(step: &Value) -> Value {
-        json!({ "from": step["from"], "to": step["to"], "data": step["data"], "gas": format!("{GAS:#x}") })
+        let mut tx = json!({ "from": step["from"], "to": step["to"], "data": step["data"], "gas": format!("{GAS:#x}") });
+        for field in ["value", "gas"] {
+            if !step[field].is_null() {
+                tx[field] = step[field].clone();
+            }
+        }
+        tx
     }
 
     /// Sends a step's transaction and returns its hash; with automine on, anvil mines it in a block of its own.

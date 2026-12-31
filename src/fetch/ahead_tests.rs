@@ -5,6 +5,7 @@
 
 use crate::config::Finality;
 use crate::fetch::discovery::Discovery;
+use crate::fetch::plan::{Contracts, Created};
 use crate::fetch::range::{Part, Reader};
 use crate::fetch::sizer::RangeSizer;
 use crate::fetch::tail::Parent;
@@ -13,7 +14,7 @@ use crate::rpc::{Provider, RpcTransport, TransportError};
 use crate::test_support::ManualClock;
 use alloy_primitives::{Address, B256, U256};
 use olobook_core::protocol::topics;
-use olobook_core::state::DeploymentConfig;
+use olobook_core::state::{FlipFactory, Sources};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -42,13 +43,17 @@ fn transaction(n: u64) -> B256 {
     B256::from(U256::from(0x7a00_u64 + n))
 }
 
-fn config() -> DeploymentConfig {
-    DeploymentConfig {
-        chain_id: 8453,
+fn contracts() -> Contracts {
+    Contracts {
         book: BOOK,
-        router: None,
-        broker_factory: Some(BROKERS),
-        flip_factory: Some(FLIPS),
+        sources: Sources {
+            routers: Vec::new(),
+            broker_factories: vec![BROKERS],
+            flip_factories: vec![FlipFactory {
+                address: FLIPS,
+                broker_factory: BROKERS,
+            }],
+        },
     }
 }
 
@@ -248,6 +253,14 @@ fn applied(part: &Part) -> Vec<(u64, u32, Address)> {
         .collect()
 }
 
+/// The clone, the strategy, both or none.
+fn created(clone: bool, strategy: bool) -> Created {
+    Created {
+        clones: clone.then_some(CLONE).into_iter().collect(),
+        strategies: strategy.then_some(STRATEGY).into_iter().collect(),
+    }
+}
+
 /// What a read of `[11, 20]` with the clone watched applies: both factory logs, the clone's strategy's own logs, none
 /// of the other's.
 fn of_the_clone() -> Vec<(u64, u32, Address)> {
@@ -265,14 +278,14 @@ fn of_the_clone() -> Vec<(u64, u32, Address)> {
 async fn a_range_read_ahead_takes_its_creations_with_the_earlier_ranges() {
     let chain = Chain::new();
     let pool = pool(&chain);
-    let config = config();
+    let contracts = contracts();
     let reader = Reader {
         pool: &pool,
-        config: &config,
+        contracts: &contracts,
         book_start: 1,
     };
     let sizer = Mutex::new(RangeSizer::new(1_000, 1_000));
-    let discovery = Discovery::new(Vec::new());
+    let discovery = Discovery::new(created(false, false));
     discovery.open(1);
     discovery.open(11);
     // the later range first: it waits for the earlier one's creations
@@ -281,8 +294,8 @@ async fn a_range_read_ahead_takes_its_creations_with_the_earlier_ranges() {
         reader.ahead_part(&sizer, &discovery, 1, 10),
     );
     let (later, earlier) = (later.unwrap(), earlier.unwrap());
-    assert_eq!(earlier.creations, vec![CLONE]);
-    assert_eq!(later.creations, vec![STRATEGY]);
+    assert_eq!(earlier.creations, created(true, false));
+    assert_eq!(later.creations, created(false, true));
     assert_eq!(applied(&later), of_the_clone());
     assert!(
         chain
@@ -299,33 +312,39 @@ async fn a_range_read_ahead_takes_its_creations_with_the_earlier_ranges() {
 async fn a_final_and_a_tail_part_take_their_creations_with_the_registered_clones() {
     let chain = Chain::new();
     let pool = pool(&chain);
-    let config = config();
+    let contracts = contracts();
     let reader = Reader {
         pool: &pool,
-        config: &config,
+        contracts: &contracts,
         book_start: 1,
     };
     let mut sizer = RangeSizer::new(1_000, 1_000);
     let part = reader
-        .final_part(&mut sizer, &[CLONE], 11, 20)
+        .final_part(&mut sizer, &created(true, false), 11, 20)
         .await
         .unwrap();
-    assert_eq!(part.creations, vec![STRATEGY]);
+    assert_eq!(part.creations, created(false, true));
     assert_eq!(applied(&part), of_the_clone());
     let parent = Parent {
         number: 10,
         hash: hash(10),
         is_cursor: true,
     };
-    let part = reader.tail_part(&[CLONE], parent, 20).await.unwrap();
-    assert_eq!(part.creations, vec![STRATEGY]);
+    let part = reader
+        .tail_part(&created(true, false), parent, 20)
+        .await
+        .unwrap();
+    assert_eq!(part.creations, created(false, true));
     assert_eq!(applied(&part), of_the_clone());
     // read with nothing registered, a strategy of the clone counts only with its BrokerCreated in the same read
-    let alone = reader.tail_part(&[], parent, 20).await.unwrap();
-    assert!(alone.creations.is_empty());
+    let alone = reader
+        .tail_part(&created(false, false), parent, 20)
+        .await
+        .unwrap();
+    assert_eq!(alone.creations, created(false, false));
     let whole = reader
         .tail_part(
-            &[],
+            &created(false, false),
             Parent {
                 number: 0,
                 hash: hash(0),
@@ -335,7 +354,7 @@ async fn a_final_and_a_tail_part_take_their_creations_with_the_registered_clones
         )
         .await
         .unwrap();
-    assert_eq!(whole.creations, vec![CLONE, STRATEGY]);
+    assert_eq!(whole.creations, created(true, true));
     assert!(
         chain
             .address_lists()
@@ -351,15 +370,18 @@ async fn a_final_and_a_tail_part_take_their_creations_with_the_registered_clones
 async fn a_split_final_part_watches_its_earlier_pieces_creations() {
     let chain = Chain::capped(10);
     let pool = pool(&chain);
-    let config = config();
+    let contracts = contracts();
     let reader = Reader {
         pool: &pool,
-        config: &config,
+        contracts: &contracts,
         book_start: 1,
     };
     let mut sizer = RangeSizer::new(1_000, 1_000);
-    let part = reader.final_part(&mut sizer, &[], 1, 20).await.unwrap();
-    assert_eq!(part.creations, vec![CLONE, STRATEGY]);
+    let part = reader
+        .final_part(&mut sizer, &created(false, false), 1, 20)
+        .await
+        .unwrap();
+    assert_eq!(part.creations, created(true, true));
     let mut expected = vec![(5, 0, BROKERS)];
     expected.extend(of_the_clone());
     assert_eq!(applied(&part), expected);
@@ -388,21 +410,21 @@ async fn a_final_block_refused_as_too_big_is_read_by_its_receipts() {
         ..chain
     });
     let pool = pool(&chain);
-    let config = config();
+    let contracts = contracts();
     let reader = Reader {
         pool: &pool,
-        config: &config,
+        contracts: &contracts,
         book_start: 1,
     };
     let mut sizer = RangeSizer::new(1_000, 1_000);
     let part = reader
-        .final_part(&mut sizer, &[CLONE], 11, 20)
+        .final_part(&mut sizer, &created(true, false), 11, 20)
         .await
         .unwrap();
-    assert_eq!(part.creations, vec![STRATEGY]);
+    assert_eq!(part.creations, created(false, true));
     assert_eq!(applied(&part), of_the_clone());
     let sizer = Mutex::new(RangeSizer::new(1_000, 1_000));
-    let discovery = Discovery::new(vec![CLONE]);
+    let discovery = Discovery::new(created(true, false));
     discovery.open(11);
     let ahead = reader.ahead_part(&sizer, &discovery, 11, 20).await.unwrap();
     assert_eq!(ahead, part);
@@ -414,10 +436,10 @@ async fn a_final_block_refused_as_too_big_is_read_by_its_receipts() {
 async fn a_tail_part_watches_its_final_parts_creations() {
     let chain = Chain::new();
     let pool = pool(&chain);
-    let config = config();
+    let contracts = contracts();
     let reader = Reader {
         pool: &pool,
-        config: &config,
+        contracts: &contracts,
         book_start: 1,
     };
     let mut sizer = RangeSizer::new(1_000, 1_000);
@@ -427,7 +449,7 @@ async fn a_tail_part_watches_its_final_parts_creations() {
         is_cursor: true,
     };
     let blocks = reader
-        .range(&mut sizer, &[], cursor, (10, 20))
+        .range(&mut sizer, &created(false, false), cursor, (10, 20))
         .await
         .unwrap();
     let logs: Vec<(u64, u32, Address)> = blocks

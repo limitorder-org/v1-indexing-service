@@ -9,7 +9,7 @@ use sqlx::PgPool;
 use std::collections::BTreeMap;
 
 /// The current-state tables of SCHEMA.md 3.
-pub(crate) const STATE_TABLES: [&str; 19] = [
+pub(crate) const STATE_TABLES: [&str; 20] = [
     "book_settings",
     "pair_defaults",
     "tokens",
@@ -27,18 +27,20 @@ pub(crate) const STATE_TABLES: [&str; 19] = [
     "flip_strategies",
     "flip_pairs",
     "flip_leg_bindings",
+    "sources",
     "take_window_seeds",
     "mismatch_carry",
 ];
 
 /// The history tables of SCHEMA.md 4.
-pub(crate) const HISTORY_TABLES: [&str; 10] = [
+pub(crate) const HISTORY_TABLES: [&str; 11] = [
     "takes",
     "fills",
     "order_events",
     "broker_transfers",
     "flips",
     "flip_pair_events",
+    "swaps",
     "wallet_hourly",
     "anomalies",
     "batch_updates",
@@ -169,11 +171,14 @@ pub(crate) async fn only_dep(pool: &PgPool) -> i16 {
         .unwrap()
 }
 
-/// The state the database holds, loaded as at a start (STATE.md 7).
+/// The state the database holds, loaded as at a start (STATE.md 7), in one snapshot of it: a writer that runs may move
+/// the confirmed block and prune the journal between two statements.
 pub(crate) async fn loaded(pool: &PgPool, config: DeploymentConfig) -> DeploymentState {
     let dep = only_dep(pool).await;
-    let mut conn = pool.acquire().await.unwrap();
-    olobook_indexer::store::load::state(&mut conn, dep, config)
+    let mut tx = (pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
+        .await
+        .unwrap();
+    olobook_indexer::store::load::state(&mut tx, dep, config)
         .await
         .unwrap()
         .unwrap()
@@ -189,13 +194,10 @@ pub(crate) async fn state_of(pool: &PgPool, config: DeploymentConfig) -> (B256, 
 pub(crate) async fn encoded(pool: &PgPool, state: &DeploymentState) -> (B256, Vec<u8>) {
     let dep = only_dep(pool).await;
     let mut conn = pool.acquire().await.unwrap();
-    let carries = olobook_indexer::store::carries::at(
-        &mut conn,
-        (dep, state.book().cursor().block),
-        state.config().router,
-    )
-    .await
-    .unwrap();
+    let block = state.book().cursor().block;
+    let carries = olobook_indexer::store::carries::at(&mut conn, (dep, block))
+        .await
+        .unwrap();
     let full = B256::from(state.hashes().full.to_be_bytes::<32>());
     (full, state.export_snapshot(&carries).unwrap())
 }

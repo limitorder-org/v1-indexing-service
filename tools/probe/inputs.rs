@@ -48,7 +48,8 @@ pub(crate) fn from_env() -> Result<Inputs, String> {
 
 /// The deployment `OLOBOOK_PROBE_CHAIN` names in the deployments file: its chain id and its book, read (the book's
 /// `owner()`, the state depth's check), its other sources, which name the deployment, how long the WebSocket's heads
-/// are waited for, and how far below a provider's head the state is read; or why there is none.
+/// are waited for, how far below a provider's head the state is read, and how long the pushes are watched; or why
+/// there is none.
 pub(crate) fn deployment() -> Result<Deployment, String> {
     let chain = std::env::var("OLOBOOK_PROBE_CHAIN").unwrap_or_default();
     let file = Deployments::read(&path())?;
@@ -60,5 +61,6 @@ pub(crate) fn deployment() -> Result<Deployment, String> {
         config: probed.config,
         wait: probed.wait,
         state_depth: probed.state_depth,
+        watch: probed.watch,
     })
 }

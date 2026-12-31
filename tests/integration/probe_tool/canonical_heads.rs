@@ -5,9 +5,9 @@
 use super::{Behaviour, Verdict, good, of, run};
 use crate::support::probe_provider::{hash, preconfirmed};
 
-/// Spec: SYNC 10.3 (a WebSocket's heads trigger the live mode, and no block's data comes from them: a head the chain
-/// does not keep runs the known head ahead), 10.4 (the per-block fetch reads such a block again); VERIFICATION 7 (each
-/// head notified is the block its number reads as over HTTP, else a person judges it)
+/// Spec: SYNC 10.4 ("Pushed headers": a block's header is taken from its pushes), CONFIG 3.4 (`live.push_headers` off for
+/// providers that push blocks the chain may not keep); VERIFICATION 7 (each head notified is the block its number reads as
+/// over HTTP, else a person judges it)
 #[tokio::test]
 async fn heads_of_the_kept_blocks_pass_and_preconfirmations_need_judgement() {
     let preconfirming = Behaviour {
@@ -33,9 +33,8 @@ async fn heads_of_the_kept_blocks_pass_and_preconfirmations_need_judgement() {
         .unwrap();
     let expected = format!(
         "3 of 3 heads notified are not the block their number reads as over HTTP 3 s later, the first #{first}: \
-         notified {}, read {}: the head trigger hears blocks the chain may not keep, such as Flashblocks \
-         preconfirmations, so its known head runs ahead and the per-block fetch reads such blocks again (SYNC.md \
-         10.3, 10.4)",
+         notified {}, read {}: it pushes blocks the chain may not keep, such as Flashblocks preconfirmations, which \
+         enough such providers would have the service take: set live.push_headers = false (CONFIG.md 3.4)",
         preconfirmed(first),
         hash(first)
     );

@@ -106,7 +106,7 @@ fn manifest(stack: &str, block: u64) -> Manifest {
         block_hash: format!("{:#x}", alloy_primitives::B256::repeat_byte(1)),
         block_time: block,
         state_hash: format!("{:#066x}", 7),
-        sources: sources_of(&chain),
+        sources: sources_of(chain.book.address.0, chain.book.start_block),
         history_from: HistoryFrom { block: 1, time: 1 },
         stack: stack.to_owned(),
         object: format!("{}/snapshots/{block}.snap.zst", stack_prefix(&chain, stack)),
@@ -192,7 +192,13 @@ async fn publish_stack_hands_the_pointer_over() {
         exporter(&root, "blue", true),
         exporter(&root, "green", false),
     );
-    blue.write_pointer(&manifest("blue", 9)).await.unwrap();
+    // blue's release names the other sources too, each with a start block
+    let mut older = manifest("blue", 9);
+    for name in ["router", "brokerFactory", "flipFactory"] {
+        let source = older.sources["book"].clone();
+        older.sources.insert(name.to_owned(), source);
+    }
+    blue.write_pointer(&older).await.unwrap();
     stack_manifest(&objects, &manifest("green", 12)).await;
     let config = export_config(&root, "green", false);
     let handed = publish_stack(&objects, &config, &chain()).await.unwrap();

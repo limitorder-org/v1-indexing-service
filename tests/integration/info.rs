@@ -1,9 +1,15 @@
-//! `/v1/info`'s `progress` and `command` (API.md 2.1) read from the deployment's cursor and the running command's
-//! row (SYNC.md 7.4; SCHEMA.md 2.2, 2.5), so that the writer and its followers report the same.
+//! `/v1/info`'s `sources` (API.md 2.1), the state's, and its `progress` and `command`, read from the deployment's cursor
+//! and the running command's row (SYNC.md 7.4; SCHEMA.md 2.2, 2.5), so that the writer and its followers report the
+//! same.
 
+use alloy_primitives::{Address, B256};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use crate::api::{acceptance_chain, get, server, tls};
+use crate::moves::waiting_on_a_lock;
+use crate::one_view::publish_with;
 use crate::support::pg::TestDb;
 
 /// The test servers' `service.instance` (`crate::api::serving`).
@@ -147,5 +153,77 @@ async fn info_reports_the_progress_and_the_command_the_database_holds() {
     )
     .await;
     assert_eq!(shown(&base).await, idle, "another instance's command");
+    cancel.cancel();
+}
+
+/// Spec: API 2.1 (`sources`: the routers and factories the published state lists; null while the process holds no state
+/// of the deployment)
+#[tokio::test]
+async fn info_names_the_sources_of_the_state_it_holds() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    tls();
+    let (base, api, cancel) = server(&db, None).await;
+    let sources = async || {
+        let info = get(&format!("{base}/v1/info")).await.1;
+        info["chains"][0]["sources"].clone()
+    };
+    let listed = acceptance_chain().sources();
+    let shown = sources().await;
+    assert_eq!(shown["routers"], json!(listed.routers));
+    assert_eq!(shown["brokerFactories"], json!(listed.broker_factories));
+    assert_eq!(
+        shown["flipFactory"],
+        json!(listed.flip_factories[0].address)
+    );
+    api.registry.remove("31337");
+    assert_eq!(sources().await, Value::Null);
+    cancel.cancel();
+}
+
+/// Spec: API 2.1 (`syncedBlock`, `finalizedBlock` and `sources` are the published state's, one state's: a block that sets
+/// the sources, published while the answer reads the database, is in both or in neither), SYNC 7.9
+#[tokio::test]
+async fn infos_blocks_and_sources_are_of_one_state() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    tls();
+    let (base, api, cancel) = server(&db, None).await;
+    let publisher = Arc::clone(&api.registry.get("31337").unwrap().publisher);
+    let next = publisher.view().block + 1;
+    let mut lists = acceptance_chain().sources();
+    lists.routers.insert(0, Address::repeat_byte(0x71));
+    // the answer waits in its read of the running command while the block is published
+    let mut locked = db.pool.begin().await.unwrap();
+    let lock = sqlx::query("LOCK TABLE commands IN ACCESS EXCLUSIVE MODE");
+    lock.execute(&mut *locked).await.unwrap();
+    let url = format!("{base}/v1/info");
+    let info = tokio::spawn(async move { get(&url).await.1 });
+    waiting_on_a_lock(&db).await;
+    let set = (BTreeMap::new(), Some(lists.clone()));
+    publish_with(&publisher, (next, B256::repeat_byte(0x71)), None, set);
+    locked.rollback().await.unwrap();
+    let chain = info.await.unwrap()["chains"][0].clone();
+    assert_eq!(chain["sources"]["routers"], json!(lists.routers));
+    assert_eq!(chain["syncedBlock"], json!(next));
+    cancel.cancel();
+}
+
+/// Spec: API 2.1 (`startBlock`), SCHEMA 2.1 (`book_start_block`, written once): the deployment's, whatever a later
+/// configuration says
+#[tokio::test]
+async fn infos_start_block_is_the_deployments() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    tls();
+    let (base, _api, cancel) = server(&db, None).await;
+    let configured = acceptance_chain().book.start_block;
+    let raise = ["UPDATE deployments SET book_start_block = book_start_block + 1"];
+    run(&db, &raise, Value::Null).await;
+    let info = get(&format!("{base}/v1/info")).await.1;
+    assert_eq!(info["chains"][0]["startBlock"], json!(configured + 1));
     cancel.cancel();
 }

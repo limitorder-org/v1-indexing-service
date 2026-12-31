@@ -9,7 +9,6 @@
 //! success the sweep tags the stack's unnamed objects older than 24 hours, and nothing when the pointer does not read.
 //! Which day an export is for, and whether it is done, is `Daily`'s (by block times only).
 
-use alloy_primitives::Address;
 use olobook_core::state::DeploymentState;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
@@ -341,30 +340,23 @@ impl Exporter {
         Ok(())
     }
 
-    /// Step 1: the carries at `X`, the coverage, and the checks of the generation and of `resyncing`.
+    /// Step 1: the carries at `X`, the deployment's row, and the checks of the generation and of `resyncing`.
     async fn carries(
         &self,
         clone: &Clone,
-    ) -> Result<(olobook_core::state::snapshot::Carries, HistoryFrom), ExportError> {
+    ) -> Result<(olobook_core::state::snapshot::Carries, Current), ExportError> {
         let mut tx = self
             .pool
             .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             .await
             .map_err(StoreError::from)?;
-        let (generation, from_block, from_time) = current(&mut tx, self.dep).await?;
-        if generation != clone.generation {
+        let current = current(&mut tx, self.dep).await?;
+        if current.generation != clone.generation {
             return Err(ExportError::GenerationChanged);
         }
-        let router: Option<Address> = self.chain.router.as_ref().map(|s| s.address.0);
         let x = clone.state.book().cursor().block;
-        let held = carries::at(&mut tx, (self.dep, x), router).await?;
-        Ok((
-            held,
-            HistoryFrom {
-                block: from_block,
-                time: from_time,
-            },
-        ))
+        let held = carries::at(&mut tx, (self.dep, x)).await?;
+        Ok((held, current))
     }
 
     /// Steps 2 and 3: the object, uploaded once and read back; its key, size and SHA-256.
@@ -413,7 +405,7 @@ impl Exporter {
 
     /// Steps 1 to 3 and the signed manifest that names the object.
     pub async fn build(&self, clone: &Clone) -> Result<Manifest, ExportError> {
-        let (held, history_from) = self.carries(clone).await?;
+        let (held, current) = self.carries(clone).await?;
         let (object, size, sha256) = self.upload(clone, &held).await?;
         crate::fault!("export_after_upload");
         let cursor = *clone.state.book().cursor();
@@ -426,8 +418,8 @@ impl Exporter {
             block_hash: format!("{:#x}", cursor.hash),
             block_time: cursor.time,
             state_hash: format!("{:#066x}", clone.state.hashes().full),
-            sources: sources_of(&self.chain),
-            history_from,
+            sources: sources_of(self.chain.book.address.0, current.book_start),
+            history_from: current.history_from,
             stack: self.config.stack.clone(),
             object,
             size,
@@ -659,10 +651,17 @@ impl Exporting {
     }
 }
 
-/// The deployment's generation and coverage, and whether it is `resyncing` (as a changed generation).
-async fn current(conn: &mut sqlx::PgConnection, dep: i16) -> Result<(i64, u64, u64), ExportError> {
+/// What an export takes of the deployment's row (SCHEMA.md 2.1).
+struct Current {
+    generation: i64,
+    book_start: u64,
+    history_from: HistoryFrom,
+}
+
+/// The deployment's row; `resyncing` is a changed generation.
+async fn current(conn: &mut sqlx::PgConnection, dep: i16) -> Result<Current, ExportError> {
     let row = sqlx::query!(
-        r#"SELECT d.generation, d.history_from_block,
+        r#"SELECT d.generation, d.book_start_block, d.history_from_block,
                   extract(epoch FROM d.history_from_time)::bigint AS "history_from_time!", c.status
              FROM deployments d JOIN chain_cursor c ON c.dep = d.dep WHERE d.dep = $1"#,
         dep
@@ -675,11 +674,14 @@ async fn current(conn: &mut sqlx::PgConnection, dep: i16) -> Result<(i64, u64, u
     }
     let unsigned =
         |v: i64, c| u64::try_from(v).map_err(|_| StoreError::Column(c, "negative".to_owned()));
-    Ok((
-        row.generation,
-        unsigned(row.history_from_block, "history_from_block")?,
-        unsigned(row.history_from_time, "history_from_time")?,
-    ))
+    Ok(Current {
+        generation: row.generation,
+        book_start: unsigned(row.book_start_block, "book_start_block")?,
+        history_from: HistoryFrom {
+            block: unsigned(row.history_from_block, "history_from_block")?,
+            time: unsigned(row.history_from_time, "history_from_time")?,
+        },
+    })
 }
 
 /// The deployment's generation, none while it is `resyncing` or gone.

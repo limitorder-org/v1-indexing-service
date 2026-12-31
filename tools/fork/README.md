@@ -19,6 +19,10 @@ their start blocks, its wrapped native token, the tokens a new market may list, 
 its holders are searched for, and whether its services start from the store's published snapshot of it
 (`from_snapshot`, below) or replay from the start blocks.
 
+**Its `router` has to be an earlier build, one with `swapRoute`.** The scenario sells through that entry, which an
+OloRouter of one entry does not have. Nor does the tool find such a router's creation code, which the second set (below)
+needs: it reads a creation transaction and the deterministic deployment proxy's, not a OneTimeDeployer's.
+
 The script builds the service and the test, forks the chain at the provider's finalized block, starts the services,
 runs the scenario and the checks, and exits 0 when every check holds. Its environment:
 
@@ -85,7 +89,13 @@ docs/VERIFICATION.md 3), covers it, and `verify` compares the run's state with t
    64 a deployment configures on Robinhood Chain and Base (CONFIG.md 3.5) is the fast-chain test's
    (`tests/acceptance/fast_chain.rs`), not this one's. A deployment on Robinhood Chain or Base takes that chain's other
    defaults (CONFIG.md 3.5).
-2. Two services start on the fork: the follower and the reference, each importing the snapshot first. Once both serve
+2. Two services start on the fork: the follower and the reference, each importing the snapshot first. Each lists the
+   deployment's contracts and, before them, so that they stay the current ones (CONFIG.md 5.1), a **second set**
+   (`second.rs`): a router, a FlipStrategyFactory for the
+   deployment's BrokerFactory's clones, and a BrokerFactory with a FlipStrategyFactory of its own, at addresses that
+   hold no code yet. Their creation code is that of the deployment's own contracts, read from the provider's
+   transactions of their start blocks, so a start block is the block of the contract's deployment, by a creation
+   transaction or through the deterministic deployment proxy. Once both serve
    the fork block and neither has a token pending (step 3), the reference is stopped (SIGSTOP).
 3. The scenario (`scenario.rs`), each block mined once the follower serves the one before: anvil's funded accounts get
    both tokens (the wrapped native token by wrapping, the other from an impersonated holder of it, the largest among the
@@ -96,10 +106,13 @@ docs/VERIFICATION.md 3), covers it, and `verify` compares the run's state with t
    book and the router, and fund their book accounts; a maker rests an ask and a bid; a taker takes half the ask in the
    book and a payer sells into the bid through the router; an owner creates a clone and deposits into it in the same
    block; another creates a clone with its FlipStrategy and places an order through the new clone in the same block; the
-   maker withdraws and the taker withdraws to the payer; the impersonated book owner lists a market over the first of
+   second set is deployed through the deterministic deployment proxy; the clone with a strategy takes a strategy of the
+   second FlipStrategyFactory, a clone of the second BrokerFactory is made with a strategy of its own factory, each
+   strategy hosts a pair, and the payer sells into a new bid through each router; the maker withdraws and the taker
+   withdraws to the payer; the impersonated book owner lists a market over the first of
    the deployment's `new_tokens` the book has not registered (in the example file, on Ethereum USDC, WBTC, DAI and LINK;
    on Robinhood Chain USDe; on Base cbBTC, USDbC, DAI and AERO), at the first market's fee or, where that is higher, the
-   pair's fee floor, paying the listing fee, so its metadata is read from the real token; the maker claims its bid and
+   pair's fee floor, paying the listing fee, so its metadata is read from the real token; the maker claims its first bid and
    cancels its ask. A token's first read goes through the fork to the provider and can outlast the second a batch gives
    it (SYNC.md 5.3); the token is then pending, and what is read later comes with a later block. So while the follower's
    `olobook_tokens_pending` is above 0, the run mines an empty block a second, for 60 s at most; then the finality lag's
@@ -109,7 +122,7 @@ docs/VERIFICATION.md 3), covers it, and `verify` compares the run's state with t
 5. The checks: neither service has a token pending; from the reference's stop on, the follower took every block by the
    live mode's per-block fetch with no handover, and the reference none, handing over once (`olobook_live_blocks_total`,
    `olobook_live_handovers_total`, SYNC.md 9); the reference's every published block has the follower's full hash; the
-   two end with the same state and tables (ACCEPTANCE.md 1); `olobook-indexer verify` finds the follower's state equal
+   two end with the same state and tables (ACCEPTANCE.md 1), whose lists hold the second set; `olobook-indexer verify` finds the follower's state equal
    to the fork's at the last block (STATE.md 9.2).
 
 The follower takes each block as the service does at the chain's head: by the live mode's per-block fetch (SYNC.md

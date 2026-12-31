@@ -1,24 +1,24 @@
 //! The head trigger (SYNC.md 10.3): one connection per provider with an `rpc_ws` entry (`rpc/ws.rs`), its `newHeads`
-//! parsed; the known head `h`, the highest number any provider names, set back to the round's head at an entry into the
-//! live mode when it is more than `live.max_lag_blocks` above it (10.1); for each recent number, the hash each provider
-//! named for it, which the per-block fetch uses to read a block's logs with its header and the rollback handler as
-//! hints (10.5), and the logs bloom it gave with it, the per-block fetch's hint of whether to ask for the logs at all
-//! (10.4, "The logs bloom"). The first notice of a number starts its clock (`olobook_head_to_api_seconds`, SYNC.md 9). While no
-//! provider's WebSocket is connected and the live mode runs, the latest header of the first `T` healthy providers is
-//! read every `fetch.poll_ms` instead (the head poll): the lowest of their numbers is a head, and each provider's hash
-//! is kept as a notification's. A notice is data only for a block taken from its pushed headers (10.3; 10.4, "Pushed
-//! blocks"), on a chain with `live.push_empty_blocks`, whose notices are watched for what is inconsistent in them.
+//! parsed; the known head `h`, the highest of the heads the providers' latest pushes name, set back to the round's head
+//! at an entry into the live mode when it is more than `live.max_lag_blocks` above it (10.1); for each recent number,
+//! the hash each provider named for it, which the rollback handler uses as hints (10.5) and the live mode's reads to
+//! ask the providers that have the block (10.4, "Hedged asks"); and the headers each provider pushed that stand
+//! (`push`), which the per-block fetch takes once enough of them are alike (10.4, "Pushed headers"). The first notice
+//! of a number starts its clock (`olobook_head_to_api_seconds`, SYNC.md 9). While the live mode runs and no provider
+//! has pushed a head since it was connected, the latest header of the first `T` healthy providers is read every
+//! `fetch.poll_ms` instead (the head poll): the lowest of their numbers is the known head, and each provider's hash is
+//! kept as a notification's.
 
-use alloy_primitives::{B256, Bloom};
+use alloy_primitives::B256;
 use serde_json::json;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use super::push::{self, Pushes};
+use super::push::Pushes;
 use crate::config::ChainConfig;
 use crate::rpc::RpcTransport;
 use crate::rpc::agree::Pool;
@@ -26,7 +26,7 @@ use crate::rpc::ws::{Connection, Endpoint, Link, NewHead};
 
 /// How many recent numbers keep the hashes providers named: a fork deeper than this is still found by the next block
 /// that does not chain (SYNC.md 10.5).
-const RECENT: usize = 256;
+pub const RECENT: usize = 256;
 
 /// How many parsed notices wait for the trigger's task; a provider's connection waits while they are this many.
 const NOTICES: usize = 1_024;
@@ -38,37 +38,13 @@ pub struct HeadsView {
     pub known: Option<u64>,
     /// For each recent number, the hash each provider (by its index) named for it.
     pub seen: BTreeMap<u64, BTreeMap<usize, B256>>,
-    /// For each recent number, the notification each provider named its hash with; none when the head poll did.
-    pub pushed: BTreeMap<u64, BTreeMap<usize, HeadNotice>>,
+    /// The headers each provider pushed that stand (SYNC.md 10.4, "Pushed headers"); none of one that is not connected.
+    pub pushes: BTreeMap<usize, Pushes>,
     /// The providers whose WebSocket is connected and subscribed.
-    pub connected: usize,
+    pub connected: BTreeSet<usize>,
 }
 
 impl HeadsView {
-    /// A hash a provider named for `number` (the first provider's in list order), if any.
-    pub fn hash_of(&self, number: u64) -> Option<B256> {
-        self.seen
-            .get(&number)
-            .and_then(|by| by.values().next().copied())
-    }
-
-    /// The hash provider `index` named for `number`, if it named one (SYNC.md 10.4: it is asked with its own).
-    pub fn hash_by(&self, index: usize, number: u64) -> Option<B256> {
-        self.seen.get(&number)?.get(&index).copied()
-    }
-
-    /// The logs bloom given with [`Self::hash_of`]'s hash, by the same provider, if it gave one (SYNC.md 10.4, "The
-    /// logs bloom").
-    pub fn bloom_of(&self, number: u64) -> Option<Bloom> {
-        let first = *self.seen.get(&number)?.keys().next()?;
-        self.bloom_by(first, number)
-    }
-
-    /// The logs bloom provider `index` gave for `number`, if it gave one (SYNC.md 10.4: it is asked with its own).
-    pub fn bloom_by(&self, index: usize, number: u64) -> Option<Bloom> {
-        self.pushed.get(&number)?.get(&index)?.head.logs_bloom
-    }
-
     /// Whether provider `index` has named `number` (SYNC.md 10.4, "Hedged asks"): its own notifications named it or a
     /// higher number, among the recent numbers kept.
     pub fn has_named(&self, index: usize, number: u64) -> bool {
@@ -129,6 +105,18 @@ impl Heads {
         });
     }
 
+    /// SYNC.md 4.3 step 5: the deployment rolled back to `to`: no header pushed above it stands any more, whichever
+    /// provider's (10.4, "Pushed headers").
+    pub fn rolled_back(&self, to: u64) {
+        self.known.send_if_modified(|view| {
+            for pushes in view.pushes.values_mut() {
+                pushes.rolled_back(to);
+            }
+            // nothing new for those that wait on the view
+            false
+        });
+    }
+
     /// SYNC.md 10.1: a known head more than `max_lag` above `head`, the head the round that hands over to the live
     /// mode agreed on, is set back to it, and the first notices above it are forgotten (SYNC.md 9); a higher one comes
     /// only with a later notice. One provider's number named in error thus hands the live mode back once, not at every
@@ -141,6 +129,7 @@ impl Heads {
                 .is_some_and(|known| known > head.saturating_add(max_lag));
             if far {
                 view.known = Some(head);
+                (view.pushes).retain(|_, pushes| pushes.head() <= head.saturating_add(max_lag));
             }
             far
         });
@@ -173,7 +162,7 @@ pub fn spawn<T: RpcTransport>(
             },
             cancel.child_token(),
         );
-        links.push(connection.link());
+        links.push((provider, connection.link()));
         tokio::spawn(forward(connection, sender.clone()));
     }
     drop(sender);
@@ -184,7 +173,6 @@ pub fn spawn<T: RpcTransport>(
     let follow = Follow {
         rpc,
         label: label.clone(),
-        pushes: Pushes::of(chain.chain_id, chain.live_settings().push_empty_blocks),
         view: Arc::clone(&view),
         wake: Arc::clone(&wake),
     };
@@ -219,18 +207,20 @@ async fn forward(connection: Connection, notices: mpsc::Sender<HeadNotice>) {
     }
 }
 
+/// Each provider's connection's state, as it changes.
+type Links = Vec<(usize, watch::Receiver<Link>)>;
+
 struct Follow<T> {
     rpc: Arc<Pool<T>>,
     label: String,
-    /// The chain's pushed blocks, when its config has them.
-    pushes: Option<Pushes>,
     view: Arc<watch::Sender<HeadsView>>,
     wake: Arc<Notify>,
 }
 
 impl<T: RpcTransport> Follow<T> {
     /// `provider` named `hash` for `number` at `received`, by `notice` or by the head poll; `head` whether `number` is a
-    /// head (a poll's lowest is).
+    /// head (a poll's lowest is). The known head is then the highest of the providers' latest pushes, or the poll's: it
+    /// falls with them, after a reorg to a lower head.
     fn named(
         &self,
         provider: usize,
@@ -244,28 +234,17 @@ impl<T: RpcTransport> Follow<T> {
         let mut moved = false;
         self.view.send_modify(|view| {
             view.seen.entry(number).or_default().insert(provider, hash);
-            match notice {
-                Some(notice) => {
-                    view.pushed
-                        .entry(number)
-                        .or_default()
-                        .insert(provider, notice);
-                }
-                None => {
-                    if let Some(by) = view.pushed.get_mut(&number) {
-                        by.remove(&provider);
-                    }
-                }
+            let mut known = head.then_some(number);
+            if let Some(notice) = notice {
+                view.pushes.entry(provider).or_default().push(notice);
+                known = view.pushes.values().map(Pushes::head).max();
             }
             while view.seen.len() > RECENT {
                 view.seen.pop_first();
             }
-            if let Some(&oldest) = view.seen.keys().next() {
-                view.pushed.retain(|kept, _| *kept >= oldest);
-            }
-            if head && view.known.is_none_or(|known| number > known) {
-                view.known = Some(number);
-                moved = true;
+            if known.is_some() {
+                moved = known > view.known;
+                view.known = known;
             }
         });
         if moved {
@@ -273,16 +252,15 @@ impl<T: RpcTransport> Follow<T> {
         }
     }
 
-    /// A WebSocket notice: counted, and timed against the number's first notice (SYNC.md 9); one that is inconsistent
-    /// turns the chain's pushed blocks off before any reader sees it (10.4, "Pushed blocks").
+    /// The next WebSocket notice; whether there was one: none comes once every connection has stopped.
+    fn heard(&self, notice: Option<HeadNotice>) -> bool {
+        notice.map(|notice| self.notice(notice)).is_some()
+    }
+
+    /// A WebSocket notice: counted, and timed against the number's first notice (SYNC.md 9).
     fn notice(&self, notice: HeadNotice) {
         crate::metrics::head_notice(&self.label, notice.provider);
         let number = notice.head.number;
-        if let Some(pushes) = self.pushes.filter(|pushes| pushes.active())
-            && let Some((reason, what)) = push::inconsistency(&self.view.borrow(), &notice)
-        {
-            pushes.inconsistent(reason, number, &what);
-        }
         self.named(
             notice.provider,
             (number, notice.head.hash, Some(notice)),
@@ -292,14 +270,6 @@ impl<T: RpcTransport> Follow<T> {
         if let Some(first) = crate::metrics::first_seen(&self.label, number) {
             let after = notice.received.into_std().saturating_duration_since(first);
             crate::metrics::head_arrival(&self.label, notice.provider, after.as_secs_f64());
-        }
-    }
-
-    /// The head poll, unless the shutdown comes first (SYNC.md 7.6: a read in flight is abandoned): whether it ran.
-    async fn polled(&self, cancel: &CancellationToken) -> bool {
-        tokio::select! {
-            () = cancel.cancelled() => false,
-            () = self.poll() => true,
         }
     }
 
@@ -330,7 +300,7 @@ impl<T: RpcTransport> Follow<T> {
         self,
         (mut notices, mut links, mut live): (
             mpsc::Receiver<HeadNotice>,
-            Vec<watch::Receiver<Link>>,
+            Links,
             watch::Receiver<bool>,
         ),
         every: Duration,
@@ -340,31 +310,33 @@ impl<T: RpcTransport> Follow<T> {
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut open = true;
         loop {
-            let connected = links
+            let connected: BTreeSet<usize> = links
                 .iter()
-                .filter(|link| matches!(*link.borrow(), Link::Up))
-                .count();
+                .filter(|(_, link)| matches!(*link.borrow(), Link::Up))
+                .map(|(provider, _)| *provider)
+                .collect();
+            let mut polling = *live.borrow();
             self.view.send_if_modified(|view| {
+                // at each turn: a push may still come here after its connection ended
+                view.pushes
+                    .retain(|provider, _| connected.contains(provider));
+                polling &= view.pushes.is_empty();
                 let changed = view.connected != connected;
                 view.connected = connected;
                 changed
             });
-            let polling = connected == 0 && *live.borrow();
             let any_link = async {
                 if links.is_empty() {
                     std::future::pending::<()>().await;
                 }
-                let changes = links.iter_mut().map(|link| Box::pin(link.changed()));
+                let changes = links.iter_mut().map(|(_, link)| Box::pin(link.changed()));
                 let (changed, index, _) = futures_util::future::select_all(changes).await;
                 // a connection that stopped for good changes no more
                 changed.err().map(|_| index)
             };
             tokio::select! {
                 () = cancel.cancelled() => return,
-                notice = notices.recv(), if open => match notice {
-                    Some(notice) => self.notice(notice),
-                    None => open = false,
-                },
+                notice = notices.recv(), if open => open = self.heard(notice),
                 stopped = any_link => {
                     if let Some(index) = stopped {
                         links.remove(index);
@@ -375,11 +347,12 @@ impl<T: RpcTransport> Follow<T> {
                         return;
                     }
                 }
-                _ = ticker.tick(), if polling => {
-                    if !self.polled(&cancel).await {
-                        return;
-                    }
-                }
+                // SYNC.md 7.6: a read in flight is abandoned at the shutdown; and at a push, which it stands in for
+                _ = ticker.tick(), if polling => tokio::select! {
+                    () = cancel.cancelled() => return,
+                    notice = notices.recv(), if open => open = self.heard(notice),
+                    () = self.poll() => {}
+                },
             }
         }
     }
@@ -387,4 +360,4 @@ impl<T: RpcTransport> Follow<T> {
 
 #[cfg(test)]
 #[path = "heads_tests.rs"]
-mod tests;
+pub(crate) mod tests;

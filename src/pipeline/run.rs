@@ -66,10 +66,14 @@ enum Failure {
     Other,
 }
 
-fn agree_failure(error: &AgreeError, finalized: bool) -> Failure {
+/// What `error` means, one of a read of `final_part`, a round's final part, or of another, which says itself whether it
+/// touched a finalized block as it began (SYNC.md 3.6).
+fn agree_failure(error: &AgreeError, final_part: bool) -> Failure {
     match error {
         AgreeError::Unavailable { .. } => Failure::Unavailable,
-        AgreeError::Disagreement { .. } if finalized => Failure::FinalizedDisagreement,
+        AgreeError::Disagreement { finalized, .. } if final_part || *finalized => {
+            Failure::FinalizedDisagreement
+        }
         AgreeError::Disagreement { .. } => Failure::Disagreement,
         AgreeError::TooBig { block } => Failure::TooBig(*block),
         AgreeError::Split { .. } => Failure::Other,
@@ -307,7 +311,11 @@ pub async fn run_from<T: RpcTransport>(
     if let (Some(live), Some(seeded)) = (live, seeded)
         && pipeline.status == CursorStatus::Live
         && !pipeline.unavailable
+        && pipeline.settle_sources(&state).await.is_ok()
     {
+        // SYNC.md 7.9: the blocks were prepared by the state's lists, and are fetched again when these change
+        let changed = pipeline.context.contracts.sources != *state.book().sources();
+        let seeded = if changed { Vec::new() } else { seeded };
         // SYNC.md 10.3: a known head far above the cursor is set back to it
         enter_at(live, state.book().cursor().block);
         let (next, end) = super::live::run(
@@ -333,6 +341,21 @@ fn enter_at<T: RpcTransport>(live: &Live<T>, head: u64) {
         .reset_known(head, u64::from(live.settings.max_lag_blocks));
 }
 
+/// What follows a round's `step` at once: a commit, the hook after it; a rollback, no header pushed above its target
+/// stands any more (SYNC.md 4.3 step 5, 10.4).
+fn after_step<T: RpcTransport>(
+    step: &Result<Step, BatchError>,
+    (state, status): (&DeploymentState, CursorStatus),
+    live: Option<&Live<T>>,
+    hooks: &mut Hooks<'_>,
+) {
+    match (step, live) {
+        (Ok(Step::Committed { .. }), _) => (hooks.after_commit)(state, status),
+        (Ok(Step::RolledBack { to }), Some(live)) => live.heads.rolled_back(*to),
+        (Ok(_) | Err(_), _) => {}
+    }
+}
+
 /// The rounds, and the live mode each one at the head hands over to, until the task ends (SYNC.md 10.1).
 async fn rounds<T: RpcTransport>(
     pipeline: &mut Pipeline<'_, T>,
@@ -351,9 +374,7 @@ async fn rounds<T: RpcTransport>(
         (hooks.on_round)();
         let (next, step) = pipeline.step(state).await;
         state = next;
-        if matches!(step, Ok(Step::Committed { .. })) {
-            (hooks.after_commit)(&state, pipeline.status);
-        }
+        after_step(&step, (&state, pipeline.status), live, hooks);
         let asked = serve_waiting(hooks, &state, pipeline.status);
         if let Some(end) = act(pipeline, asked).await {
             return (state, end);
@@ -428,8 +449,54 @@ async fn rounds<T: RpcTransport>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::live::heads;
     use std::sync::Mutex;
     use tokio::time::Instant;
+
+    /// Spec: SYNC 4.3 step 5 (a round's rollback to `to` ends every push above `to`, 10.4; a commit ends none)
+    #[tokio::test]
+    async fn a_rounds_rollback_ends_the_pushes_above_its_target() {
+        drop(rustls::crypto::ring::default_provider().install_default());
+        let text = "[database]\nurl = \"postgres://localhost:1/none\"\n[[chains]]\nchain_id = 31337\nname = \"a\"\n\
+                    rpc_http = [\"http://127.0.0.1:1\"]\n[chains.book]\naddress = \"0x1111111111111111111111111111111111111111\"\n\
+                    start_block = 1\n";
+        let chain =
+            crate::config::parse(text, &std::collections::BTreeMap::<String, String>::new())
+                .unwrap()
+                .chains
+                .remove(0);
+        let rpc = crate::writer::providers(&chain, &reqwest::Client::new());
+        let rpc = std::sync::Arc::new(rpc.unwrap());
+        let cancel = CancellationToken::new();
+        let live = Live {
+            rpc: std::sync::Arc::clone(&rpc),
+            heads: heads::spawn(rpc, &chain, &cancel),
+            settings: chain.live_settings(),
+        };
+        heads::tests::push(&live.heads, 7..=10).await;
+        let cursor = olobook_core::state::types::Cursor {
+            block: 9,
+            hash: alloy_primitives::B256::repeat_byte(9),
+            time: 1_009,
+            finalized_block: 7,
+            finalized_hash: alloy_primitives::B256::repeat_byte(7),
+        };
+        let state = DeploymentState::new(
+            chain.core_config(),
+            chain.sources(),
+            alloy_primitives::Address::ZERO,
+            cursor,
+        );
+        let after = |step| {
+            let on_round = || {};
+            let state = (&state, CursorStatus::Live);
+            after_step(&Ok(step), state, Some(&live), &mut Hooks::none(&on_round));
+            heads::tests::stand(&live.heads)
+        };
+        assert_eq!(after(Step::Idle), [7, 8, 9, 10]);
+        assert_eq!(after(Step::RolledBack { to: 8 }), [7, 8]);
+        cancel.cancel();
+    }
 
     /// Spec: API 2.2 (a task reports while it waits between two rounds), SYNC 3.6 (the 60 s before a deployment paused
     /// with `rpc_unavailable` tries again)

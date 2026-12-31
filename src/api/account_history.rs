@@ -1,23 +1,24 @@
 //! `GET /v1/{chain}/accounts/{owner}/history` (API.md 6.3; ALGORITHMS.md 10): the owner's History rows newest first by
 //! their full key `(block, logIndex, subIndex, seq, rank)` (list 7). Seven sources, each read from the cursor's key
-//! down by its index with the filters applied (fills; claim and cancel `order_events`; market-order takes; the last
-//! router take of each transaction, standing for its swap; the flips of the owner's strategies, which the published
-//! view names; its batch calls that settled fills; its pairs' `flip_pair_events` rows), merged by the full key. Each
+//! down by its index with the filters applied (fills; claim and cancel `order_events`; market-order takes; swaps; the
+//! flips of the owner's strategies, which the published view names; its batch calls that settled fills; its pairs'
+//! `flip_pair_events` rows), merged by the full key. Each
 //! row's values come from the olobook-core derived layer at the served state at the response's view (`fill_row`,
 //! `settle_rows`, `market_order_row`, `swap_row`); a flip's, a batch settle's and a pair row's are their rows' own
 //! (ALGORITHMS.md 10).
 
-use alloy_primitives::{Address, U256};
+use alloy_primitives::{Address, U256, hex};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use olobook_core::derived::history::{
-    FullKey, MismatchWindow, SettleHistory, SwapSide, fill_row, settle_rows, swap_row, take_key,
+    FullKey, MismatchWindow, SettleHistory, fill_row, settle_rows, swap_key, swap_row, take_key,
 };
 use olobook_core::protocol::ids::MarketId;
 use olobook_core::state::DeploymentState;
 use olobook_core::state::rows::{
-    FillRow, FlipPairEventRow, FlipRow, OrderEventRow, PairEventKind, RowOrder, TakeRow,
+    FillRow, FlipPairEventRow, FlipRow, OrderEventRow, PairEventKind, RowOrder, SwapExecutor,
+    SwapRow, SwapSide, TakeRow,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -42,6 +43,7 @@ use crate::store::rows::read_account::{self, BatchSettleRow, Source};
 use crate::store::rows::read_events::{self, EventsQuery};
 use crate::store::rows::read_fills::TakeOf;
 use crate::store::rows::read_flips;
+use crate::store::rows::read_swaps;
 use crate::store::rows::read_takes;
 
 /// API.md 6.3: the parameters.
@@ -91,7 +93,8 @@ enum Row {
     Fill(FillRow, TakeOf),
     Settle(Box<(OrderEventRow, SettleHistory)>),
     Market(TakeRow),
-    Swap(Vec<TakeRow>),
+    /// A trade through a router, with its takes in log order.
+    Swap(Box<SwapRow>, Vec<TakeRow>),
     /// A flip of one of the owner's strategies, with the strategy's clone.
     Flip(FlipRow, Address),
     BatchSettle(BatchSettleRow),
@@ -134,16 +137,7 @@ impl Row {
                 SettleHistory::Claim { key, .. } | SettleHistory::Cancel { key, .. } => *key,
             },
             Row::Market(take) => take_key(take),
-            Row::Swap(takes) => takes.last().map_or(
-                FullKey {
-                    block: 0,
-                    log_index: 0,
-                    sub_index: 0,
-                    seq: 0,
-                    rank: 0,
-                },
-                take_key,
-            ),
+            Row::Swap(swap, _) => swap_key(swap),
             Row::Flip(flip, _) => at_log(flip.block_number, flip.log_index),
             Row::BatchSettle(call) => at_log(call.block_number, call.log_index),
             Row::Pair(event) => at_log(event.block_number, event.log_index),
@@ -154,7 +148,7 @@ impl Row {
     fn takes(&self) -> &[TakeRow] {
         match self {
             Row::Market(take) => std::slice::from_ref(take),
-            Row::Swap(takes) => takes,
+            Row::Swap(_, takes) => takes,
             Row::Fill(..)
             | Row::Settle(..)
             | Row::Flip(..)
@@ -229,10 +223,11 @@ fn event_kinds(kinds: &BTreeSet<&str>) -> (Vec<i16>, Vec<i16>) {
 /// with its clone.
 async fn candidates(
     tx: &mut sqlx::PgConnection,
-    (served, source): (&Served, &Source),
-    (kinds, strategies): (&BTreeSet<&str>, &[(Address, Address)]),
+    source: &Source,
+    (filter, strategies): (&Filter, &[(Address, Address)]),
     at: [u64; 5],
 ) -> Result<Vec<Row>, ApiError> {
+    let kinds = &filter.kinds;
     let [block, log, sub, seq, _] = at;
     let (b, l, s) = (signed(block), small(log), small(sub));
     let mut rows = Vec::new();
@@ -266,7 +261,15 @@ async fn candidates(
             }));
         }
     }
-    rows.extend(take_rows(tx, (served, source), kinds, (b, l)).await?);
+    if kinds.contains("market") {
+        let takes = read_account::market_takes(tx, source, (b, l))
+            .await
+            .map_err(store)?;
+        rows.extend(takes.into_iter().map(Row::Market));
+    }
+    if kinds.contains("swap") {
+        rows.extend(swaps(tx, source, filter.pair, (b, l, s)).await?);
+    }
     if kinds.contains("flip") && !strategies.is_empty() {
         let of: Vec<Address> = strategies.iter().map(|(s, _)| *s).collect();
         let flips = read_flips::of_strategies(tx, source, &of, (b, l))
@@ -297,37 +300,25 @@ async fn candidates(
     Ok(rows)
 }
 
-/// The Market order and Swap rows at or below `(block, log_index)`.
-async fn take_rows(
+/// The Swap rows at or below `(block, log_index, sub_index)`, each with its takes.
+async fn swaps(
     tx: &mut sqlx::PgConnection,
-    (served, source): (&Served, &Source),
-    kinds: &BTreeSet<&str>,
-    at: (i64, i32),
+    source: &Source,
+    pair: Option<(Address, Address)>,
+    at: (i64, i32, i32),
 ) -> Result<Vec<Row>, ApiError> {
-    let router = served.chain.router.as_ref().map(|s| s.address.0);
-    let mut rows = Vec::new();
-    if kinds.contains("market") {
-        let routed: Vec<Address> = router.into_iter().collect();
-        let takes = read_account::market_takes(tx, source, &routed, at)
-            .await
-            .map_err(store)?;
-        rows.extend(takes.into_iter().map(Row::Market));
-    }
-    if let Some(router) = router.filter(|_| kinds.contains("swap")) {
-        let anchors = read_account::swap_anchors(tx, source, router, at)
-            .await
-            .map_err(store)?;
-        let txs: Vec<_> = anchors.iter().map(|t| t.tx_hash).collect();
-        let parts = read_account::swap_takes(tx, (source.dep, source.owner, router), &txs)
-            .await
-            .map_err(store)?;
-        let mut by_tx: BTreeMap<_, Vec<TakeRow>> = BTreeMap::new();
-        for take in parts {
-            by_tx.entry(take.tx_hash).or_default().push(take);
-        }
-        rows.extend(txs.iter().filter_map(|t| by_tx.remove(t)).map(Row::Swap));
-    }
-    Ok(rows)
+    let swaps = read_swaps::of_owner(tx, source, pair, at)
+        .await
+        .map_err(store)?;
+    let mut takes = read_swaps::takes_of(tx, source.dep, &swaps)
+        .await
+        .map_err(store)?;
+    Ok((swaps.into_iter())
+        .map(|swap| {
+            let its_own = takes.remove(&(swap.tx_hash, swap.log_index));
+            Row::Swap(Box::new(swap), its_own.unwrap_or_default())
+        })
+        .collect())
 }
 
 fn amount(value: Option<U256>) -> Value {
@@ -355,6 +346,15 @@ fn side_json(side: Option<&SwapSide>) -> (Value, Value, Value, Value) {
     })
 }
 
+/// A swap's `executor` (API.md 6.3): what it answered is its own form's, so its first bytes stand as they are.
+fn executor_json(executor: Option<&SwapExecutor>) -> Value {
+    executor.map_or(Value::Null, |e| {
+        json!({
+            "address": hex_address(e.address), "fillsLength": e.fills_length, "fills": hex::encode_prefixed(&e.fills),
+        })
+    })
+}
+
 /// Every field of a History row, null where the kind has none (API.md 6.3, 1.2).
 fn blank(kind: &str, cursor: String, key: [u64; 5], (time, tx): (u64, String)) -> Value {
     let [block, log, sub, seq, _] = key;
@@ -372,10 +372,8 @@ fn set(row: &mut Value, fields: Value) {
     }
 }
 
-/// What a row's JSON needs besides the row: the served deployment and state, the takes' first fills, the orders'
-/// pairs, the scopes.
+/// What a row's JSON needs besides the row: the served state, the takes' first fills, the orders' pairs, the scopes.
 struct Render<'a> {
-    served: &'a Served,
     state: &'a DeploymentState,
     first: &'a BTreeMap<(u64, u32), Vec<FillRow>>,
     pairs: &'a Pairs,
@@ -387,14 +385,7 @@ impl Render<'_> {
     fn takes(&self, takes: &[TakeRow]) -> Result<Vec<Value>, ApiError> {
         takes
             .iter()
-            .map(|t| {
-                take_object(
-                    (self.served, self.state, self.pairs),
-                    t,
-                    self.first,
-                    &self.takes,
-                )
-            })
+            .map(|t| take_object((self.state, self.pairs), t, self.first, &self.takes))
             .collect()
     }
 
@@ -443,7 +434,7 @@ impl Render<'_> {
                 );
                 out
             }
-            Row::Swap(takes) => self.swap(takes, cursor, key)?,
+            Row::Swap(swap, takes) => self.swap((swap, takes), cursor, key)?,
             Row::Flip(flip, clone) => flip_json(flip, *clone, cursor, key),
             Row::BatchSettle(call) => batch_settle_json(call, cursor, key),
             Row::Pair(event) => pair_json(event, cursor, key),
@@ -452,7 +443,7 @@ impl Render<'_> {
 
     /// The `pair` of the order a row concerns (API.md 3.1): null for a batch sub-order.
     fn pair(&self, record: Option<Record>) -> Value {
-        record.map_or(Value::Null, |r| self.pairs.of(self.state, r))
+        record.map_or(Value::Null, |r| self.pairs.of(r))
     }
 
     fn settle(
@@ -496,26 +487,28 @@ impl Render<'_> {
         out
     }
 
-    fn swap(&self, takes: &[TakeRow], cursor: String, key: [u64; 5]) -> Result<Value, ApiError> {
-        let swap = swap_row(self.state, takes, self.mismatches)
-            .map_err(|e| ApiError::internal(e.to_string()))?;
-        let last = takes
-            .last()
-            .ok_or_else(|| ApiError::internal("a swap of no take"))?;
-        let (token_in, amount_in, payer, native_in) = side_json(swap.pay.as_ref());
-        let (token_out, amount_out, recipient, native_out) = side_json(swap.receive.as_ref());
+    fn swap(
+        &self,
+        (row, takes): (&SwapRow, &[TakeRow]),
+        cursor: String,
+        key: [u64; 5],
+    ) -> Result<Value, ApiError> {
+        let shown = swap_row(row, takes, self.mismatches);
+        let (token_in, amount_in, payer, native_in) = side_json(shown.pay.as_ref());
+        let (token_out, amount_out, recipient, native_out) = side_json(shown.receive.as_ref());
         let mut out = blank(
             "swap",
             cursor,
             key,
-            (last.block_time, format!("{:#x}", last.tx_hash)),
+            (row.block_time, format!("{:#x}", row.tx_hash)),
         );
         set(
             &mut out,
             json!({ "swap": {
-                "sender": hex_address(swap.sender), "flowsKnown": swap.flows_known,
+                "sender": hex_address(row.sender), "flowsKnown": shown.flows_known,
                 "tokenIn": token_in, "amountIn": amount_in, "payer": payer, "nativeIn": native_in,
                 "tokenOut": token_out, "amountOut": amount_out, "recipient": recipient, "nativeOut": native_out,
+                "kept": amount(row.kept), "channel": row.channel, "executor": executor_json(row.executor.as_ref()),
                 "takes": self.takes(takes)?,
             }}),
         );
@@ -608,18 +601,18 @@ fn records<'a>(rows: &'a [Row], first: &'a FirstFills) -> impl Iterator<Item = R
     let of_rows = rows.iter().filter_map(|row| match row {
         Row::Fill(fill, _) => Record::filled(fill),
         Row::Settle(settle) => Record::changed(&settle.0),
-        Row::Market(_) | Row::Swap(_) | Row::Flip(..) | Row::BatchSettle(_) | Row::Pair(_) => None,
+        Row::Market(_) | Row::Swap(..) | Row::Flip(..) | Row::BatchSettle(_) | Row::Pair(_) => None,
     });
     of_rows.chain(first.values().flatten().filter_map(Record::filled))
 }
 
-/// The takes' first fills and, with a swap among the rows, the router's mismatch windows from its first take on.
+/// The takes' first fills and, of the swaps without an event, which alone a mismatch hides anything of (ALGORITHMS.md
+/// 10.1), the windows of their takes' routers that meet the blocks from the first of them to the last.
 async fn row_extras(
     tx: &mut sqlx::PgConnection,
-    served: &Served,
+    dep: i16,
     rows: &[Row],
 ) -> Result<(BTreeMap<(u64, u32), Vec<FillRow>>, Vec<MismatchWindow>), ApiError> {
-    let dep = served.target.dep;
     let keys: Vec<(u64, u32)> = rows
         .iter()
         .flat_map(Row::takes)
@@ -628,17 +621,23 @@ async fn row_extras(
     let first = read_takes::first_fills(tx, dep, &keys, ROW_FILLS)
         .await
         .map_err(store)?;
-    let earliest = rows
-        .iter()
-        .filter(|r| matches!(r, Row::Swap(_)))
-        .flat_map(Row::takes)
-        .map(|t| t.block_number)
-        .min();
-    let router = served.chain.router.as_ref().map(|s| s.address.0);
-    let mismatches = match (earliest, router) {
-        (Some(from), Some(router)) => read_account::mismatch_windows(tx, dep, router, signed(from))
-            .await
-            .map_err(store)?,
+    let mut routers = BTreeSet::new();
+    let mut blocks = BTreeSet::new();
+    for row in rows {
+        if let Row::Swap(swap, takes) = row
+            && !swap.has_event()
+        {
+            routers.extend(takes.iter().map(|take| take.taker));
+            blocks.insert(swap.block_number);
+        }
+    }
+    let mismatches = match (blocks.first(), blocks.last()) {
+        (Some(from), Some(to)) => {
+            let routers: Vec<Address> = routers.into_iter().collect();
+            read_swaps::mismatch_windows(tx, dep, &routers, (signed(*from), signed(*to)))
+                .await
+                .map_err(store)?
+        }
         _ => Vec::new(),
     };
     Ok((first, mismatches))
@@ -653,7 +652,6 @@ fn render(
 ) -> Result<Vec<Value>, ApiError> {
     at_view(&served.publisher, meta, |state| {
         let render = Render {
-            served,
             state,
             first,
             pairs,
@@ -737,10 +735,10 @@ async fn history_at(
         1,
         1,
     ]);
-    let kinds = (&filter.kinds, strategies.as_slice());
-    let rows = candidates(&mut tx, (served, &source), kinds, at).await?;
+    let of = (filter, strategies.as_slice());
+    let rows = candidates(&mut tx, &source, of, at).await?;
     let (mut rows, more) = page(rows, below, limit);
-    let (first, mismatches) = row_extras(&mut tx, served, &rows).await?;
+    let (first, mismatches) = row_extras(&mut tx, served.target.dep, &rows).await?;
     let pairs = Pairs::read(
         &mut tx,
         (&served.publisher, &meta, served.target.dep),

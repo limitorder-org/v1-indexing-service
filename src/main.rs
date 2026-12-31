@@ -18,6 +18,7 @@ use olobook_indexer::config::{self, ProcessEnvironment};
 use olobook_indexer::{advertise, process, store, version, writer};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// The process's command line. Its `--version` is the process's version, set at start (`main`).
 #[derive(Debug, Parser)]
@@ -351,7 +352,7 @@ async fn operate(config: &config::Config, command: Action) -> anyhow::Result<i32
 }
 
 /// SCHEMA.md (opening section): migrations run at start, before anything else touches the database; then the process
-/// is the writer once its lock is granted (SYNC.md 7.2), until `SIGTERM` (SYNC.md 7.6). Exit code 3: no longer the
+/// is the writer once its lock is granted (SYNC.md 7.2), until it stops (SYNC.md 7.6). Exit code 3: no longer the
 /// writer. Its API reports `version` (API.md 2.1).
 async fn run(config: config::Config, version: String) -> anyhow::Result<()> {
     let env = ProcessEnvironment;
@@ -382,24 +383,19 @@ async fn run(config: config::Config, version: String) -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(config.service.listen)
         .await
         .context("binding service.listen")?;
-    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let signals = {
         let shutdown = shutdown.clone();
-        // SYNC.md 7.6, 7.8: SIGTERM or SIGINT is a planned stop, before which a writer hands over; a second, at once
-        tokio::spawn(async move {
+        let delay = Duration::from_millis(u64::from(config.service.stop_delay_ms));
+        // SYNC.md 7.6: SIGTERM and SIGINT are taken alike
+        let signals = futures_util::stream::unfold(terminate, |mut terminate| async {
             tokio::select! {
                 _ = terminate.recv() => {}
                 _ = tokio::signal::ctrl_c() => {}
             }
-            tracing::info!("shutting down");
-            shutdown.terminate();
-            tokio::select! {
-                _ = terminate.recv() => {}
-                _ = tokio::signal::ctrl_c() => {}
-            }
-            tracing::info!("stopping at once");
-            shutdown.stop_now();
-        })
+            Some(((), terminate))
+        });
+        tokio::spawn(async move { shutdown.on_signals(delay, signals).await })
     };
     let exit = process::run(
         Arc::new(config),

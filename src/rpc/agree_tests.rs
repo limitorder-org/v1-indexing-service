@@ -541,27 +541,6 @@ async fn another_chain_is_quarantined_for_good() {
     assert_eq!(calls(&counters[0]), before);
 }
 
-/// Spec: SYNC 10.3 (No WebSocket: the head poll asks the first T healthy providers for their latest header), 3.2 (its
-/// answers are checked as a round's head read is: one older than `max_head_age_secs` quarantines its provider), 3.3
-/// step 4 (which gives way to the next healthy provider, asked at once)
-#[tokio::test]
-async fn the_head_polls_answers_are_checked_as_a_rounds() {
-    let (pool, counters) = pool_of(
-        vec![chain(20, 500, 10, |_| 1), chain(20, 1_000, 10, |_| 2)],
-        settings(1),
-    );
-    let latest = pool.latest().await.unwrap();
-    assert_eq!(latest.len(), 1);
-    assert_eq!((latest[0].0, latest[0].1.hash), (1, B256::repeat_byte(2)));
-    assert_eq!((calls(&counters[0]), calls(&counters[1])), (1, 1));
-    pool.latest().await.unwrap();
-    assert_eq!(
-        (calls(&counters[0]), calls(&counters[1])),
-        (1, 2),
-        "the stale one quarantined"
-    );
-}
-
 /// Spec: SYNC 10.3 (the head poll), 3.3 step 4 (an answer that failed gives way to the next healthy provider; the read
 /// fails only when the healthy providers run out)
 #[tokio::test]
@@ -584,6 +563,17 @@ async fn a_head_poll_answer_that_fails_gives_way_to_the_next_provider() {
         alone.latest().await,
         Err(AgreeError::Unavailable { .. })
     ));
+    // it counts as any failed answer: three over 10 s quarantine its provider (3.2)
+    let failing: Box<Script> = Box::new(|_, _| Err((-32_601, "method not found")));
+    let clock = Arc::new(ManualClock::new_for_test(1_000));
+    let answers = || chain(20, 1_000, 10, |_| 1);
+    let (pool, _) = pool_with(vec![failing, answers(), answers()], settings(2), &clock);
+    for now in [1_000, 1_005, 1_010] {
+        assert_eq!(pool.healthy(), vec![0, 1, 2]);
+        clock.set_for_test(now);
+        pool.latest().await.unwrap();
+    }
+    assert_eq!(pool.healthy(), vec![1, 2]);
 }
 
 /// Spec: SYNC 10.3 (No WebSocket: the head poll asks the first T healthy providers for their latest header), 3.2 (its
@@ -628,12 +618,12 @@ async fn a_lagging_finalized_block_quarantines_its_provider() {
     // the T providers kept are the first and the third, whose finalized block, 140, is the lowest of theirs: the third
     // was asked for its finalized block once the second gave way
     assert_eq!(
-        pool.finalized_live(None).await,
+        pool.finalized_live(FinalityTag::Finalized, |_| None).await,
         Ok((140, B256::repeat_byte(1)))
     );
     let asked = calls(&counters[1]);
     assert_eq!(
-        pool.finalized_live(None).await,
+        pool.finalized_live(FinalityTag::Finalized, |_| None).await,
         Ok((140, B256::repeat_byte(1)))
     );
     assert_eq!(
@@ -693,10 +683,111 @@ async fn a_live_fz_whose_hash_one_provider_fails_asks_the_next() {
         settings(2),
     );
     assert_eq!(
-        pool.finalized_live(None).await,
+        pool.finalized_live(FinalityTag::Finalized, |_| None).await,
         Ok((150, B256::repeat_byte(1)))
     );
 }
 
+/// Spec: SYNC 3.4 (in the live mode, when the journal has the hash each of the T providers named at its number, the
+/// lowest of their blocks is an ancestor of the others and is `Fz` with no other request; otherwise, a block of another
+/// chain or one the journal does not reach, its hash is agreed as a block's)
+#[tokio::test]
+async fn a_live_fz_the_journal_holds_is_asked_for_once() {
+    let ours = |number: u64| B256::repeat_byte(u8::try_from(number).unwrap());
+    let providers = || {
+        vec![
+            chain(200, 1_000, 150, |number| u8::try_from(number).unwrap()),
+            chain(200, 1_000, 148, |number| u8::try_from(number).unwrap()),
+        ]
+    };
+    let journal = |last: u64| move |number: u64| (number <= last).then(|| ours(number));
+    let other = |number: u64| {
+        Some(if number == 150 {
+            B256::ZERO
+        } else {
+            ours(number)
+        })
+    };
+    for (what, held, asked) in [
+        (
+            "both on the journal",
+            &journal(160) as &dyn Fn(u64) -> Option<B256>,
+            1,
+        ),
+        ("one above the cursor", &journal(149), 2),
+        ("one on another hash", &other, 2),
+    ] {
+        let (pool, counters) = pool_of(providers(), settings(2));
+        assert_eq!(
+            pool.finalized_live(FinalityTag::Finalized, held).await,
+            Ok((148, ours(148))),
+            "{what}"
+        );
+        assert_eq!(
+            [calls(&counters[0]), calls(&counters[1])],
+            [asked, asked],
+            "{what}"
+        );
+    }
+}
+
+/// Spec: SYNC 3.2 (failed answers for 10 s, at least 3 of them, with none that did not fail in between, quarantine a
+/// provider), 3.4 (an `Fz` by tag that the journal holds is an answer that did not fail)
+#[tokio::test]
+async fn an_fz_the_journal_holds_ends_a_providers_failures() {
+    let clock = Arc::new(ManualClock::new_for_test(1_000));
+    let (pool, _) = pool_with(vec![chain(200, 1_000, 150, |_| 1)], settings(1), &clock);
+    pool.answered(0, true, "a read");
+    pool.answered(0, true, "a read");
+    let held = |_| Some(B256::repeat_byte(1));
+    let read = pool.finalized_live(FinalityTag::Finalized, held).await;
+    assert_eq!(read, Ok((150, B256::repeat_byte(1))));
+    clock.set_for_test(1_010);
+    pool.answered(0, true, "a read");
+    assert_eq!(pool.healthy(), vec![0]);
+}
+
+/// Spec: SYNC 3.2 ("A provider nothing else asks": a healthy provider none of whose answers was judged since the last
+/// look is asked for its latest block; one more than `max_head_lag_blocks` below the deployment's cursor quarantines
+/// it; one that something else asked, or that is quarantined, is not asked; the look's own ask is not something else)
+#[tokio::test]
+async fn a_provider_nothing_else_asked_is_asked_for_its_latest_block() {
+    // `max_head_lag_blocks` is 64
+    let (pool, counters) = pool_of(
+        vec![
+            chain(200, 1_000, 150, |_| 1),
+            chain(136, 1_000, 150, |_| 1),
+            chain(135, 1_000, 150, |_| 1),
+        ],
+        settings(2),
+    );
+    let asked = || [0, 1, 2].map(|index| calls(&counters[index]));
+    pool.answered(0, false, "a read");
+    pool.ask_the_quiet(200).await;
+    assert_eq!(asked(), [0, 1, 1], "0 was heard");
+    assert_eq!(pool.healthy(), vec![0, 1], "2 is 65 blocks behind");
+    pool.ask_the_quiet(200).await;
+    assert_eq!(asked(), [1, 2, 1], "each once a look, 2 quarantined");
+}
+
+/// Spec: SYNC 3.2 (in the live mode a latest block is held against other blocks, never against the clock: a chain that
+/// gives no block for longer than `max_head_age_secs` quarantines no provider, neither one nothing else asks nor one
+/// the head poll asks), 10.3 (No WebSocket: the head poll asks the first `T` healthy providers)
+#[tokio::test]
+async fn a_chain_that_stands_still_quarantines_no_provider() {
+    // the clock is at 1,000 and `max_head_age_secs` 120
+    let old = || chain(200, 1, 150, |_| 1);
+    let (pool, _) = pool_of(vec![old(), old(), old()], settings(2));
+    for _ in 0..3 {
+        pool.ask_the_quiet(200).await;
+        let latest = pool.latest().await.unwrap();
+        let asked: Vec<usize> = latest.iter().map(|(index, _)| *index).collect();
+        assert_eq!((asked, pool.healthy()), (vec![0, 1], vec![0, 1, 2]));
+    }
+}
+
 #[path = "agree_delay_tests.rs"]
 mod delay;
+
+#[path = "agree_fz_tests.rs"]
+mod fz;

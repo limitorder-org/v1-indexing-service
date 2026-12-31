@@ -9,7 +9,9 @@ use super::batch::{BatchError, Committed};
 use super::chain_reads::BlockTokens;
 use crate::apply::AppliedBlock;
 use crate::store::cursor::NewCursor;
-use crate::view::{BlockMessage, FinalizedMessage, MessageLog, PublishedView, Publisher};
+use crate::view::{
+    BlockMessage, FinalizedMessage, MessageLog, MessageSources, PublishedView, Publisher,
+};
 
 /// Publishes the batch committed at `cursor`; `finalized_before` the finalized block before it, `head` the round's head.
 pub fn publish(
@@ -77,6 +79,7 @@ fn messages(applied: &[AppliedBlock], tokens: &BlockTokens, finalized: u64) -> V
             finalized: block.number <= finalized,
             logs: block.logs.iter().map(MessageLog::from).collect(),
             senders: block.senders.clone(),
+            sources: block.sources.as_ref().map(MessageSources::from),
             tokens: tokens.get(&block.number).cloned().unwrap_or_default(),
             book_hash: B256::from(block.output.hashes.book.to_be_bytes::<32>()),
             full_hash: B256::from(block.output.hashes.full.to_be_bytes::<32>()),

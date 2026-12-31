@@ -40,8 +40,7 @@ async fn file(
     if let Some(file) = cached {
         return Ok(file);
     }
-    let router = served.chain.router.as_ref().map(|s| s.address.0);
-    let carries = carries::at(&mut tx, (served.target.dep, meta.synced_block), router)
+    let carries = carries::at(&mut tx, (served.target.dep, meta.synced_block))
         .await
         .map_err(internal)?;
     drop(tx);

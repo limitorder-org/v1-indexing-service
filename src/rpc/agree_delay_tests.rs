@@ -79,20 +79,15 @@ fn indices(latest: &[(usize, Header)]) -> Vec<usize> {
 }
 
 /// Spec: SYNC 3.2 (a provider's latest block is aged when its answer arrives: one 20 s old then, of 30 at most, is not
-/// stale because another provider took 15 s or more to fail), 3.3 (step 1), 10.3 (the head poll checked as a round's
-/// head read)
+/// stale because another provider took 15 s or more to fail), 3.3 (step 1)
 #[tokio::test(start_paused = true)]
 async fn a_dead_provider_does_not_age_the_others_heads() {
     let clock = moving();
-    let scripts = || vec![running(&clock, 0, 20), dead(), running(&clock, 0, 20)];
-    let (pool, _) = pool_with(scripts(), bounds(2), &clock);
+    let scripts = vec![running(&clock, 0, 20), dead(), running(&clock, 0, 20)];
+    let (pool, _) = pool_with(scripts, bounds(2), &clock);
     assert_eq!(pool.head().await, Ok(1_000));
     assert!(clock.unix_now() >= 1_015, "the dead one was waited for");
-    assert_eq!(pool.healthy(), vec![0, 1, 2], "a round's head");
-
-    let (pool, _) = pool_with(scripts(), bounds(2), &clock);
-    assert_eq!(indices(&pool.latest().await.unwrap()), vec![0, 2]);
-    assert_eq!(pool.healthy(), vec![0, 1, 2], "the head poll");
+    assert_eq!(pool.healthy(), vec![0, 1, 2]);
 
     // one provider to agree, the other dead
     let scripts = vec![running(&clock, 0, 20), dead()];
@@ -102,7 +97,7 @@ async fn a_dead_provider_does_not_age_the_others_heads() {
 }
 
 /// Spec: SYNC 3.2 (a provider whose latest block is more than `max_head_age_secs` old when its answer arrives is
-/// quarantined, whatever another's delay: 31 s of 30), 10.3
+/// quarantined, whatever another's delay: 31 s of 30; at a round, and not at the live mode's head poll), 10.3
 #[tokio::test(start_paused = true)]
 async fn a_stale_head_beside_a_dead_provider_is_quarantined() {
     let clock = moving();
@@ -112,8 +107,8 @@ async fn a_stale_head_beside_a_dead_provider_is_quarantined() {
     assert_eq!(pool.healthy(), vec![1, 2], "a round's head");
 
     let (pool, _) = pool_with(scripts(), bounds(1), &clock);
-    assert_eq!(indices(&pool.latest().await.unwrap()), vec![2]);
-    assert_eq!(pool.healthy(), vec![1, 2], "the head poll");
+    assert_eq!(indices(&pool.latest().await.unwrap()), vec![0]);
+    assert_eq!(pool.healthy(), vec![0, 1, 2], "the head poll");
 }
 
 /// Spec: SYNC 3.2 (a provider that seems more than `max_head_lag_blocks` behind is asked again once the answers it is
@@ -141,7 +136,10 @@ async fn a_slow_provider_does_not_make_the_others_lag() {
     assert_eq!(poll.healthy(), vec![0, 1], "the head poll");
 
     let live = pool();
-    let (finalized, _) = live.finalized_live(None).await.unwrap();
+    let (finalized, _) = live
+        .finalized_live(FinalityTag::Finalized, |_| None)
+        .await
+        .unwrap();
     assert!(finalized >= 1_070, "both after 12 s: {finalized}");
     assert_eq!(live.healthy(), vec![0, 1], "the live mode's Fz");
 }
@@ -167,7 +165,10 @@ async fn a_provider_still_behind_when_asked_again_is_quarantined() {
     assert_eq!(poll.healthy(), vec![1, 2], "the head poll");
 
     let live = pool(2);
-    let (finalized, _) = live.finalized_live(None).await.unwrap();
+    let (finalized, _) = live
+        .finalized_live(FinalityTag::Finalized, |_| None)
+        .await
+        .unwrap();
     assert!(finalized >= 1_070, "not the first's: {finalized}");
     assert_eq!(live.healthy(), vec![1, 2], "the live mode's Fz");
 }
@@ -194,7 +195,10 @@ async fn a_provider_that_fails_when_asked_again_gives_way() {
     assert_eq!(poll.healthy(), vec![0, 1, 2], "the head poll");
 
     let live = pool(2);
-    let (finalized, _) = live.finalized_live(None).await.unwrap();
+    let (finalized, _) = live
+        .finalized_live(FinalityTag::Finalized, |_| None)
+        .await
+        .unwrap();
     assert!(finalized >= 1_070, "not the first's: {finalized}");
     assert_eq!(live.healthy(), vec![0, 1, 2], "the live mode's Fz");
 }

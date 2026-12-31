@@ -13,22 +13,18 @@ async fn read(
     let mut chain = Chain::new(logs);
     chain.too_big = too_big;
     let chain = Arc::new(chain);
-    let config = config();
-    let pool = pool(&chain);
-    let fetcher = Fetcher {
-        pool: &pool,
-        config: &config,
-        book_start,
-        logs_bloom: None,
-    };
+    let (pool, contracts) = (pool(&chain), contracts());
     let provider = Provider::new(0, Scripted(Arc::clone(&chain)));
-    let request = request(&chain, Some(chain.hash));
-    let answer = fetcher.reading().answer(&provider, &request).await;
+    let block = (chain.number, chain.hash);
+    let reading = fetcher(&pool, &contracts, book_start).reading(None);
+    let answer = reading
+        .answer(&provider, block, (&Created::default(), None))
+        .await;
     (answer, chain)
 }
 
 /// Spec: SYNC 2.3 ("A block refused as too big"), 10.4 (the logs of both steps, the creations and the senders taken
-/// from the receipts by the same rules: the answer is the one the logs give), 3.5 (the same bytes)
+/// from the receipts by the same rules: the answer is the one the logs give)
 #[tokio::test]
 async fn a_block_read_by_its_receipts_gives_the_answer_its_logs_give() {
     let created = vec![
@@ -59,12 +55,11 @@ async fn a_block_read_by_its_receipts_gives_the_answer_its_logs_give() {
         let (by_logs, by_receipts) = (by_logs.unwrap(), by_receipts.unwrap());
         assert_eq!(indices(&by_receipts.logs), expected);
         assert_eq!(by_receipts, by_logs);
-        assert_eq!(by_receipts.normalized(), by_logs.normalized());
         assert_eq!(chain.asked("eth_getTransactionReceipt"), 3, "every one");
     }
 }
 
-/// Spec: SYNC 10.4 step 2 (the receipt's `from` is the transaction's sender), 2.4 (the book's first log's sender), 2.3
+/// Spec: SYNC 10.4 step 3 (the receipt's `from` is the transaction's sender), 2.4 (the book's first log's sender), 2.3
 /// ("A block refused as too big")
 #[tokio::test]
 async fn a_block_read_by_its_receipts_has_the_senders() {
@@ -74,13 +69,13 @@ async fn a_block_read_by_its_receipts_has_the_senders() {
     assert_eq!(answer.unwrap().senders, senders);
 }
 
-/// Spec: SYNC 2.3 ("A block refused as too big": the block read whole MUST be the one the read names; the request names
-/// no hash, so the header is read, then the logs by its hash, and the provider's chain moves after they are refused)
+/// Spec: SYNC 2.3 ("A block refused as too big": the block read whole MUST be the one the read names; the provider's chain
+/// moves after its logs are refused)
 #[tokio::test]
 async fn another_block_of_the_number_fails_the_answer() {
     let mut chain = Chain::new(transfers());
     chain.too_big = Some(TooBig::LogsThenMoved);
-    let answer = answer(&Arc::new(chain), None).await;
+    let answer = answer(&Arc::new(chain)).await;
     assert!(matches!(answer, Err(Attempt::Failed { .. })), "{answer:?}");
 }
 
@@ -93,22 +88,9 @@ async fn a_block_refused_in_every_way_is_too_big() {
         matches!(answer, Err(Attempt::TooBig { block: 100, .. })),
         "{answer:?}"
     );
-    let config = config();
-    let pool = pool(&chain);
-    let fetcher = Fetcher {
-        pool: &pool,
-        config: &config,
-        book_start: 1,
-        logs_bloom: None,
-    };
-    let hedge = Hedge::new(watch::channel(HeadsView::default()).1, 0);
-    let fetched = fetcher
-        .hedged(
-            &request(&chain, None),
-            (0, B256::ZERO),
-            Reason::Fetched,
-            &hedge,
-        )
+    let (pool, contracts) = (pool(&chain), contracts());
+    let fetched = fetcher(&pool, &contracts, 1)
+        .block(&request(&chain), (0, B256::ZERO), &unnamed())
         .await;
     assert!(
         matches!(

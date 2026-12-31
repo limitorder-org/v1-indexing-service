@@ -268,10 +268,11 @@ async fn balances_at(
     Ok(json_response(StatusCode::OK, &body))
 }
 
-/// A strategy's policy (API.md 6.5).
+/// A strategy as its clone lists it, with its policy (API.md 6.5).
 pub(super) fn strategy_json(strategy: &FlipStrategy) -> Value {
     json!({
         "address": format!("{:#x}", strategy.strategy),
+        "factory": format!("{:#x}", strategy.factory),
         "policy": {
             "enabled": strategy.enabled,
             "minEligibleFilled": strategy.min_eligible_filled.to_string(),
@@ -285,10 +286,7 @@ pub fn brokers_of(state: &DeploymentState, owner: Address) -> Vec<Value> {
     book.brokers()
         .filter(|(_, broker)| broker.owner == owner)
         .map(|(clone, broker)| {
-            let strategy = broker
-                .strategy
-                .and_then(|s| book.strategy(s))
-                .map(strategy_json);
+            let strategies: Vec<Value> = state.strategies_of(*clone).map(strategy_json).collect();
             let delegates: Vec<Value> = book
                 .delegates()
                 .filter(|((of, _), _)| of == clone)
@@ -311,11 +309,12 @@ pub fn brokers_of(state: &DeploymentState, owner: Address) -> Vec<Value> {
                 .collect();
             json!({
                 "clone": format!("{clone:#x}"),
+                "factory": format!("{:#x}", broker.factory),
                 "paused": broker.paused,
                 "createdBlock": broker.created_block,
                 "createdTime": broker.created_time,
                 "homeMarketId": broker.home_market_id.map(|m| m.0),
-                "strategy": strategy,
+                "strategies": strategies,
                 "delegates": delegates,
             })
         })
@@ -418,9 +417,16 @@ mod tests {
             finalized_block: 9,
             finalized_hash: alloy_primitives::B256::ZERO,
         };
-        let config =
-            olobook_core::state::DeploymentConfig::book_only(1, Address::repeat_byte(0xb0));
-        let state = DeploymentState::new(config, Address::repeat_byte(0xd0), cursor);
+        let config = olobook_core::state::DeploymentConfig {
+            chain_id: 1,
+            book: Address::repeat_byte(0xb0),
+        };
+        let state = DeploymentState::new(
+            config,
+            olobook_core::state::Sources::default(),
+            Address::repeat_byte(0xd0),
+            cursor,
+        );
         let balance = olobook_core::derived::balances::Balance {
             token: TokenId(2),
             book: None,

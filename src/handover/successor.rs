@@ -1,12 +1,13 @@
 //! A planned handover, the successor's side (SYNC.md 7.8): a follower that finds a handover of the current epoch that
-//! no one has claimed claims it, once it has loaded the writer's snapshot of every deployment it can follow and while
-//! it does not hold the lock; it then waits for the lock queued (`leader.rs`), prepares each deployment whose
-//! `chain_cursor.status` is `live` and whose state it follows (`prepare.rs`), builds the export's clients and reads
-//! which months' partitions exist, and declares itself ready once every deployment that can be prepared is prepared at
-//! once ([`Readiness`]), the deployments it carries over fixed then. At the lock, what it prepared is carried over to
-//! the writer role and nothing more is claimed; when the row names another epoch, after `handover_wait_ms` + 60 s
-//! without the lock, or at its shutdown, it abandons the preparation, which closes what it opened and retires its
-//! providers' quarantine gauges (SYNC.md 9). A failed read or write is logged and counts as not ready.
+//! no one has claimed claims it, once it has loaded the writer's snapshot of every deployment it can follow, while it
+//! does not hold the lock and was not asked to stop (7.6); it then waits for the lock queued (`leader.rs`), prepares
+//! each deployment whose `chain_cursor.status` is `live` and whose state it follows (`prepare.rs`), builds the export's
+//! clients and reads which months' partitions exist, and declares itself ready once every deployment that can be
+//! prepared is prepared at once ([`Readiness`]), the deployments it carries over fixed then. At the lock, what it
+//! prepared is carried over to the writer role and nothing more is claimed; when the row names another epoch, after
+//! `handover_wait_ms` + 60 s without the lock, or at its shutdown, it abandons the preparation, which closes what it
+//! opened and retires its providers' quarantine gauges (SYNC.md 9). A failed read or write is logged and counts as not
+//! ready.
 
 use sqlx::PgPool;
 use std::collections::{BTreeMap, BTreeSet};
@@ -100,6 +101,8 @@ struct Chain {
     path: String,
     chain: ChainConfig,
     dep: i16,
+    /// The book's deployment block, of its row.
+    book_start: u64,
 }
 
 /// What a preparation reads: shared with its task, which holds nothing of the successor, so that the successor's end
@@ -117,6 +120,7 @@ struct Context {
 pub struct Successor {
     context: Context,
     queued: watch::Sender<bool>,
+    leaving: CancellationToken,
     claimed: Mutex<Claimed>,
 }
 
@@ -136,8 +140,14 @@ enum Act {
 
 /// SYNC.md 7.8: what the successor does on a read of the writer's row, `claimed` the epoch of the handover it
 /// prepares: abandons it once the row names another epoch; claims a handover of the row's epoch that no follower has
-/// claimed once the follower has `loaded` every deployment, unless the lock was granted (`closed`).
-fn act(claimed: Option<i64>, closed: bool, row: Option<&WriterRow>, loaded: bool) -> Act {
+/// claimed once the follower has `loaded` every deployment, unless the lock was granted (`closed`) or the process is
+/// `leaving` (7.6), about to stop itself.
+fn act(
+    claimed: Option<i64>,
+    (closed, leaving): (bool, bool),
+    row: Option<&WriterRow>,
+    loaded: bool,
+) -> Act {
     if let Some(epoch) = claimed {
         return if row.map(|row| row.epoch) == Some(epoch) {
             Act::Nothing
@@ -151,7 +161,7 @@ fn act(claimed: Option<i64>, closed: bool, row: Option<&WriterRow>, loaded: bool
             .is_some_and(|handover| handover.successor.is_none())
     });
     match open {
-        Some(row) if loaded && !closed => Act::Claim(row.epoch),
+        Some(row) if loaded && !closed && !leaving => Act::Claim(row.epoch),
         Some(_) | None => Act::Nothing,
     }
 }
@@ -242,12 +252,12 @@ impl Readiness {
 
 impl Successor {
     /// A successor's side with nothing claimed: `me` is its `service.advertise`; `queued` holds while the lock is
-    /// waited for queued.
+    /// waited for queued; `leaving` fires once the process is asked to stop.
     pub fn new(
         (config, pool): (Arc<Config>, PgPool),
         (registry, following): (Arc<Registry>, Arc<Following>),
         me: String,
-        queued: watch::Sender<bool>,
+        (queued, leaving): (watch::Sender<bool>, CancellationToken),
     ) -> Self {
         Self {
             context: Context {
@@ -258,6 +268,7 @@ impl Successor {
                 me,
             },
             queued,
+            leaving,
             claimed: Mutex::default(),
         }
     }
@@ -291,7 +302,12 @@ impl Successor {
         let next = {
             let claimed = locked(&self.claimed);
             let epoch = claimed.preparing.as_ref().map(|preparing| preparing.epoch);
-            act(epoch, claimed.closed, row, self.context.following.loaded())
+            act(
+                epoch,
+                (claimed.closed, self.leaving.is_cancelled()),
+                row,
+                self.context.following.loaded(),
+            )
         };
         match next {
             Act::Nothing => {}
@@ -521,6 +537,7 @@ impl Context {
                     path,
                     chain: chain.clone(),
                     dep,
+                    book_start: found.book_start,
                 });
             }
         }
@@ -548,6 +565,7 @@ impl Context {
         let preparation = Preparation {
             path: chain.path.clone(),
             chain: chain.chain.clone(),
+            book_start: chain.book_start,
             rpc: Arc::clone(&rpc),
             heads: heads.clone(),
             inputs: Arc::clone(&inputs),

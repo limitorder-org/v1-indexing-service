@@ -1,8 +1,9 @@
 //! Live commits (SYNC.md 10.6): the block inputs ready when the task comes to them, applied, read, committed and
 //! published as one batch: no commit waits to gather blocks. Sections 5 and 6 hold for such a batch as for a round's:
-//! the balance reads and the reconciliation at its last block (5.1, 5.4), the token metadata of each block that
-//! registers one, read at that block's hash once it is applied (5.3), each block's hashes, one transaction (6.2),
-//! publishing once known committed (6.3), and `fc` from the `Fz` agreed before its last block's header was taken (4.1).
+//! the balance reads, here with hedged asks (10.4), and the reconciliation at its last block (5.1, 5.4), the token
+//! metadata of each block that registers one, read at that block's hash once it is applied (5.3), each block's hashes,
+//! one transaction (6.2), publishing once known committed (6.3), and `fc` from the `Fz` agreed before its last block's
+//! header was taken (4.1).
 //! Each block counts in `olobook_live_blocks_total` by its reason, and each commit's parts in
 //! `olobook_phase_seconds` (SYNC.md 9). Between two blocks, `fc` moves in a commit of its own (3.4, 4.1).
 
@@ -11,6 +12,7 @@ use std::collections::BTreeMap;
 
 use super::batch::{self, BatchError, Committed, Context, Mode, Plan};
 use super::instructions::BlockInput;
+use crate::live::block_fetch::Hedge;
 use crate::rpc::RpcTransport;
 use crate::store::cursor::{CursorStatus, Expected, NewCursor};
 use crate::store::write::{CommitInput, CommitOutcome};
@@ -19,12 +21,13 @@ use olobook_core::state::DeploymentState;
 use olobook_core::state::rows::HistoryRows;
 
 /// Applies, commits and publishes `inputs`, consecutive from the cursor + 1 (SYNC.md 10.6); `known` the known head,
-/// `accepted` when each input was taken. The state comes back with them committed, or as it was, with the batch's plan.
+/// `accepted` when each input was taken, `hedge` the balance reads' hedged asks (10.4). The state comes back with them
+/// committed, or as it was, with the batch's plan.
 pub async fn commit<T: RpcTransport>(
     context: &Context<'_, T>,
     state: DeploymentState,
     inputs: &[BlockInput],
-    (known, accepted): (u64, &BTreeMap<u64, std::time::Instant>),
+    (known, accepted, hedge): (u64, &BTreeMap<u64, std::time::Instant>, &Hedge),
 ) -> (DeploymentState, Plan, Result<Committed, BatchError>) {
     let Some(last) = inputs.last() else {
         let plan = Plan::final_to(state.book().cursor().block);
@@ -53,7 +56,8 @@ pub async fn commit<T: RpcTransport>(
         .zip(accepted.get(&last.number))
         .map(|(first, at)| at.saturating_duration_since(first));
     let blocks = inputs.iter().map(BlockInput::fetched).collect();
-    let (state, result) = batch::run_blocks(context, state, blocks, plan, mode).await;
+    let (state, result) =
+        batch::run_blocks(context, state, blocks, plan, (mode, Some(hedge))).await;
     if let Ok(committed) = &result {
         for input in inputs {
             crate::metrics::live_block(&label, input.reason.label());

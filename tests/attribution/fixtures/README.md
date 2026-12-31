@@ -9,33 +9,34 @@ it is not part of the gate. A file that changes is regenerated whole, never edit
 | --- | --- |
 | `params.json` | Written by hand: anvil's parameters (the mnemonic, the chain id, the genesis time, the block time, the finality lag) and each actor's anvil account index, which `tools/attribution/Setup.s.sol` holds as constants too |
 | `chain.state.json.gz` | The anvil node after `Setup.s.sol`'s `deploy()` (one transaction a block from block 1) and the actors' delegations, as `anvil --dump-state` wrote it, gzipped. The harness loads it with `anvil_loadState` |
-| `deployment.json` | Every address of the deployment and of the harness's contracts (the hooked recipient's included), each source's deployment block (its `startBlock`), the chain's last block (`prologueLastBlock`), the tokens, the markets (id, base, quote), the clones (owner, strategy, delegate) and the actors' addresses |
+| `deployment.json` | Every address of the deployment and of the harness's contracts (the hooked recipient's included), the book's deployment block (its `startBlock`), the chain's last block (`prologueLastBlock`), the tokens, the markets (id, base, quote), the clones (owner, strategies, delegate) and the actors' addresses |
 
 ## The deployment
 
 As on mainnet, from the shipping artifacts, sent by `D`, the book's owner: the book's extension and the book (`D` its
 fee recipient, a global fee floor of 50 ppm), the global maker share (75%), WETH, the tokens and the hooked recipient,
 eight markets (TKA/TKB, WETH/TKB, TKA/WETH, FEE/TKB, HOOK/TKB, HOST/TKB, RCPT/TKB, SHK/TKB, each at 500 ppm with 4
-significant figures), then the router with WETH (it reads WETH's registry id when it is built), the BrokerFactory and
-the FlipStrategyFactory, and the harness's Sequencer, `Actor` code and the strategy that is no FlipStrategy
+significant figures), then two routers with WETH (each reads WETH's registry id when it is built), the BrokerFactory
+and three FlipStrategyFactories that serve it, all listed, and the harness's Sequencer, `Actor` code and the strategy
+that is no FlipStrategy
 (`hostileStrategy` in deployment.json: its `flip` sends the amount its order word's position and its rest position
 name (the low and the high 32 bits), when that is not 0, of its TKB, or of its TKA when its `probes` is 1, to the
 book's address: S5's transfer of a hop's `paid` and its kinds; otherwise it deposits 1 TKB of its own into its own
 book account and sends 1 TKB to the book's address, while it holds them; it holds 10^6 TKB and 10^6 TKA). SHK, the
 token with holders' hooks, calls a registered holder's `tokensToSend` when another than the holder moves the holder's
 SHK into the book, before the move. Each actor but `D` and `X` is given 10^12 of each token and 1,000 WETH, allows
-the router and the book every token, and registers with SHK; the owners also register with RCPT, the token with
+both routers and the book every token, and registers with SHK; the owners also register with RCPT, the token with
 recipients' hooks. Their `Actor` code runs those hooks as the actor sets them (tools/attribution/Sequencer.sol,
 `setHooks`), doing nothing until it does. The owners make their clones with `createWith` and allow each every token:
 
-| Owner | Clone | FlipStrategy | Delegate |
+| Owner | Clone | FlipStrategies, by factory | Delegate |
 | --- | --- | --- | --- |
-| O1 | 1 | no | none |
-| O2 | 2 | yes | W1 |
-| O2 | 3 | no | none |
-| O3 | 4 | yes | W2 |
-| O3 | 5 | no | T |
-| O3 | 6 | yes | none |
+| O1 | 1 | none | none |
+| O2 | 2 | first, second | W1 |
+| O2 | 3 | none | none |
+| O3 | 4 | first, second, third | W2 |
+| O3 | 5 | none | T |
+| O3 | 6 | third | none |
 
 A delegate is seated on every market with every action. Each FlipStrategy's owner enables its flips (`setPolicy`, any
 fill eligible) when it makes the clone.

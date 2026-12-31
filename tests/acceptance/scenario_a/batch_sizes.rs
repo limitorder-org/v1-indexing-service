@@ -5,16 +5,16 @@
 
 use alloy_primitives::B256;
 use futures_util::future::join_all;
+use olobook_indexer::fetch::plan::Contracts;
 use olobook_indexer::fetch::sizer::RangeSizer;
 use olobook_indexer::pipeline::batch::Context;
-use olobook_indexer::pipeline::first_start::from_start;
 use olobook_indexer::pipeline::round::Pipeline;
 use olobook_indexer::store::cursor::CursorStatus;
 use tokio_util::sync::CancellationToken;
 
 use super::{Outcome, assert_equal, outcome, reference, replay_a};
-use crate::pipeline::{start_blocks, until_idle, writer_of};
-use crate::reads::{config, http, pool};
+use crate::pipeline::{first_started, until_idle, writer_of};
+use crate::reads::{http, pool};
 use crate::support::anvil::{Anvil, Fixture};
 use crate::support::pg::TestDb;
 use crate::support::service::Stepwise;
@@ -23,16 +23,14 @@ use crate::support::service::Stepwise;
 async fn run_in_batches(fixture: &Fixture, url: &str, size: u32) -> (TestDb, Outcome) {
     let db = TestDb::new().await.unwrap();
     let rpc = pool(vec![http(url)], 1);
-    let starts = start_blocks(&fixture.deployment["startBlocks"]);
-    let started = from_start(&db.pool, &rpc, config(fixture), &starts)
-        .await
-        .unwrap();
-    let (deployment, publisher) = writer_of(&started, &starts);
+    let started = first_started(&db, &rpc, fixture).await;
+    let (deployment, publisher) = writer_of(&started);
     let mut pipeline = Pipeline {
         context: Context {
             pool: &db.pool,
             rpc: &rpc,
             deployment: &deployment,
+            contracts: Contracts::of(&started.state),
             publisher: &publisher,
             cancel: CancellationToken::new(),
             held: Box::leak(Box::new(olobook_indexer::store::Held::new(&db.pool))),
@@ -44,6 +42,7 @@ async fn run_in_batches(fixture: &Fixture, url: &str, size: u32) -> (TestDb, Out
         reconcile_in_backfill: false,
         unavailable: false,
         concurrency: 4,
+        configured: None,
     };
     let (state, _) = until_idle(&mut pipeline, started.state).await;
     let ours = outcome(&db, fixture).await;

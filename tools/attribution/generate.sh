@@ -18,8 +18,8 @@
 #    and allowances, the clones;
 # 3. gives each acting EOA (params.json's actors but D and X) the code of a delegation to `Actor` (EIP-7702), with
 #    anvil_setCode, so that it acts in the Sequencer's transactions and still sends its own;
-# 4. dumps the node (chain.state.json.gz) and writes deployment.json: every address, each source's deployment block,
-#    the actors, the markets and the clones.
+# 4. dumps the node (chain.state.json.gz) and writes deployment.json: every address, the book's deployment block, the
+#    actors, the markets and the clones.
 set -euo pipefail
 usage() {
   echo "usage: $0 [--commits-only] --periphery-commit <commit> <periphery checkout>" >&2
@@ -120,13 +120,16 @@ for name, index in params["actors"].items():
         text=True).strip().lower()
 lower = lambda v: v.lower() if isinstance(v, str) else v
 out = {"chainId": params["anvil"]["chainId"]}
-for key in ("book", "ext", "weth", "router", "brokerFactory", "flipFactory", "sequencer", "actorCode", "recipient", "hostileStrategy"):
+for key in ("book", "ext", "weth", "brokerFactory", "sequencer", "actorCode", "recipient", "hostileStrategy"):
     out[key] = d[key].lower()
-out["startBlocks"] = {s: made_at[d[s].lower()] for s in ("book", "router", "brokerFactory", "flipFactory")}
+for key in ("routers", "flipFactories"):
+    out[key] = [address.lower() for address in d[key]]
+out["startBlocks"] = {"book": made_at[d["book"].lower()]}
 out["prologueLastBlock"] = max(int(r["blockNumber"], 16) for r in broadcast["receipts"])
 out["tokens"] = {name: address.lower() for name, address in d["tokens"].items()}
 out["markets"] = [{k: lower(v) for k, v in m.items()} for m in d["markets"]]
-out["clones"] = [{k: lower(v) for k, v in c.items()} for c in d["clones"]]
+out["clones"] = [{k: [a.lower() for a in v] if k == "strategies" else lower(v) for k, v in c.items()}
+                 for c in d["clones"]]
 out["actors"] = actors
 json.dump(out, open(f"{fixtures}/deployment.json", "w"), indent=1)
 PY

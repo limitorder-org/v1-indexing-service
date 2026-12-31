@@ -7,6 +7,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use crate::corpus::{self, Case};
+use crate::pairs;
 use crate::properties::Findings;
 use crate::rows;
 use crate::run::Ran;
@@ -17,6 +18,8 @@ pub(crate) struct Tables {
     pub(crate) rows: Vec<rows::BrokerTransfer>,
     pub(crate) takes: Vec<rows::RouterTakeRow>,
     pub(crate) swaps: usize,
+    /// What P7 compared.
+    pub(crate) paired: pairs::Checked,
     pub(crate) outcomes: BTreeMap<String, u64>,
 }
 
@@ -40,6 +43,7 @@ fn summary(chain: &Chain, tables: &Tables, flows: usize, findings: &Findings) ->
         rows,
         takes,
         swaps,
+        paired,
         outcomes,
     } = tables;
     let unknown = rows.iter().filter(|r| !r.attributed).count();
@@ -51,7 +55,7 @@ fn summary(chain: &Chain, tables: &Tables, flows: usize, findings: &Findings) ->
     format!(
         "{} transactions ({} actions reverted), {} Transfers of the book, {flows} of clones; {} broker_transfers rows, \
          {unknown} with attributed = false; {} router takes, {unknown_takes} with flows_known = false, {} swap rows; \
-         counted, not failed: {counted:?}; reconciled: {outcomes:?}",
+         pairs compared: {paired:?}; counted, not failed: {counted:?}; reconciled: {outcomes:?}",
         chain.sent.len(),
         chain.reverted,
         chain.truth.len(),
@@ -77,6 +81,7 @@ pub(crate) fn report(test: &str, plan: &Plan, ran: &Ran) {
         rows,
         takes,
         swaps,
+        paired,
         outcomes,
     } = tables;
     let flows = (chain.truth.iter())
@@ -103,9 +108,11 @@ pub(crate) fn report(test: &str, plan: &Plan, ran: &Ran) {
             && checked("clone") > 0
             && !takes.is_empty()
             && *swaps > 0
-            && checked("router") > 0,
+            && checked("router") > 0
+            && paired.placed > 0
+            && paired.bindings > 0,
         "{test} checked nothing: {flows} flows of clones, {} rows, {} router takes, {swaps} swap rows, {} clone \
-         pairs and {} router pairs reconciled",
+         pairs and {} router pairs reconciled, pairs compared {paired:?}",
         rows.len(),
         takes.len(),
         checked("clone"),

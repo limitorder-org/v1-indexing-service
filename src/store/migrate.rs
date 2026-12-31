@@ -130,7 +130,7 @@ mod tests {
             Some(MigrationKind::Contract)
         );
         assert_eq!(kind_of("CREATE TABLE t ();"), None);
-        // 0001 is the one rebuild migration; 0004, a contract one, is not counted
-        assert_eq!(rebuild_epoch().unwrap(), 1);
+        // 0001 and 0009 are the rebuild migrations; 0004, a contract one, is not counted
+        assert_eq!(rebuild_epoch().unwrap(), 2);
     }
 }

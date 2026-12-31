@@ -1,16 +1,20 @@
 //! The balance reads before a commit (SYNC.md 5.1 steps 2 and 3): which pairs a batch reads, and their agreed book
-//! balances at the batch's last block. Writing them into the state is the core's (`set_balances`, step 4).
+//! balances at the batch's last block, with hedged asks in the live mode (10.4, "Hedged asks"). Writing them into the
+//! state is the core's (`set_balances`, step 4).
 
 use alloy_primitives::{Address, B256, Bytes, U256};
 use olobook_core::protocol::ids::TokenId;
 use olobook_core::state::{BalanceRead, DeploymentState};
 use std::collections::BTreeSet;
 
+use crate::live::block_fetch::Hedge;
+use crate::live::heads::HeadsView;
 use crate::rpc::RpcError;
 use crate::rpc::RpcTransport;
-use crate::rpc::agree::{AgreeError, Pool, Read};
-use crate::rpc::classify::{Attempt, with_retries};
+use crate::rpc::agree::{AgreeError, Answer, Hedging, Lacking, Pool, Read};
+use crate::rpc::classify::{Attempt, is_not_found, with_retries};
 use crate::rpc::multicall::{self, MULTICALL3};
+use crate::rpc::provider::Provider;
 
 /// A wallet's account in one token.
 pub type Pair = (Address, TokenId);
@@ -20,6 +24,9 @@ pub const STALE_PER_BATCH: usize = 5_000;
 
 /// Calls per `eth_call` of `aggregate3` (SYNC.md 5.1 step 3).
 pub const CALLS_PER_REQUEST: usize = 500;
+
+/// The reads' method.
+const CALL: &str = "eth_call";
 
 /// `balanceOf(uint256,address)`.
 const BALANCE_OF: [u8; 4] = [0x36, 0x56, 0xee, 0xc2];
@@ -59,43 +66,83 @@ fn balance_of(pair: &Pair) -> Bytes {
     Bytes::from(data)
 }
 
-/// The book balances of `pairs` at the block `block_hash` names (SYNC.md 5.1 step 3): `aggregate3` of the book's
-/// `balanceOf`, [`CALLS_PER_REQUEST`] calls per `eth_call`, each agreed. A pair whose call failed is left out: it stays
-/// unread. A transport failure, or an answer that is not `aggregate3`'s, fails the read.
+/// One provider's answer to `calls` at the block `block_hash` names, with its retries (SYNC.md 2.5): each call's
+/// result, none for one that failed. In a hedged read, `lacking` is told of an answer that the provider lacks the block
+/// (10.4).
+async fn ask<T: RpcTransport>(
+    provider: &Provider<T>,
+    calls: &[(Address, Bytes)],
+    block_hash: B256,
+    lacking: Option<&Lacking>,
+) -> Answer<Vec<Option<Bytes>>> {
+    let failed = |what: &str| Attempt::Failed {
+        attempts: 1,
+        error: RpcError::Decode(what.to_owned()),
+    };
+    let data =
+        multicall::encode(calls).ok_or_else(|| failed("aggregate3 calldata does not fit"))?;
+    let answer = with_retries(CALL, || async {
+        let answer = provider.call_at(MULTICALL3, &data, block_hash).await;
+        if let (Err(error), Some(lacking)) = (&answer, lacking)
+            && is_not_found(CALL, error)
+        {
+            lacking.noted();
+        }
+        answer
+    })
+    .await?;
+    let results = multicall::decode(&answer)
+        .filter(|results| results.len() == calls.len())
+        .ok_or_else(|| failed("not an aggregate3 result"))?;
+    Ok((results, answer.to_vec()))
+}
+
+/// The book balances of `pairs` at block `number`, pinned by its hash (SYNC.md 5.1 step 3): `aggregate3` of the book's
+/// `balanceOf`, [`CALLS_PER_REQUEST`] calls per `eth_call`, each agreed, with hedged asks when `hedge` is given, in the
+/// live mode (10.4). A pair whose call failed is left out: it stays unread. A transport failure, or an answer that is
+/// not `aggregate3`'s, fails the read.
 pub async fn read<T: RpcTransport>(
     pool: &Pool<T>,
     book: Address,
     pairs: &[Pair],
-    block_hash: B256,
+    (number, block_hash): (u64, B256),
+    hedge: Option<&Hedge>,
 ) -> Result<Vec<BalanceRead>, AgreeError> {
     let mut reads = Vec::with_capacity(pairs.len());
     for chunk in pairs.chunks(CALLS_PER_REQUEST) {
         let calls: Vec<(Address, Bytes)> =
             chunk.iter().map(|pair| (book, balance_of(pair))).collect();
         let what = format!("the book balances of {} pairs at {block_hash}", chunk.len());
-        let agreed = pool
-            // pinned by the block's hash: a provider that lacks the block fails rather than answers otherwise
-            .agree(Read::finalized(&what), |provider| {
-                let calls = calls.clone();
-                Box::pin(async move {
-                    let data = multicall::encode(&calls).ok_or_else(|| Attempt::Failed {
-                        attempts: 1,
-                        error: RpcError::Decode("aggregate3 calldata does not fit".to_owned()),
-                    })?;
-                    let answer = with_retries("eth_call", || {
-                        provider.call_at(MULTICALL3, &data, block_hash)
-                    })
-                    .await?;
-                    let results = multicall::decode(&answer)
-                        .filter(|results| results.len() == calls.len())
-                        .ok_or_else(|| Attempt::Failed {
-                            attempts: 1,
-                            error: RpcError::Decode("not an aggregate3 result".to_owned()),
-                        })?;
-                    Ok((results, answer.to_vec()))
+        // pinned by the block's hash: a provider that lacks the block fails rather than answers otherwise
+        let read = Read::finalized(&what);
+        let agreed = match hedge {
+            Some(hedge) => {
+                let hedging = Hedging {
+                    view: hedge.view.clone(),
+                    named: |view: &HeadsView, index: usize| view.has_named(index, number),
+                    delay: hedge.delay,
+                    counted: hedge.counted,
+                };
+                pool.agree_hedged(
+                    read,
+                    |provider, lacking| {
+                        let calls = calls.clone();
+                        Box::pin(
+                            async move { ask(provider, &calls, block_hash, Some(&lacking)).await },
+                        )
+                    },
+                    hedging,
+                )
+                .await?
+            }
+            None => {
+                pool.agree(read, |provider| {
+                    let calls = calls.clone();
+                    Box::pin(async move { ask(provider, &calls, block_hash, None).await })
                 })
-            })
-            .await?;
+                .await?
+            }
+        };
         for (pair, result) in chunk.iter().zip(agreed.value) {
             // a balance is one word; anything else is a failed call
             if let Some(bytes) = result.filter(|bytes| bytes.len() == 32) {
@@ -109,6 +156,10 @@ pub async fn read<T: RpcTransport>(
     }
     Ok(reads)
 }
+
+#[cfg(test)]
+#[path = "balances_hedge_tests.rs"]
+mod hedge_tests;
 
 #[cfg(test)]
 mod tests {

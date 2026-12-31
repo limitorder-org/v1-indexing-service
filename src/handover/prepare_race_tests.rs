@@ -116,6 +116,7 @@ fn publish(publisher: &Publisher, number: u64) {
         number,
         hash,
         time,
+        sources: None,
         logs: &[],
         senders: &senders,
     };
@@ -130,6 +131,7 @@ fn publish(publisher: &Publisher, number: u64) {
         logs: Vec::new(),
         senders,
         tokens: Vec::new(),
+        sources: None,
         book_hash: B256::from(output.hashes.book.to_be_bytes::<32>()),
         full_hash: B256::from(output.hashes.full.to_be_bytes::<32>()),
     };
@@ -168,6 +170,7 @@ fn race(up_after: Duration, served_chain: &Arc<Chain>) -> Race {
             dep: 1,
             chain_id: chain.chain_id,
             book: chain.book.address.0,
+            book_start: chain.book.start_block,
         },
         path: "31337".to_owned(),
         chain: chain.clone(),
@@ -196,6 +199,7 @@ fn race(up_after: Duration, served_chain: &Arc<Chain>) -> Race {
     let diagnosis = Diagnosed::default();
     let preparation = Preparation {
         path: "31337".to_owned(),
+        book_start: chain.book.start_block,
         chain,
         rpc,
         heads: heads.clone(),

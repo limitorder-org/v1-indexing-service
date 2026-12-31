@@ -35,19 +35,6 @@ pub struct Start {
     pub history_from_time: u64,
 }
 
-/// The configured start blocks of the optional sources, none for an unconfigured one (SCHEMA.md 2.1).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct StartBlocks {
-    /// The book's deployment block.
-    pub book: u64,
-    /// The router's.
-    pub router: Option<u64>,
-    /// The broker factory's.
-    pub broker_factory: Option<u64>,
-    /// The strategy factory's.
-    pub flip_factory: Option<u64>,
-}
-
 /// Marks a deployment imported from a snapshot at `block` (SCHEMA.md 2.1 `imported_block`; STATE.md 8.3 step 5), in
 /// the transaction that inserts its row. A deployment started from the book's first log is never marked: its column
 /// stays null, as an image without the column leaves it.
@@ -66,32 +53,23 @@ pub async fn mark_imported(
     Ok(())
 }
 
-/// Inserts the `deployments` row (`dep` = max + 1) and its `chain_cursor` at `start`, with `epoch` as the writer's
-/// fencing token, in the caller's transaction (SYNC.md 7.1 phase 2).
+/// Inserts the `deployments` row (`dep` = max + 1), its book read from `book_start` on, and its `chain_cursor` at
+/// `start`, with `epoch` as the writer's fencing token, in the caller's transaction (SYNC.md 7.1 phase 2).
 pub async fn insert(
     conn: &mut PgConnection,
     config: &DeploymentConfig,
-    starts: &StartBlocks,
+    book_start: u64,
     start: &Start,
     epoch: i64,
 ) -> Result<DeploymentRow, StoreError> {
-    let optional = |block: Option<u64>| block.map(|b| big(b, "start_block")).transpose();
     let row = sqlx::query!(
-        "INSERT INTO deployments (dep, chain_id, book, book_start_block, router, router_start_block, broker_factory,
-                                  broker_factory_start_block, flip_factory, flip_factory_start_block,
-                                  history_from_block, history_from_time)
-         SELECT coalesce(max(dep), 0) + 1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, to_timestamp($11::bigint)
+        "INSERT INTO deployments (dep, chain_id, book, book_start_block, history_from_block, history_from_time)
+         SELECT coalesce(max(dep), 0) + 1, $1, $2, $3, $4, to_timestamp($5::bigint)
            FROM deployments
          RETURNING dep, generation",
         big(config.chain_id, "chain_id")?,
         address(config.book),
-        big(starts.book, "book_start_block")?,
-        config.router.map(address),
-        optional(starts.router)?,
-        config.broker_factory.map(address),
-        optional(starts.broker_factory)?,
-        config.flip_factory.map(address),
-        optional(starts.flip_factory)?,
+        big(book_start, "book_start_block")?,
         big(start.history_from_block, "history_from_block")?,
         big(start.history_from_time, "history_from_time")?,
     )
@@ -118,16 +96,16 @@ pub async fn insert(
     })
 }
 
-/// A `deployments` row as a start reads it (SYNC.md 7.3; SCHEMA.md 2.1): its identity, its sources and their start
-/// blocks.
+/// A `deployments` row as a start reads it (SYNC.md 7.3; SCHEMA.md 2.1): what the deployment is, and the block its book
+/// is read from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stored {
     /// `dep` and generation.
     pub row: DeploymentRow,
-    /// Its sources.
+    /// Its chain and its book.
     pub config: DeploymentConfig,
-    /// Their start blocks.
-    pub starts: StartBlocks,
+    /// The book's deployment block.
+    pub book_start: u64,
 }
 
 /// The row of the deployment of `chain_id`'s `book`, none before its first start.
@@ -137,37 +115,24 @@ pub async fn find(
     book: alloy_primitives::Address,
 ) -> Result<Option<Stored>, StoreError> {
     let row = sqlx::query!(
-        "SELECT dep, generation, chain_id, book, book_start_block, router, router_start_block, broker_factory,
-                broker_factory_start_block, flip_factory, flip_factory_start_block
-           FROM deployments WHERE chain_id = $1 AND book = $2",
+        "SELECT dep, generation, chain_id, book, book_start_block FROM deployments WHERE chain_id = $1 AND book = $2",
         big(chain_id, "chain_id")?,
         address(book),
     )
     .fetch_optional(&mut *conn)
     .await?;
-    let Some(r) = row else {
-        return Ok(None);
-    };
-    let source =
-        |a: Option<Vec<u8>>, column: &'static str| a.map(|a| parse_address(&a, column)).transpose();
-    let start = |b: Option<i64>, column: &'static str| b.map(|b| unsigned(b, column)).transpose();
-    Ok(Some(Stored {
-        row: DeploymentRow {
-            dep: r.dep,
-            generation: r.generation,
-        },
-        config: DeploymentConfig {
-            chain_id: unsigned(r.chain_id, "chain_id")?,
-            book: parse_address(&r.book, "book")?,
-            router: source(r.router, "router")?,
-            broker_factory: source(r.broker_factory, "broker_factory")?,
-            flip_factory: source(r.flip_factory, "flip_factory")?,
-        },
-        starts: StartBlocks {
-            book: unsigned(r.book_start_block, "book_start_block")?,
-            router: start(r.router_start_block, "router_start_block")?,
-            broker_factory: start(r.broker_factory_start_block, "broker_factory_start_block")?,
-            flip_factory: start(r.flip_factory_start_block, "flip_factory_start_block")?,
-        },
-    }))
+    row.map(|r| {
+        Ok(Stored {
+            row: DeploymentRow {
+                dep: r.dep,
+                generation: r.generation,
+            },
+            config: DeploymentConfig {
+                chain_id: unsigned(r.chain_id, "chain_id")?,
+                book: parse_address(&r.book, "book")?,
+            },
+            book_start: unsigned(r.book_start_block, "book_start_block")?,
+        })
+    })
+    .transpose()
 }

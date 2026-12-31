@@ -2,6 +2,7 @@
 //! own, its config in `OLOBOOK_CONFIG`, every source configured on the anvil node with `rpc_threshold = 1`, its log
 //! kept in a file; started, killed with SIGKILL, stopped with SIGTERM, and a fault armed by a file (src/fault.rs).
 
+use olobook_core::state::Sources;
 use serde_json::Value;
 use std::fmt::Debug;
 use std::path::{Path, PathBuf};
@@ -10,10 +11,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::support::anvil::{Anvil, Fixture};
+use crate::support::contracts;
 use crate::support::pg::TestDb;
 
 /// The binary under test.
-const BINARY: &str = env!("CARGO_BIN_EXE_olobook-indexer");
+pub(crate) const BINARY: &str = env!("CARGO_BIN_EXE_olobook-indexer");
 
 /// What a scenario sets beyond the acceptance deployment.
 #[derive(Clone, Default)]
@@ -31,6 +33,8 @@ pub(crate) struct Options {
     /// `live.finalized_poll_ms`, 500 when none: the live mode reads the finalized block every 500 ms, not every minute
     /// as on Ethereum (CONFIG.md 3.5).
     pub(crate) finalized_poll_ms: Option<u32>,
+    /// `service.stop_delay_ms`: 0, a process stops at its signal, unless a scenario says otherwise (ACCEPTANCE.md 1).
+    pub(crate) stop_delay_ms: u32,
     /// `service.handover_wait_ms`, CONFIG.md's default when none (SYNC.md 7.8).
     pub(crate) handover_wait_ms: Option<u32>,
     /// `service.advertise`: how followers reach the process as the writer (scenario H3 puts a proxy there).
@@ -38,6 +42,8 @@ pub(crate) struct Options {
     /// A second deployment, the acceptance deployment's contracts on another chain: its chain id and its provider
     /// (scenario H6).
     pub(crate) second: Option<(u64, String)>,
+    /// The routers and factories the configuration lists, the fixture's one of each when none (scenario M).
+    pub(crate) sources: Option<Sources>,
     /// `reconcile_in_backfill`: balances read and reconciled in every batch, backfill included (SYNC.md 5.4; the
     /// attribution harness's P4, VERIFICATION.md 2).
     pub(crate) reconcile_in_backfill: bool,
@@ -121,13 +127,6 @@ const POOL: u32 = 4;
 /// The config of a process of the instance `acceptance` on `db`, listening on a free port, with a pool of `POOL`.
 pub(crate) fn config(fixture: &Fixture, (rpc, db): (&str, &str), options: &Options) -> Config {
     let d = &fixture.deployment;
-    let source = |name: &str, key: &str| {
-        format!(
-            "  [chains.{name}]\n  address = \"{}\"\n  start_block = {}\n",
-            d[key].as_str().unwrap(),
-            d["startBlocks"][key].as_u64().unwrap()
-        )
-    };
     let listen = format!("127.0.0.1:{}", free_port());
     let metrics = options
         .metrics
@@ -136,6 +135,7 @@ pub(crate) fn config(fixture: &Fixture, (rpc, db): (&str, &str), options: &Optio
         .as_ref()
         .map(|m| format!("metrics = \"{m}\"\n"))
         .unwrap_or_default();
+    service.push_str(&format!("stop_delay_ms = {}\n", options.stop_delay_ms));
     if let Some(wait) = options.handover_wait_ms {
         service.push_str(&format!("handover_wait_ms = {wait}\n"));
     }
@@ -168,13 +168,9 @@ pub(crate) fn config(fixture: &Fixture, (rpc, db): (&str, &str), options: &Optio
         ));
     }
     let tables = |text: &mut String| {
-        for (name, key) in [
-            ("book", "book"),
-            ("router", "router"),
-            ("broker_factory", "brokerFactory"),
-            ("flip_strategy_factory", "flipFactory"),
-        ] {
-            text.push_str(&source(name, key));
+        match &options.sources {
+            Some(sources) => text.push_str(&contracts::toml_with(d, sources)),
+            None => text.push_str(&contracts::toml(d)),
         }
         let poll = options.finalized_poll_ms.unwrap_or(500);
         text.push_str(&format!("  [chains.live]\n  finalized_poll_ms = {poll}\n"));
@@ -327,7 +323,8 @@ impl Process {
             .unwrap_or_else(|| panic!("{pid} did not stop on SIGTERM"))
     }
 
-    /// SIGTERM, not waiting for its exit: a writer then hands over first (SYNC.md 7.8).
+    /// SIGTERM, not waiting for its exit: a process with a `stop_delay_ms` goes on that long (SYNC.md 7.6), and a
+    /// writer then hands over first (7.8).
     pub(crate) fn signal_term(&self) {
         let pid = self.child.id().to_string();
         let sent = Command::new("kill").args(["-TERM", &pid]).status().unwrap();
@@ -653,6 +650,11 @@ impl<'a> Stepwise<'a> {
     /// `anvil` with no live process.
     pub(crate) fn alone(anvil: &'a Anvil) -> Stepwise<'a> {
         Stepwise::new(anvil, &[])
+    }
+
+    /// From now on followed by the processes at `live`: those that started, less those that stopped.
+    pub(crate) fn follow(&mut self, live: &[&str]) {
+        self.live = live.iter().map(|base| (*base).to_owned()).collect();
     }
 
     /// Waits until every live process serves the head; a wait that ends without it fails the test.

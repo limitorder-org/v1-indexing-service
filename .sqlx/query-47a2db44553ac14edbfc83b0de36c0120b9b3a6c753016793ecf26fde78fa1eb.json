@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO sources (dep, role, place, address, broker_factory)\n         SELECT $1, u.r, u.p, u.a, u.f\n           FROM UNNEST($2::smallint[], $3::integer[], $4::bytea[], $5::bytea[]) AS u(r, p, a, f)\n         ON CONFLICT (dep, role, place) DO UPDATE SET (address, broker_factory) =\n           (EXCLUDED.address, EXCLUDED.broker_factory)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int2Array",
+        "Int4Array",
+        "ByteaArray",
+        "ByteaArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "47a2db44553ac14edbfc83b0de36c0120b9b3a6c753016793ecf26fde78fa1eb"
+}

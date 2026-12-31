@@ -149,6 +149,12 @@ pub fn live_mode(chain: &str, live: bool) {
     gauge!("olobook_live_mode", "chain" => chain.to_owned()).set(if live { 1.0 } else { 0.0 });
 }
 
+/// `olobook_sources_missing`: the routers and factories the configuration lists and the state does not (SYNC.md 7.9).
+pub fn sources_missing(chain: &str, refused: usize) {
+    let refused = u64::try_from(refused).unwrap_or(u64::MAX);
+    gauge!("olobook_sources_missing", "chain" => chain.to_owned()).set(value(refused));
+}
+
 /// `olobook_tokens_pending`: the tokens whose metadata is not read yet (SYNC.md 5.3).
 pub fn tokens_pending(chain: &str, tokens: usize) {
     let tokens = u64::try_from(tokens).unwrap_or(u64::MAX);
@@ -295,7 +301,8 @@ pub fn rpc_batch_fallback(chain: &str, provider: usize, reason: &'static str) {
     .increment(1);
 }
 
-/// `olobook_fetch_hedges_total{provider,trigger,outcome}`: a hedged ask of the per-block fetch (SYNC.md 9, 10.4).
+/// `olobook_fetch_hedges_total{provider,trigger,outcome}`: a hedged ask of the per-block fetch or of a live commit's
+/// balances (SYNC.md 9, 10.4).
 pub fn fetch_hedge(chain: &str, (provider, trigger, outcome): (usize, &'static str, &'static str)) {
     counter!(
         "olobook_fetch_hedges_total",
@@ -307,17 +314,10 @@ pub fn fetch_hedge(chain: &str, (provider, trigger, outcome): (usize, &'static s
     .increment(1);
 }
 
-/// `olobook_logs_bloom_misses_total`: a block whose logs read hold an emitter or topic its `logsBloom` does not, which
-/// turned the logs bloom's gate off for the chain (SYNC.md 9, 10.4).
+/// `olobook_logs_bloom_misses_total`: a block with a log that its `logsBloom` does not hold, or one the logs bloom's gate
+/// excluded that has a log, either of which turned the gate off for the chain (SYNC.md 9, 10.4).
 pub fn logs_bloom_miss(chain: &str) {
     counter!("olobook_logs_bloom_misses_total", "chain" => chain.to_owned()).increment(1);
-}
-
-/// `olobook_push_inconsistencies_total{reason}`: something inconsistent in a chain's pushed headers, which turned its
-/// pushed blocks off (SYNC.md 9, 10.4).
-pub fn push_inconsistent(chain: &str, reason: &'static str) {
-    counter!("olobook_push_inconsistencies_total", "chain" => chain.to_owned(), "reason" => reason)
-        .increment(1);
 }
 
 /// `olobook_rpc_quarantined{provider}`: 1 while quarantined, 0 once its quarantine is over (SYNC.md 9, 3.2).

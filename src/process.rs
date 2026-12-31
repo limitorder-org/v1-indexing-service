@@ -20,7 +20,7 @@ use crate::store::StoreError;
 use crate::{follow, leader, writer};
 
 /// Runs the process: the API on `listener`, the follower, then the writer role, until it is stopped or deposed (a
-/// planned stop, `SIGTERM`, hands the writer role over first, SYNC.md 7.8). `endpoint` is the address its followers
+/// planned stop hands the writer role over first, SYNC.md 7.8). `endpoint` is the address its followers
 /// reach it at as the writer; `version` the release it is, which its API reports (API.md 2.1).
 pub async fn run(
     config: Arc<Config>,
@@ -95,13 +95,14 @@ impl Following {
 fn start_following(
     (config, pool, client): (&Arc<Config>, &PgPool, reqwest::Client),
     (endpoint, shared): (&str, &writer::Shared),
-    (asked, queued): (&CancellationToken, watch::Sender<bool>),
+    (shutdown, queued): (&Shutdown, watch::Sender<bool>),
 ) -> Following {
+    let asked = shutdown.asked();
     let following = Arc::new(follow::Following::default());
     let tokens = [
         asked.child_token(),
         asked.child_token(),
-        asked.child_token(),
+        asked.child_token(), // the successor's: a leaving one goes on with what it claimed (SYNC.md 7.6)
     ];
     let rows = tokio::spawn(follow::read_rows(
         pool.clone(),
@@ -121,7 +122,7 @@ fn start_following(
         (Arc::clone(config), pool.clone()),
         (Arc::clone(&shared.registry), Arc::clone(&following)),
         endpoint.to_owned(),
-        queued,
+        (queued, shutdown.leaving().clone()),
     ));
     let watching = tokio::spawn(Arc::clone(&successor).run(tokens[2].clone()));
     Following {
@@ -150,7 +151,7 @@ pub async fn follow_then_write(
     let mut side = start_following(
         (&config, &pool, client),
         (endpoint, &shared),
-        (&asked, queued),
+        (&shutdown, queued),
     );
     let instance = config.service.instance.clone();
     let lock = tokio::select! {

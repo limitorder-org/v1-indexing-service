@@ -11,13 +11,16 @@
 //!
 //! The same trees show what the contract assumptions of VERIFICATION.md 1 say of each transaction: A4, no book call
 //! made inside another runs, but in a flash's callback; A5, no pull of the fee-on-transfer token once its fee is on;
-//! A8, a clone's book calls move money with its owner alone, and never to the clone itself.
+//! A8, a clone's book calls move money with its owner alone, and never to the clone itself; A12, a trade through the router
+//! that logs events logs one, which names its caller and, a `TradedOnBook`, holds the call's `dest`.
 
 use alloy_primitives::{Address, B256, U256, keccak256};
-use serde_json::Value;
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
 
 use crate::book_logs::{self, BookLog, Moves};
 use crate::chain::Deployment;
+use crate::pairs::{self, PairLog};
 use crate::support::anvil::quantity;
 
 /// A FlipStrategy's `Flipped`'s topic 0 (EVENTS.md 3.5).
@@ -93,12 +96,13 @@ fn book_call(frame: &Value, book: Address) -> bool {
     frame["type"] == "CALL" && frame.get("to").is_some_and(|to| address(to) == book)
 }
 
-/// A log of a call tree, in the chain's order: the book call it is the own Transfer of, and the book call that logged
-/// it, each by its frame's index in the tree, if any.
+/// A log of a call tree, in the chain's order: the book call it is the own Transfer of and the book call that logged
+/// it, each by its frame's index in the tree, if any, and the strategy whose call it ran in, if one's.
 struct Logged {
     log: Value,
     own: Option<(usize, Address, bool)>,
     logged_by: Option<usize>,
+    under: Option<Address>,
 }
 
 /// A CALL frame (a DELEGATECALL runs in its caller's): its index in the tree, its target, its caller, and whether it is
@@ -129,17 +133,19 @@ fn own_call(contexts: &[Context]) -> Option<(usize, Address, bool)> {
     ))
 }
 
-/// A walk of a call tree: the frames seen, the CALL frames above the current one, and the logs in the chain's order.
-struct Walk {
-    book: Address,
+/// A walk of a call tree: the frames seen, the CALL frames above the current one, the logs in the chain's order, and
+/// the strategies called.
+struct Walk<'a> {
+    d: &'a Deployment,
     frames: usize,
     contexts: Vec<Context>,
     out: Vec<Logged>,
+    called: BTreeSet<Address>,
 }
 
 /// The logs of `frame`'s subtree in the order the chain logged them: a log's `position` is the number of the frame's
 /// calls made before it. A reverted frame's logs, and its calls', are not the chain's.
-fn ordered(frame: &Value, walk: &mut Walk) {
+fn ordered(frame: &Value, walk: &mut Walk<'_>) {
     walk.frames += 1;
     if frame.get("error").is_some() {
         return;
@@ -150,9 +156,13 @@ fn ordered(frame: &Value, walk: &mut Walk) {
             id: walk.frames,
             to: frame.get("to").map_or(Address::ZERO, address),
             from: address(&frame["from"]),
-            book: book_call(frame, walk.book),
+            book: book_call(frame, walk.d.book),
         });
     }
+    let strategy = (walk.contexts.iter().rev())
+        .map(|c| c.to)
+        .find(|to| walk.d.is_strategy(*to));
+    walk.called.extend(strategy);
     let call = own_call(&walk.contexts);
     let logged_by = walk.contexts.last().filter(|c| c.book).map(|c| c.id);
     let none = Vec::new();
@@ -166,6 +176,7 @@ fn ordered(frame: &Value, walk: &mut Walk) {
                 log: log.clone(),
                 own: call,
                 logged_by,
+                under: strategy,
             });
         }
         ordered(child, walk);
@@ -174,6 +185,7 @@ fn ordered(frame: &Value, walk: &mut Walk) {
         log: log.clone(),
         own: call,
         logged_by,
+        under: strategy,
     }));
     if own {
         walk.contexts.pop();
@@ -186,29 +198,93 @@ pub(crate) struct RouterCall {
     pub(crate) caller: Address,
     pub(crate) charged: U256,
     pub(crate) received: U256,
+    /// What a trade through the router that logs events says of itself; none of a call of an earlier router.
+    pub(crate) trade: Option<Trade>,
 }
 
-/// The router's calls in `frame`'s subtree that did not revert, with their returns.
-fn router_calls(frame: &Value, router: Address, out: &mut Vec<RouterCall>) {
+/// A trade as the words of its call say it (v1-periphery docs/OLO_ROUTER.md, "The entry").
+#[derive(Clone, Debug)]
+pub(crate) struct Trade {
+    pub(crate) recipient: Address,
+    pub(crate) channel: u64,
+    pub(crate) native_in: bool,
+    pub(crate) native_out: bool,
+}
+
+impl Trade {
+    /// The trade that the call `frame` of `caller`'s makes: `dest`, its second word, has the recipient (0: the sender) at
+    /// 0-159, the channel at 224-247 and whether the output is paid in native ETH at 255.
+    fn of(frame: &Value, caller: Address) -> Trade {
+        let input = alloy_primitives::hex::decode(frame["input"].as_str().unwrap()).unwrap();
+        let dest = U256::from_be_slice(&input[36..68]);
+        let recipient = Address::from_slice(&input[48..68]);
+        Trade {
+            recipient: if recipient.is_zero() {
+                caller
+            } else {
+                recipient
+            },
+            channel: ((dest >> 224_usize) & U256::from(0xff_ffff_u32)).to(),
+            native_in: frame["value"].as_str().is_some_and(|value| value != "0x0"),
+            native_out: dest.bit(255),
+        }
+    }
+}
+
+/// A12 of the call `frame` of the router that logs events: it logged one event, which names its caller and, a `TradedOnBook`,
+/// holds `dest`, the call's second word, as it is.
+fn one_event(frame: &Value) -> bool {
+    let [on_book, traded] = [
+        "TradedOnBook(address,uint256)",
+        "Traded(address,address,address,address,uint256,uint256,uint256,bytes)",
+    ]
+    .map(|event| json!(keccak256(event)));
+    let is_one = |log: &&Value| [&on_book, &traded].contains(&&log["topics"][0]);
+    let logs = frame["logs"].as_array().into_iter().flatten();
+    let logged: Vec<&Value> = logs.filter(is_one).collect();
+    let [event] = logged[..] else {
+        return false;
+    };
+    // a word of a call begins after its selector and those before it, 64 hex digits each
+    let dest = &frame["input"].as_str().unwrap()[2 + 8 + 64..2 + 8 + 2 * 64];
+    let same_dest = event["data"].as_str().unwrap()[2..] == *dest;
+    topic_address(&event["topics"][1]) == address(&frame["from"])
+        && (event["topics"][0] == traded || same_dest)
+}
+
+/// The routers' calls in `frame`'s subtree that did not revert, with their returns, in the order they ended.
+fn router_calls(frame: &Value, d: &Deployment, read: &mut Read, tx: usize) {
     if frame.get("error").is_some() {
         return;
     }
-    let to_router =
-        frame["type"] == "CALL" && frame.get("to").is_some_and(|to| address(to) == router);
+    for call in frame["calls"].as_array().into_iter().flatten() {
+        router_calls(call, d, read, tx);
+    }
+    let to_router = frame["type"] == "CALL" && d.is_router(frame.get("to").map(address));
     if to_router {
         let output = alloy_primitives::hex::decode(frame["output"].as_str().unwrap_or("0x"))
             .unwrap_or_default();
+        // a router's pay callback and `pull`, which the book and an executor call, answer nothing
         if output.len() >= 64 {
-            out.push(RouterCall {
-                caller: address(&frame["from"]),
+            let caller = address(&frame["from"]);
+            let logs_events = address(&frame["to"]) == d.event_router;
+            if logs_events && !one_event(frame) {
+                read.broken.push(Broken {
+                    assumption: "A12",
+                    tx,
+                    why: format!(
+                        "a trade of {caller:#x} logged not one event of its own, with its own dest: {}",
+                        frame["logs"]
+                    ),
+                });
+            }
+            read.routers.push(RouterCall {
+                caller,
                 charged: U256::from_be_slice(&output[..32]),
                 received: U256::from_be_slice(&output[32..64]),
+                trade: logs_events.then(|| Trade::of(frame, caller)),
             });
         }
-        // the router calls neither itself nor a router: its takes are the book's frames below it
-    }
-    for call in frame["calls"].as_array().into_iter().flatten() {
-        router_calls(call, router, out);
     }
 }
 
@@ -249,7 +325,7 @@ pub(crate) struct Mined<'a> {
     pub(crate) fee_on: bool,
 }
 
-/// A router take (a `Take` whose taker is the router) and its true flows: the payer of its own Transfer into the book,
+/// A router take (a `Take` whose taker is a router) and its true flows: the payer of its own Transfer into the book,
 /// and the recipient of its own Transfer out of it, each none when it moved none (EVENTS.md 7.3); with its input token
 /// and `paid` from its log, and the position of the book log before it, after which its window starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -257,6 +333,7 @@ pub(crate) struct RouterTake {
     pub(crate) tx: usize,
     pub(crate) block: u64,
     pub(crate) log_index: u64,
+    pub(crate) router: Address,
     pub(crate) in_from: Option<Address>,
     pub(crate) out_to: Option<Address>,
     pub(crate) input: Address,
@@ -264,20 +341,22 @@ pub(crate) struct RouterTake {
     pub(crate) after: Option<u64>,
 }
 
-/// A flip a strategy logged (`Flipped`): the strategy, the pair's id, and whether it grew the bid leg (the leg word's
-/// isBid, bit 26).
+/// A flip a strategy logged (`Flipped`): where it stands, the strategy, the pair's id, and whether it grew the bid leg
+/// (the leg word's isBid, bit 26).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Flip {
     /// The run's transaction it is in, by its index.
     pub(crate) tx: usize,
+    pub(crate) block: u64,
+    pub(crate) log_index: u64,
     pub(crate) strategy: Address,
     pub(crate) pair: u32,
     pub(crate) bid: bool,
 }
 
 /// What the chain says of a mined transaction: its book Transfers with their true callers, its book logs, its router
-/// takes, its router calls, its strategies' flips, and the assumptions it breaks; nothing of a transaction that
-/// reverted.
+/// takes, its router calls, its strategies' flips and pairs, the book logs a strategy's call made, the strategies it
+/// called, and the assumptions it breaks; nothing of a transaction that reverted.
 #[derive(Default)]
 pub(crate) struct Read {
     pub(crate) transfers: Vec<Transfer>,
@@ -285,16 +364,22 @@ pub(crate) struct Read {
     pub(crate) takes: Vec<RouterTake>,
     pub(crate) routers: Vec<RouterCall>,
     pub(crate) flips: Vec<Flip>,
+    pub(crate) pairs: Vec<PairLog>,
+    /// Each book log a strategy's call made, by its block and log index, with that strategy.
+    pub(crate) under: Vec<((u64, u64), Address)>,
+    pub(crate) called: BTreeSet<Address>,
     pub(crate) broken: Vec<Broken>,
 }
 
-/// The logs of a mined transaction's call tree in the chain's order, matched one for one with its receipt's.
-fn logged(mined: &Mined<'_>, book: Address) -> Vec<Logged> {
+/// The logs of a mined transaction's call tree in the chain's order, matched one for one with its receipt's, and the
+/// strategies it called.
+fn logged(mined: &Mined<'_>, d: &Deployment) -> (Vec<Logged>, BTreeSet<Address>) {
     let mut walk = Walk {
-        book,
+        d,
         frames: 0,
         contexts: Vec::new(),
         out: Vec::new(),
+        called: BTreeSet::new(),
     };
     ordered(mined.trace, &mut walk);
     let receipt_logs = mined.receipt["logs"].as_array().unwrap();
@@ -314,7 +399,7 @@ fn logged(mined: &Mined<'_>, book: Address) -> Vec<Logged> {
             );
         }
     }
-    walk.out
+    (walk.out, walk.called)
 }
 
 /// What the chain says of a mined transaction (above).
@@ -324,8 +409,9 @@ pub(crate) fn read(mined: &Mined<'_>, d: &Deployment) -> Read {
         return read;
     }
     locked(mined.trace, d.book, None, mined.tx, &mut read.broken);
-    router_calls(mined.trace, d.router, &mut read.routers);
-    let logged = logged(mined, d.book);
+    router_calls(mined.trace, d, &mut read, mined.tx);
+    let (logged, called) = logged(mined, d);
+    read.called = called;
     let receipt_logs = mined.receipt["logs"].as_array().unwrap();
     let mut frames = Vec::new();
     for (l, r) in logged.iter().zip(receipt_logs) {
@@ -335,24 +421,25 @@ pub(crate) fn read(mined: &Mined<'_>, d: &Deployment) -> Read {
         let block = quantity(r["blockNumber"].as_str().unwrap());
         let log_index = quantity(r["logIndex"].as_str().unwrap());
         let emitter = address(&r["address"]);
-        let strategy = d.clones.iter().any(|c| c.strategy == Some(emitter));
-        if topics.len() == 3 && strategy && topic(0) == FLIPPED {
-            let leg = data.parse::<U256>().unwrap();
-            read.flips.push(Flip {
-                tx: mined.tx,
-                strategy: emitter,
-                pair: topic_word(&topics[2]).to::<u32>(),
-                bid: leg.bit(26),
-            });
+        if d.is_strategy(emitter) {
+            strategy_log(&mut read, (mined.tx, block, log_index), emitter, r);
             continue;
         }
         if emitter == d.book {
             let log = book_logs::decode(r, d, mined.tx);
-            if let (Moves::Take { input, paid, .. }, true) =
-                (log.moves, log.caller == Some(d.router))
+            read.under.extend(l.under.map(|s| ((block, log_index), s)));
+            if let (Moves::Take { input, paid, .. }, Some(router)) =
+                (log.moves, log.caller.filter(|c| d.is_router(Some(*c))))
             {
-                let after = read.book_logs.last().map(|l| l.log_index);
-                frames.push((l.logged_by, block, log_index, (input, paid, after)));
+                frames.push(TakeFrame {
+                    frame: l.logged_by,
+                    router,
+                    block,
+                    log_index,
+                    input,
+                    paid,
+                    after: read.book_logs.last().map(|l| l.log_index),
+                });
             }
             read.book_logs.push(log);
             continue;
@@ -381,26 +468,67 @@ pub(crate) fn read(mined: &Mined<'_>, d: &Deployment) -> Read {
         assumptions(&t, d, mined.fee_on, &mut read.broken);
         read.transfers.push(t);
     }
-    for (frame, block, log_index, input) in frames {
-        let take = router_take(&mut read, d, (frame, block, log_index, input), mined.tx);
+    for frame in frames {
+        let take = router_take(&mut read, d, frame, mined.tx);
         read.takes.push(take);
     }
     read
 }
 
-/// A router take's true flows: its own Transfers, the one into the book and the one out of it; and A7 of them: it
-/// pulls at most once, from a caller of the router or the router itself (for native ETH in), and pushes at most once.
-fn router_take(
+/// A router take's log, and the book call that logged it, by its frame's index in the call tree.
+struct TakeFrame {
+    frame: Option<usize>,
+    router: Address,
+    block: u64,
+    log_index: u64,
+    input: Address,
+    paid: U256,
+    /// The log index of the book log before it.
+    after: Option<u64>,
+}
+
+/// A strategy's log at `(tx, block, log_index)`: its `PairSet` or its `Flipped`.
+fn strategy_log(
     read: &mut Read,
-    d: &Deployment,
-    (frame, block, log_index, (input, paid, after)): (
-        Option<usize>,
-        u64,
-        u64,
-        (Address, U256, Option<u64>),
-    ),
-    tx: usize,
-) -> RouterTake {
+    (tx, block, log_index): (usize, u64, u64),
+    strategy: Address,
+    log: &Value,
+) {
+    let topics = log["topics"].as_array().unwrap();
+    let topic: B256 = topics[0].as_str().unwrap().parse().unwrap();
+    let data = || log["data"].as_str().unwrap().parse::<U256>().unwrap();
+    if topic == pairs::PAIR_SET {
+        let pair_id = topic_word(&topics[1]).to::<u32>();
+        (read.pairs).push(PairLog::of(
+            (tx, block, log_index),
+            strategy,
+            pair_id,
+            data(),
+        ));
+    } else if topic == FLIPPED {
+        read.flips.push(Flip {
+            tx,
+            block,
+            log_index,
+            strategy,
+            pair: topic_word(&topics[2]).to::<u32>(),
+            bid: data().bit(26),
+        });
+    }
+}
+
+/// A router take's true flows: its own Transfers, the one into the book and the one out of it; and A7 of them: it
+/// pulls at most once, from a caller of a router or its router itself (for native ETH in), and pushes at most once.
+fn router_take(read: &mut Read, d: &Deployment, take: TakeFrame, tx: usize) -> RouterTake {
+    let TakeFrame {
+        frame,
+        router,
+        block,
+        log_index,
+        input,
+        paid,
+        after,
+    } = take;
     // the fee-on-transfer token's own Transfer of its fee is the token's, not the take's (S6)
     let fee_leg = |t: &Transfer| t.s6 && t.counterparty(d.book) == d.actor("D");
     let own: Vec<&Transfer> = (read.transfers.iter())
@@ -412,6 +540,7 @@ fn router_take(
         tx,
         block,
         log_index,
+        router,
         in_from: pulls.first().map(|t| t.from),
         out_to: pushes.first().map(|t| t.to),
         input,
@@ -419,7 +548,7 @@ fn router_take(
         after,
     };
     let payers: Vec<Address> = (read.routers.iter().map(|r| r.caller))
-        .chain([d.router])
+        .chain([router])
         .collect();
     let wrong_payer = take.in_from.is_some_and(|from| !payers.contains(&from));
     if pulls.len() > 1 || pushes.len() > 1 || wrong_payer {

@@ -16,7 +16,7 @@ this design.
 | [API.md](API.md) | The indexing service's API: conventions, every endpoint's parameters and fields, the event stream protocol |
 | [CONFIG.md](CONFIG.md) | Every configuration key with its type, default and range; the client settings; how a deployment of the contracts is configured |
 | [VERIFICATION.md](VERIFICATION.md) | How the fund attribution is checked before and after release: the contract assumptions, the fuzzing harness and its scenarios, the full-history replay of a rebuild, metrics; the fork test, the providers' probe and the random test of the two paths to a block |
-| [ACCEPTANCE.md](ACCEPTANCE.md) | Six acceptance scenarios with results that follow from the other documents (lifecycle replay, reorg of a reused position, import and restart, takeover between commit and publish, the live mode, a planned handover), and the rule for freezing the schema and wire formats |
+| [ACCEPTANCE.md](ACCEPTANCE.md) | Seven acceptance scenarios with results that follow from the other documents (lifecycle replay, reorg of a reused position, import and restart, takeover between commit and publish, the live mode, a planned handover, several routers and factories), and the rule for freezing the schema and wire formats |
 
 Reading order for an implementer: ARCHITECTURE, EVENTS, SCHEMA, STATE, SYNC, ALGORITHMS, API, CONFIG, VERIFICATION,
 ACCEPTANCE. The key words MUST, MUST NOT and MAY are normative in all of them.

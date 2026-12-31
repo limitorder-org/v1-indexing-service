@@ -1,10 +1,10 @@
 # Acceptance fixtures
 
 The chain of docs/ACCEPTANCE.md 1, frozen. `tools/chain/generate.sh` made every file here except `params.json` and
-`multicall3.json`, once, from the core whose code v1-core `8ae05c4` publishes and an earlier build of the periphery's
-contracts (their shipping builds, built offline from the commits' own trees; `generate.sh` takes the periphery's as
-`--periphery-commit`) and anvil 1.8.5; it is not part of the gate. A file that changes is regenerated whole, never
-edited by hand.
+those that name another tool below, once, from the core whose code v1-core `8ae05c4` publishes and an earlier build of
+the periphery's contracts (their shipping builds, built offline from the commits' own trees; `generate.sh` takes the
+periphery's as `--periphery-commit`) and anvil 1.8.5; it is not part of the gate. A file that changes is regenerated
+whole, never edited by hand.
 
 | File | What |
 | --- | --- |
@@ -12,7 +12,12 @@ edited by hand.
 | `chain.state.json.gz` | The anvil node after the deployment (the prologue, one transaction a block from block 1), as `anvil --dump-state` wrote it, gzipped. The tests load it with `anvil_loadState` |
 | `deployment.json` | Every address of the deployment, each source's deployment block (its `startBlock`), the actors' addresses, the clone A2 makes (`clone`) and its strategy (`strategy`), market `M`'s id |
 | `steps.json` | Every transaction of the scenarios by label (`A1` to `A27`, A15 as `A15a` and `A15b`, A22 as `A22a` to `A22c`, A27 as `A27a` to `A27i`; B's block X as `BX.place` and `BX.take`, its replacement X' as `BX2.place`; D's `D1`; C's `C1` and `C2`, after S): sender, contract and calldata, replayed with `eth_sendTransaction` |
-| `multicall3.json` | The runtime code of `tools/chain/Aggregate3.sol`, Multicall3's `aggregate3` with its ABI, built by `tools/chain/aggregate3.sh` (solc 0.8.38, offline). anvil has no Multicall3; the tests place this code at Multicall3's address after loading the state, so the balance reads of SYNC.md 5.1 work (ACCEPTANCE.md 1) |
+| `multicall3.json` | The runtime code of `tools/chain/Aggregate3.sol`, Multicall3's `aggregate3` with its ABI, built by `tools/chain/placed.sh` (solc 0.8.38, offline). anvil has no Multicall3; the tests place this code at Multicall3's address after loading the state, so the balance reads of SYNC.md 5.1 work (ACCEPTANCE.md 1) |
+| `calls.json` | The runtime code of `tools/chain/Calls.sol`, the contract `Z` of ACCEPTANCE.md 8, built by `tools/chain/placed.sh` too; scenario M places it at an address of its own, and once more as `Z2` |
+| `told.json` | The runtime code of `tools/chain/Told.sol`, rules and an executor that do what a trade tells them, built by `tools/chain/placed.sh` too; scenario M and the attribution harness (VERIFICATION.md 2) place it at its address |
+| `meddler.json` | The runtime code of `tools/chain/Meddler.sol`, rules and an executor that make the calls a trade tells them, built by `tools/chain/placed.sh` too; Mf and Mg of scenario M place it at its address |
+| `router-6f0c2c8.json` | The creation code of the OloRouter that logs an event for each trade and of its rules FlipRules, v1-periphery's shipping builds, taken by `tools/chain/router.sh`: scenario M deploys both, and the attribution harness places the router |
+| `permit2.json` | Permit2's runtime code (Uniswap, MIT) and its address, by which one trade of scenario M is paid; taken by `tools/chain/router.sh` too |
 | `logs.json` | What each transaction logged on a fresh replay (`a`: scenario A, then D1; `b-x`: scenario A up to `scenarioB.after`, `finalLag` empty blocks, then X; `b-reorg`: X'; `c`: C1 and C2 after scenario A and D1), each log named by its emitter and event. The tests check every replay against it (`tests/acceptance/fixture.rs`) |
 
 ## The deployment

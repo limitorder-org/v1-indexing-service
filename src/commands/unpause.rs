@@ -1,15 +1,13 @@
 //! `unpause --chain <chain>` (SYNC.md 7.4): the claim records the pause it is to lift in `progress`; a deployment
 //! that is not paused ends the command succeeded (`noop`). One transaction, fenced by both epochs, checks that the
 //! pause is still that one, sets the status back (`live` when `live_since_block` is set, else `backfill`), clears
-//! `paused_*` and ends the command; then the deployment's task starts again from the database. Refused: `resyncing`,
-//! and a deployment whose sources in the config differ from its row (`config_changed`), whatever its pause.
+//! `paused_*` and ends the command; then the deployment's task starts again from the database. Refused: `resyncing`.
 
 use serde_json::{Value, json};
 
 use super::executor::Run;
 use super::{Done, Failure, Outcome, Stop};
 use crate::pipeline::control::Control;
-use crate::pipeline::first_start::start_blocks;
 use crate::store::StoreError;
 use crate::store::commands::{self, status};
 use crate::store::deployments;
@@ -65,13 +63,6 @@ async fn recorded(run: &Run<'_>) -> Result<Option<(i16, String, Pause)>, Stop> {
         return Err(Failure::new(
             "resyncing",
             "only resync-chain moves a resyncing deployment on",
-        )
-        .into());
-    }
-    if stored.config != config || stored.starts != start_blocks(&chain) {
-        return Err(Failure::new(
-            "config_changed",
-            "the config's sources differ from the deployment's row",
         )
         .into());
     }

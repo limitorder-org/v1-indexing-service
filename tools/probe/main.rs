@@ -7,7 +7,9 @@
 //! block the chain's depth below its head (STATE.md 9.2); whether it takes an `eth_call` naming a token metadata call's
 //! gas, and with how much such a call starts, whether its errors for calls that revert or halt read as failures in
 //! execution, and how long a call that burns all of that gas takes (SYNC.md 5.3); whether its WebSocket sends
-//! `newHeads`, and whether they are the blocks the chain keeps (SYNC.md 10.3). Whether two providers resell one backend
+//! `newHeads`, and whether they are the blocks the chain keeps (SYNC.md 10.3); whether it answers the logs of a hash
+//! no block has with an error; and, the providers watched side by side, whether each pushed header gives its hash and
+//! has the fields of the block, and whether a provider has a block's logs once it pushed the block (10.4). Whether two providers resell one backend
 //! (CONFIG.md 3.4) is a person's judgement: the probe prints the providers' fingerprints side by side.
 //!
 //! Its inputs come from the environment, never from the command line (inputs.rs), its deployment from the deployments
@@ -22,6 +24,7 @@
 )]
 
 mod checks;
+mod code;
 #[path = "../deployments.rs"]
 #[expect(
     dead_code,
@@ -33,8 +36,10 @@ mod heads;
 mod http;
 mod inputs;
 mod mask;
+mod pushes;
 mod report;
 mod socket;
+mod unknown_hash;
 
 use std::process::ExitCode;
 
@@ -78,10 +83,11 @@ async fn main() -> ExitCode {
         }
     };
     eprintln!(
-        "probe: {} (providers: {}); the heads are waited for up to {} s",
+        "probe: {} (providers: {}); the heads are waited for up to {} s, then the pushes watched for {} s",
         inputs.deployment.name,
         inputs.endpoints.len(),
-        inputs.deployment.wait.as_secs()
+        inputs.deployment.wait.as_secs(),
+        inputs.deployment.watch.as_secs()
     );
     let report = checks::probe(&inputs.deployment, &inputs.endpoints, &mask).await;
     print!("{}", report.render(&mask));

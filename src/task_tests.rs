@@ -94,7 +94,11 @@ async fn a_pass_the_journal_cannot_take_back_to_fc_is_logged_with_its_chain() {
         finalized_hash: B256::repeat_byte(9),
     };
     let state = DeploymentState::new(
-        DeploymentConfig::book_only(31_337, BOOK),
+        DeploymentConfig {
+            chain_id: 31_337,
+            book: BOOK,
+        },
+        olobook_core::state::Sources::default(),
         Address::ZERO,
         cursor,
     );
@@ -148,7 +152,11 @@ fn listed() -> DeploymentState {
     });
     let blocks: Vec<FetchedBlock> = blocks.take_while(|block| block.number <= 10).collect();
     let mut state = DeploymentState::new(
-        DeploymentConfig::book_only(31_337, BOOK),
+        DeploymentConfig {
+            chain_id: 31_337,
+            book: BOOK,
+        },
+        olobook_core::state::Sources::default(),
         Address::ZERO,
         Cursor {
             block: 1,
@@ -158,7 +166,12 @@ fn listed() -> DeploymentState {
             finalized_hash: B256::repeat_byte(1),
         },
     );
-    crate::apply::apply_blocks(&mut state, &blocks).unwrap();
+    crate::apply::apply_blocks(
+        &mut state,
+        &blocks,
+        &olobook_core::state::Sources::default(),
+    )
+    .unwrap();
     state
 }
 
@@ -227,7 +240,10 @@ async fn the_tries_of_a_run_end_with_it() {
         dep: 1,
         generation: 1,
         epoch: 1,
-        config: DeploymentConfig::book_only(31_337, BOOK),
+        config: DeploymentConfig {
+            chain_id: 31_337,
+            book: BOOK,
+        },
         book_start: 1,
     };
     let publisher = running.serve(&deployment, &state, (CursorStatus::Backfill, false));

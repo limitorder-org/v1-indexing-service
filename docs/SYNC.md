@@ -8,7 +8,7 @@ SCHEMA.md what is written; STATE.md what is held in memory and in a snapshot.
 ## 1. Processes and roles
 
 - A **service instance** is one configuration (a file or `OLOBOOK_CONFIG`, CONFIG.md): a set of deployments, each one
-  chain's book with its optional sources, and one PostgreSQL database.
+  chain's book with its optional sources (EVENTS.md 1.1), and one PostgreSQL database.
 - Any number of processes may run one instance. Exactly one is the **writer**: it holds the instance's advisory lock
   (7.2), runs one pipeline per deployment against the RPC providers, commits to PostgreSQL, and runs the operators'
   commands (7.4). Every other process is a **follower** (7.5): it holds the same in-memory state by following the
@@ -76,14 +76,14 @@ The filters of EVENTS.md 2 are sent as four requests:
 
 | Request | Filters | Filter object |
 | --- | --- | --- |
-| Q1 | F4, F6 | `address: [brokerFactory, flipFactory]`, `topics: [[BrokerCreated, StrategyCreated]]` |
-| Q2 | F1, F2, F5, F7 | `address: [book, router, every registered clone and strategy]`, no topics (each of these emits only events of EVENTS.md 3, so the topic F2 names is all it logs) |
+| Q1 | F4, F6 | `address: [every BrokerFactory, every FlipStrategyFactory]`, `topics: [[BrokerCreated, StrategyCreated]]` |
+| Q2 | F1, F2, F5, F7 | `address: [book, every router, every registered clone and strategy]`, no topics (each of these emits only events of EVENTS.md 3, so the topics F2 names are all it logs) |
 | Q3 | F8 | `topics: [Transfer, null, book]` |
 | Q4 | F9 | `topics: [Transfer, book]` |
 
-A request whose address list is longer than 1,000 addresses (a common provider limit) is sent as several of at most
-1,000, merged before agreement. Sources that are not configured leave their addresses out (Q1 is not sent without the
-Broker source, Q3 and Q4 not without Broker or Router).
+The routers and factories are the listed ones (EVENTS.md 1.1; 7.9). A request whose address list is longer than 1,000
+addresses (a common provider limit) is sent as several of at most 1,000, merged before agreement. Q1 is not sent without
+a BrokerFactory listed, Q3 and Q4 not without a router or a BrokerFactory.
 
 A range is split at the agreed finalized block `Fz` (3.4) into a **final part** `[from, min(to, Fz)]` and a **tail
 part** `[max(from, Fz + 1), to]`; either may be empty. Backfill ranges read ahead are final parts (2.1 caps them at
@@ -97,7 +97,7 @@ part** `[max(from, Fz + 1), to]`; either may be empty. Backfill ranges read ahea
 3. Headers (`eth_getBlockByNumber(n, false)`, agreed): the part's last block, and every block with a log whose time is
    not in the logs (`blockTimestamp`, when every agreeing provider returned it with the same value).
 4. Transaction senders (`eth_getTransactionByHash`, JSON-RPC batch of up to 100, agreed): every transaction with a
-   `Take` whose taker is `router` (EVENTS.md 7.1), and the transaction of the book's first log (2.4).
+   router take without an event (EVENTS.md 7.1), and the transaction of the book's first log (2.4).
 
 Checks: all logs of one block carry the same `blockHash`; the part's last block's logs carry its agreed header's hash.
 
@@ -125,14 +125,13 @@ Every log, time and sender of a tail part thus comes from the chain those header
 round trips per provider asked (the headers, Q1, Q2 to Q4, the senders), whatever its length. The balance and metadata
 reads of 5 are pinned the same way (3.3). A range is ready to apply when both parts are.
 
-**A single block** of the live mode is read differently (10.4): its header by number, Q1 and Q2 as one request by its
-hash, and, in place of Q3 and Q4, the receipts of the transactions that logged in it. Both paths yield the same
-applied input for a block: the logs of every transaction that has one other than a `Transfer`, its `Transfer`s that Q3
-or Q4 match included, and the same senders. A transaction whose only logs are `Transfer`s, which only Q3 and Q4
-return, changes nothing and is never applied or published (API.md 4.3, EVENTS.md 6). With `live.logs_bloom`, a block
-whose agreed header's `logsBloom` holds none of the addresses of Q1 and Q2 has none of their logs and none are asked
-for (10.4, "The logs bloom"): the same input, an empty one, as reading them would give. With `live.push_empty_blocks`
-too, the header of such a block may be taken from the providers' notifications (10.4, "Pushed blocks").
+**A single block** of the live mode is read differently (10.4): its header from the providers' notifications, or by
+number; Q1 and Q2 as one request by its hash; and, in place of Q3 and Q4, the receipts of the transactions that logged
+in it. Both paths yield the same applied input for a block: the logs of every transaction that has one other than a
+`Transfer`, its `Transfer`s that Q3 or Q4 match included, and the same senders. A transaction whose only logs are
+`Transfer`s, which only Q3 and Q4 return, changes nothing and is never applied or published (API.md 4.3, EVENTS.md 6).
+With `live.logs_bloom`, a block whose header's `logsBloom` rules out every log of Q1 and Q2 has none of them, and none
+are asked for (10.4, "The logs bloom"): the same input, an empty one, as reading them would give.
 
 **A block refused as too big.** An `eth_getLogs` of one block alone, by its number or by its hash, that a provider
 refuses as too big (2.5, class `split`) has no smaller part to ask for. In any of the reads above that provider is
@@ -214,10 +213,11 @@ whole after the backoff, and batches go on.
 before its own backend has it. An answer of `null` for a block asked by number or hash, or an error of class
 `retry` whose text says the block or header is not found or unknown, is then asked again of the same provider after
 50 ms, up to 10 times, before it counts as failed (and 3.3 step 4 asks the next provider). This replaces the backoff
-for these answers only. In a read of the live mode, the first such answer also asks, at once, a provider that has
-named the block and was not asked yet (10.4, "Hedged asks"), while these retries go on beside it. Each such answer
-counts as `not_found` in `olobook_rpc_requests_total` (9), neither `ok` nor `error`; so does a not-found error that a
-read retries with the backoff (a JSON-RPC error; the request's own errors count as `error`).
+for these answers only, and not for those to the `eth_call`s of 5.1, which keep it. In a read of the live mode with
+hedged asks (10.4, "Hedged asks"), the first answer that the provider lacks the block also asks, at once, a provider
+that has named the block and was not asked yet, while its retries go on beside it. Each such answer counts as
+`not_found` in `olobook_rpc_requests_total` (9), neither `ok` nor `error`; so does a not-found error that a read
+retries with the backoff (a JSON-RPC error; the request's own errors count as `error`).
 
 ## 3. RPC agreement
 
@@ -228,8 +228,8 @@ length). A read is used only when `T` providers returned the same value for it. 
 provider's answer is used as is.
 
 Provider `i` is entry `i` of `rpc_http` together with entry `i` of `rpc_ws` (CONFIG.md 3.4), its
-WebSocket endpoint, which may be absent. Its WebSocket gives the head trigger its notifications (10.3), never a block's
-data.
+WebSocket endpoint, which may be absent. Its WebSocket gives the head trigger its notifications (10.3), and through them
+a block's header, proven by its hash (10.4, "Pushed headers"); never any other data.
 
 ### 3.2 Health
 
@@ -238,17 +238,21 @@ A provider is **healthy** unless quarantined. It is quarantined for `quarantine_
 - its `eth_chainId` is not the configured chain id (checked at start and at each reconnect): quarantined until the
   process restarts;
 - its latest block's timestamp is more than `max_head_age_secs` behind the wall clock when its answer arrives (checked
-  at each round);
+  at each round, and nowhere in the live mode);
 - its latest block number is more than `max_head_lag_blocks` behind the highest latest block among the healthy
   providers (checked at each round);
 - its answers have been **failed** (2.5) for 10 s by the wall clock, at least 3 of them, with none that was not failed
   in between, in either mode (the live mode has no rounds to count); an answer outvoted on a read of unfinalized blocks
   only is a failed one (3.3 step 5), and no answer to a token's metadata call counts either way (5.3);
 - it was outvoted (3.3) on a read that touches a finalized block, a token's metadata excepted (5.3);
-- in the live mode, which reads no latest block over HTTP while a WebSocket is up: its finalized block, at
-  a read of 3.4, is more than `max_head_lag_blocks` below the highest among the providers asked for that read (a
-  provider that lags would hold `Fz`, and with it `fc`, back); the head poll's latest blocks (10.3) are compared the
+- in the live mode with a `finality` tag, which reads no latest block over HTTP while a WebSocket is up: its finalized
+  block, at a read of 3.4, is more than `max_head_lag_blocks` below the highest among the providers asked for that read
+  (a provider that lags would hold `Fz`, and with it `fc`, back); the head poll's latest blocks (10.3) are compared the
   same way, among the providers it asked.
+
+In the live mode a latest block is thus held against other blocks, those of the providers asked with it or the
+deployment's cursor (below), and never against the clock: on a chain that gives no block for a while every provider's
+latest is old, and all of those asked would be quarantined at once.
 
 **Another's delay.** A provider's health never depends on how long another takes to answer, its retries (2.5) included.
 Each answer is judged when it arrives: the age of its latest block is taken then, and an answer that failed counts from
@@ -256,6 +260,12 @@ then; one that did not, once its read knows whether it agreed. The numbers a lag
 apart, and the chain grows in between: a provider that seems to lag is asked again once every number has arrived, and is
 quarantined when its new number is still more than `max_head_lag_blocks` below the highest of them. Otherwise its new
 number stands for the first one; an answer that fails then is failed, as any other.
+
+**A provider nothing else asks.** In the live mode most blocks are taken from the providers' notifications, and a
+provider late in the list may be asked for nothing for days, so its HTTP side could be down unseen until a read needs
+it. So once a minute each healthy provider none of whose HTTP answers, failed ones included, was judged since the last
+look is asked for its latest block, once, with no retry. Its failure is a failed answer, and a block more than
+`max_head_lag_blocks` below the deployment's cursor, as it was when the provider was asked, quarantines it.
 
 After its quarantine a provider is healthy again and is tried at its place in the list. The wall clock is used here
 and nowhere in the state (ALGORITHMS.md 1).
@@ -280,19 +290,22 @@ A round agrees on one **read**: a set of requests that must give the same answer
    until a hash has `T` votes or the list is exhausted.
 5. **Outvoted.** A provider whose answer differs from the accepted value (on any read but a token's metadata's, 5.3) is
    quarantined (3.2) and an alert names it and the read when the read touches a finalized block (3.6: its lowest block
-   number at or below the latest `Fz` agreed, or a read whose blocks are not known, such as one pinned by a block's
-   hash, or one before any `Fz`): its answer is wrong. On a read of unfinalized blocks only, its answer counts as a
-   failed answer (3.2) instead: such a provider is usually on another fork near the head, or a moment behind one the
-   others have taken, such as a block just replaced. Either way, one line is logged with the block in dispute and the
-   hash each side gives for it, or that one side has no such block.
+   number at or below the latest `Fz` agreed when it began, or a read whose blocks are not known, such as one pinned by
+   a block's hash, or one before any `Fz`): its answer is wrong. On a read of unfinalized blocks only, its answer counts
+   as a failed answer (3.2) instead: such a provider is usually on another fork near the head, or a moment behind one
+   the others have taken, such as a block just replaced. Either way, one line is logged with the block in dispute and
+   the hash each side gives for it, or that one side has no such block.
 6. **No agreement** (3.6).
 
-**Hedged asks.** A read of the live mode's per-block fetch also asks a provider that has named the block, without
-waiting for the asks in flight, when one of them says it lacks the block or is slow (10.4, "Hedged asks"). Each
-provider is still asked once per read and the value still needs `T` votes from distinct providers; an ask still in
-flight when a value is accepted is abandoned, and counts as no answer at all: neither a vote, nor a failed answer
-(3.2), nor an outvoted one (step 5). Such a read has no agreement (3.6) only once no ask is in flight and the list is
-exhausted.
+**Hedged asks.** A read of the live mode's per-block fetch, or of the balances before one of its commits (5.1), asks the
+providers that have named the block before the others, and one more of them, without waiting for the asks in flight,
+when an ask says that its provider lacks the block or is slow (10.4, "Hedged asks"). Each provider is still asked once
+per read and the value still needs `T` votes from distinct providers. Such a read ends as soon as the asks in flight can
+no longer change what it comes to: at the accepted value; or, once the list is exhausted, with no agreement (3.6), when
+fewer than `T` providers can still answer (and none in flight can still make the block too big for them), or `T` have
+and no value can still have `T` votes. A provider that keeps a request waiting, or goes on failing it (2.5), thus holds
+no read that has nothing to gain from it. An ask still in flight at the end is abandoned, and counts as no answer at
+all: neither a vote, nor a failed answer (3.2), nor an outvoted one (step 5).
 
 **Reads asked together.** The reads of one step of a tail part (2.3), one per block, are asked together, and each is
 agreed on its own by steps 3 to 5. Each provider asked gets every read the step still needs, in the batches of 2.5, and
@@ -323,20 +336,26 @@ head, so such a chain is configured with a depth (CONFIG.md 3.5). On an OP Stack
 block whose batch is posted to Ethereum and `finalized` the latest whose batch's Ethereum block is finalized, about 14
 to 97 s and 18 to 25 minutes behind the head, so it is configured with a depth too.
 
-**In the live mode** no round runs: `Fz` is read on its own every `live.finalized_poll_ms` (CONFIG.md 3.4; by default
-3 s on BSC, 1 s on Robinhood Chain and Base, 60 s on Ethereum, whose finality moves once an epoch), from the first `T`
-healthy providers at once, agreed as above (its hash agreed as a block's, a provider that fails or lags giving way to
-the next healthy one, 3.3 step 4), and is used only to move `fc` (4.1). With `finality` a number, the known head of
-10.3 stands for `H`. An `Fz` read on the timer that is above `fc` and at or below the cursor (4.1), with the hash the
-journal holds at its number, moves `fc` to it in a commit of its own (no block: the cursor's compare-and-set and the
-`tail_blocks` delete), published as a `finalized` message (6.3): every block up to it is on the chain `Fz` is on. One
-above the cursor waits for the next block's commit, by the rule of 4.1; one with another hash moves nothing. Only a
-read whose agreed `Fz` moves wakes the task (10.2): one that agrees on the `Fz` of the read before changes nothing.
+**In the live mode** no round runs: `Fz` is taken on its own every `live.finalized_poll_ms` (CONFIG.md 3.4; by default
+3 s on BSC, 1 s on Robinhood Chain and Base, 60 s on Ethereum, whose finality moves once an epoch), and is used only to
+move `fc` (4.1):
 
-**`Fz`'s hash.** Each time the agreed `Fz` moves to a block at or below the cursor, its hash is compared with
+- With `finality` a number `d`, it is the block `d` below the cursor, its hash the journal's (4.1), with no request: `T`
+  providers agreed on every block up to the cursor, and each rests on the one before it.
+- With a tag, the first `T` healthy providers are asked for it at once, one that fails or lags giving way to the next
+  healthy one (3.3 step 4). Each names a block, its number and its hash. When the journal has the hash each of them
+  named at its number, the lowest of these blocks is an ancestor of the others, so all of them have it as final, and it
+  is `Fz` with no other request. Otherwise its hash is agreed as a block's.
+
+An `Fz` that is above `fc` and at or below the cursor (4.1), with the hash the journal holds at its number, moves `fc`
+to it in a commit of its own (no block: the cursor's compare-and-set and the `tail_blocks` delete), published as a
+`finalized` message (6.3): every block up to it is on the chain `Fz` is on. One above the cursor moves it once the
+cursor has reached its block; one with another hash moves nothing. Only an `Fz` that moves wakes the task (10.2).
+
+**`Fz`'s hash.** Each time an `Fz` agreed by a tag moves to a block at or below the cursor, its hash is compared with
 the deployment's at that number (its journal, 4.1). A difference is a fork that nothing else saw (one that came and
 went while every WebSocket was down, or a defect of the rollback handler): it goes to the rollback handler (10.5), and
-a fork point below `fc` is 4.4's. The read returns the hash anyway, so this costs no call.
+a fork point below `fc` is 4.4's.
 
 ### 3.5 Normalization
 
@@ -348,13 +367,18 @@ a fork point below `fc` is 4.4's. The read returns the hash anyway, so this cost
 | `eth_call` result | the returned bytes |
 | `eth_chainId`, `eth_blockNumber` | not compared (3.2, 3.3 step 1) |
 | Headers of several blocks (10.5) | each block's header, as above, in ascending block order |
-| One block fetched on its own (10.4) | its header, as above; its log count `u32`, then its logs (10.4 steps 1 and 2: the factories' logs that Q1 matches, the other contracts' logs, the `Transfer`s from receipts), deduplicated by `(blockHash, logIndex)` and sorted by `logIndex`, each as a log of the first row; its sender count `u32`, then its senders sorted by transaction hash, each as a transaction sender; with the logs bloom's gate on (10.4, "The logs bloom"), then its header's `logsBloom`: `1` and its 256 bytes, or `0` when it has none that decodes |
+| One block's logs, read on their own by its hash (10.4) | the count of its logs `u32`, then its logs (10.4 steps 2 and 3: the factories' logs that Q1 matches, the other contracts' logs, the `Transfer`s from receipts), deduplicated by `(blockHash, logIndex)` and sorted by `logIndex`, each as a log of the first row; its sender count `u32`, then its senders sorted by transaction hash, each as a transaction sender |
 
 ### 3.6 Disagreement
 
 When no value reaches `T` votes:
 
-- **The read touches only unfinalized blocks** (every block number in it is above `Fz`): usually a fork near the head.
+Whether the read touches a finalized block goes by the latest `Fz` agreed when it began, in the live mode never below
+`fc`, and as a planned handover's successor prepares the `fc` it holds (7.8): some of its answers may be from before an
+`Fz` that moved to its block meanwhile.
+
+- **The read touches only unfinalized blocks** (every block number in it is above `Fz`): usually a fork near the head,
+  and with `finality` a depth every block the live mode still has to take, as `Fz` then follows the cursor (3.4).
   The round is retried after the backoff of 2.5 (n counting the retries of this read). Only when the disagreement has
   lasted `max_disagreement_secs` does the deployment pause (6.4) with reason `rpc_disagreement`.
 - **The read touches a finalized block**: a faulty or malicious provider, or corrupted data. The deployment pauses at
@@ -383,8 +407,9 @@ the same undo record. A commit that moves `fc` drops the rows and journal entrie
 `fc` moves only forward and only in a commit (6.2), by the same rule in either mode: a commit whose last block is `L`
 sets it to `min(Fz, L)` when that is above it, where `Fz` is the latest finalized block agreed (3.4) before the writer
 took `L`'s header: in a catch-up round, the round's own, read before its ranges; in the live mode, the latest agreed
-before the request of 10.4 step 1 for `L` was sent. That header chained to the block before it when it was taken, so
-every block up to `min(Fz, L)` was then on the chain `Fz` is on, which the chain's finality keeps.
+when the task starts to take `L`, as long as it is at or below the cursor on the journal's chain, which `L` rests on,
+else `fc` itself. That header chained to the block before it when it was taken, so every block up to `min(Fz, L)` was
+then on the chain `Fz` is on, which the chain's finality keeps.
 
 Between two blocks of the live mode, `fc` also moves in a commit of its own, with no block: to an `Fz` the timer read
 when it moved (3.4), above `fc`, at or below the cursor and on the journal's chain. An `Fz` with another hash than the
@@ -392,9 +417,7 @@ journal's at its number goes to the rollback handler instead (3.4, "`Fz`'s hash"
 
 A catch-up round that follows the live mode (10.1) goes by the same rule. Its blocks above `Fz` are read as its tail
 part (2.3), with their headers: each is a tail block, with its parent hash and undo record, and its block message has
-its parent hash (API.md 4.3). A block taken from pushed headers (10.4, "Pushed blocks"), whose header came before any
-read, takes for `Fz` the latest agreed when it is at or below the cursor on the journal's chain, which the block rests
-on, else `fc` itself. `fc` is what `chain_cursor.finalized_*`, the `finalized` message (6.3), the depth of a
+its parent hash (API.md 4.3). `fc` is what `chain_cursor.finalized_*`, the `finalized` message (6.3), the depth of a
 reorg (4.2 to 4.4), the export's target (8) and the verification against the chain (STATE.md 9.2) go by.
 
 ### 4.2 Detecting a reorg
@@ -420,11 +443,11 @@ The writer also finds a reorg when a tail part's first header does not chain to 
 A final part needs no further check: its first block follows `c`, which step 1 checked in the same round, and its
 blocks are final.
 
-**In the live mode** no round runs, so the check is made block by block instead. A block's header is taken (by number
-and agreed, or from its pushes, 10.4) only when its parent hash is the hash of the block before it as the deployment
-has it or has accepted it; anything else goes to the rollback handler (10.5), and so does a head at or below the
-cursor that any provider names with another hash (10.3). `Fz`'s hash is compared at each of its moves (3.4). The
-commit rule of 4.1 keeps `fc` on the chain meanwhile.
+**In the live mode** no round runs, so the check is made block by block instead. A block's header is taken (from its
+pushes, or by number and agreed, 10.4) only when its parent hash is the hash of the block before it as the deployment
+has it or has accepted it; anything else goes to the rollback handler (10.5), and so does a head at or below the cursor
+that any provider names with another hash (10.3). `Fz`'s hash is compared at each of its moves (3.4). The commit rule of
+4.1 keeps `fc` on the chain meanwhile.
 
 ### 4.3 Rolling back
 
@@ -455,8 +478,10 @@ commit rule of 4.1 keeps `fc` on the chain meanwhile.
    blocks is gone again; one whose balance was read in an undone batch has its earlier read back, and step 2 of 5.1
    reads again any pair whose `read_block` is below its `touched_block`.
 4. A `rollback` message `{toBlock: to, toHash}` is published (API.md 4.3).
-5. Fetching resumes at `to + 1`: in the live mode, every block input already taken for a block above
-   `to` (10.2) is discarded with the creations it found, and the next block taken is `to + 1`.
+5. Fetching resumes at `to + 1`: in the live mode, every block input already taken for a block above `to` (10.2) is
+   discarded with the creations it found, the fetches in flight stopped before the queue is emptied, and the next block
+   taken is `to + 1`. In either mode, no header a provider pushed for a block above `to` stands any more (10.4, "Pushed
+   headers").
 
 ### 4.4 A reorg deeper than finality
 
@@ -494,7 +519,9 @@ once `live`, step 2 reads them 5,000 per batch, so the catch-up spreads over the
 
 In the live mode a batch is the blocks one commit holds (10.6), usually one block, so these reads stay
 before the commit and add one round trip to a block that touches a pair, and none to one that touches none (whose
-step 2 set is empty once the catch-up of the first batches is done).
+step 2 set is empty once the catch-up of the first batches is done). There each `eth_call` of step 3 is a read with
+hedged asks (10.4, "Hedged asks"), so that one provider that holds its answer does not hold the block; a catch-up
+round's is agreed as any read (3.3).
 
 ### 5.2 Fee pots
 
@@ -573,7 +600,7 @@ the stream, not by a read of their own:
 
 ### 5.4 Account reconciliation
 
-Three independent sources describe the money of a registered clone and of the router:
+Three independent readings describe the money of a registered clone and of a router:
 
 - the book balance read from the chain (5.1);
 - what each of the account's own book calls owes or pays it, which the reducer computes from the book's logs;
@@ -597,8 +624,8 @@ X = Σ pulled from wallets for it − Σ pushed to wallets for it      (its exte
 X rests on Transfer logs (EVENTS.md 7.3, 7.4), so the equation holds for a token that logs every transfer it
 makes. A token that moves money without a Transfer log shows as a `mismatch`, which is what the alert is for.
 
-**Accounts and windows.** Every registered clone (with the Broker source) and `router` (with the Router source), per
-token `t`. The window is one batch. A pair `(a, t)` is checked in a batch when all of these hold:
+**Accounts and windows.** Every registered clone and every listed router, each on its own, per token `t`. The window is
+one batch. A pair `(a, t)` is checked in a batch when all of these hold:
 
 - the batch touched it (EVENTS.md 1.6);
 - its previous read is current, so that read `A0` is its balance at the batch's start: `read_block ≥ touched_block`
@@ -615,15 +642,16 @@ adds to it:
 | each `order_events` row of a's records (claim, cancel, modify, Ops CLAIM, CANCEL, MODIFY, every batch kind) | + `proceeds` (an ask's in quote, a bid's in base: of the side before), + `maker_part` in quote, + `refund` in the side before's escrow token, + `give_back` in quote, − `escrow` in the side after's escrow token |
 | Deposit, Withdraw, Ops DEPOSIT and WITHDRAW | nothing: they move money across the book's edge, so they are part of X |
 
-A Flash whose borrower is a checked account cannot happen with the deployed contracts: neither a clone nor the router
+A Flash whose borrower is a checked account cannot happen with the deployed contracts: neither a clone nor a router
 has an entry that borrows. If one is seen, the pair is not checked in that batch (`skipped_unexpected`).
 
 **External flow `X(a, t)`**, from the epilogue's attribution:
 
 - a clone: Σ `amount` of its `broker_transfers` rows of `t` in the batch with `attributed = true`, deposits counted
   +, withdrawals −;
-- the router: Σ `paid` of its takes with `in_from` set whose input token is `t`, − Σ `got` of its takes with `out_to`
-  set whose output token is `t`, − Σ `amount` of `Withdraw(user = router)` of `t` (refunds and sweeps).
+- a router: Σ `paid` of its own takes with `in_from` set whose input token is `t`, − Σ `got` of its own takes with
+  `out_to` set whose output token is `t`, − Σ `amount` of `Withdraw(user = a)` of `t` (output that waited, what a route
+  left over, sweeps: EVENTS.md 7.3). What an executor trades moves past the book, and past the router's account.
 
 **Who computes what.** `olobook-core` computes `G` and `X` of every pair as it applies the batch's blocks, from the
 calls it applies and the typed rows it outputs for them (ARCHITECTURE.md), together with whether `X` is determined and
@@ -637,9 +665,9 @@ rules of this section are thus written once, beside the rows they sum. The servi
 | Outcome | When | Effect |
 | --- | --- | --- |
 | `ok` | the equation holds | none |
-| `mismatch` | it does not | an `account_mismatches` row (SCHEMA.md 4.8) with `A0`, `A1`, `G`, `X` and the window, a warning log and an alert. No state changes; reads that rest on the pair's flows report them unknown (ALGORITHMS.md 10.1, 11.3). A mismatch means an attribution rule is wrong (the fix is a code change and a replay) or a token moved money without a Transfer log (Why it holds). The chain does not pause: attribution is periphery data (EVENTS.md 1.5) |
+| `mismatch` | it does not | an `account_mismatches` row (SCHEMA.md 4.8) with `A0`, `A1`, `G`, `X` and the window, a warning log and an alert. No state changes; reads that rest on the pair's flows report them unknown: a Hosting's PnL (ALGORITHMS.md 11.3) and a swap without an event (10.1). A mismatch means an attribution rule is wrong (the fix is a code change and a replay) or a token moved money without a Transfer log (Why it holds). The chain does not pause: attribution is periphery data (EVENTS.md 1.5) |
 | `skipped_unread` | `A0` or `A1` is unknown: no earlier read, a failed read, the first batch after an import | none |
-| `skipped_unknown` | the batch holds a row of `(a, t)` with `attributed = false` (a clone), or a router take with `flows_known = false` whose input or output token is `t` (the router): X is not determined. Or one of the pair's four sums, the credits and the debits of G and the inflow and the outflow of X, passes 256 bits, and is held at `2^256 − 1` (EVENTS.md 1.5) | the residual `A1 − A0 − G − X` is logged. It shows which candidate the unknown Transfers belonged to; v1 changes no row with it |
+| `skipped_unknown` | the batch holds a row of `(a, t)` with `attributed = false` (a clone), or a take of `a` with `flows_known = false` whose input or output token is `t` (a router): X is not determined. Or one of the pair's four sums, the credits and the debits of G and the inflow and the outflow of X, passes 256 bits, and is held at `2^256 − 1` (EVENTS.md 1.5) | the residual `A1 − A0 − G − X` is logged. It shows which candidate the unknown Transfers belonged to; v1 changes no row with it |
 | `skipped_unexpected` | a call the table above does not cover | a warning log |
 
 A batch's mismatches are found before it commits, and their rows are written in its transaction. They are history
@@ -673,8 +701,8 @@ state change is recorded in the block's undo record (STATE.md 6). Then, in this 
 4. each block's hashes fixed (STATE.md 9.1);
 5. the commit.
 
-Every input a block's state rests on that is not in its logs (transaction senders, token metadata) is in its block
-message (API.md 4.3), so a follower that applies the message reaches the same hashes.
+Every input a block's state rests on that is not in its logs (transaction senders, token metadata, the sources it sets:
+7.9) is in its block message (API.md 4.3), so a follower that applies the message reaches the same hashes.
 
 A batch that fails before the commit (an RPC failure of 5, a database error other than one that refuses its data,
 6.2) is undone in memory with its undo records and retried from the fetch, with the backoff of 2.5 counted per batch
@@ -740,11 +768,10 @@ the state.
 
 ### 6.4 Pausing
 
-A deployment pauses on a decode error or an inconsistent log of the book (EVENTS.md 1.5; a periphery log only records
-an anomaly), an RPC disagreement (3.6), a block too big for its providers (3.6), a deep reorg (4.4), a verification
-mismatch (STATE.md 9.2; also `verify_mismatch`, a pushed block found with logs, 10.4), a database error that refuses
-data (6.2), or, at a start, a change of its sources in the config (`config_changed`, SCHEMA.md 2.1, only over no pause
-or an `rpc_unavailable` one, 7.3; no batch is failing, so steps 2 and 3 only):
+A deployment pauses on a decode error or an inconsistent log of the book (EVENTS.md 1.5; a periphery log only records an
+anomaly), an RPC disagreement (3.6), a block too big for its providers (3.6), a deep reorg (4.4), a verification
+mismatch (STATE.md 9.2; also `verify_mismatch`, a block with logs its bloom rules out, 10.4) or a database error that
+refuses data (6.2). A pause:
 
 1. the failing batch is rolled back in memory and in the database (it was not committed);
 2. `chain_cursor.status = 2`, `paused_reason`, `paused_at_block`, `paused_at_log` are written in a transaction of
@@ -765,9 +792,7 @@ or an `rpc_unavailable` one, 7.3; no batch is failing, so steps 2 and 3 only):
 A pause ends the live mode; the pipeline that runs again after it starts in catch-up mode (10.1).
 
 A deployment paused by `rpc_unavailable` resumes by itself (3.6). Every other pause needs an operator's command (7.4):
-`unpause` (after a fix, to try again) or `resync-chain`. A `config_changed` pause ends by `resync-chain`, or by undoing
-the config change: then an `unpause` lifts it, and so does the next start by itself (7.3). The other deployments run on
-throughout.
+`unpause` (after a fix, to try again) or `resync-chain`. The other deployments run on throughout.
 
 ## 7. Lifecycle
 
@@ -777,18 +802,19 @@ When the config names a deployment that has no `deployments` row, it is initiali
 any point leaves either nothing or a whole deployment:
 
 1. **Reads, writing nothing.** The one-time reads of 2.4 (the chain id, the start block's parent, and with
-   `snapshot_import = "none"` the book's deployer). A `book_start_block` whose first book log is not a
-   `FeeRecipientSet` is not the book's deployment block (CONFIG.md 3.4): the start fails with an error. With a
-   `snapshot_import` URL, also STATE.md 8.3 steps 1 to 4: the manifest, the download and its checks, the header and
-   the full hash.
+   `snapshot_import = "none"` the book's deployer). A `book_start_block` whose first book log is not a `FeeRecipientSet`
+   is not the book's deployment block (CONFIG.md 3.4): the start fails with an error. So it does, with `snapshot_import
+   = "none"`, when the current router, BrokerFactory or FlipStrategyFactory of the configuration does not answer as
+   7.9's table asks of one that is to become current. With a `snapshot_import` URL, also STATE.md 8.3 steps 1 to 4: the
+   manifest, the download and its checks, the header and the full hash.
 2. **One transaction** writes everything, after taking the partitions lock (`pg_advisory_xact_lock`, SCHEMA.md 5), so
    that no deployment begins while a `drop-history-month` runs (7.4):
    - the `deployments` row (SCHEMA.md 2.1);
-   - with `snapshot_import = "none"`, `chain_cursor` at `book_start_block − 1` (its hash and time from phase 1),
-     status `backfill`, epoch 1, and the rows of the state before the book's first log: `row_images()` of `olobook-core`'s
-     `DeploymentState::new(config, deployer, cursor)`, which is the `book_settings` row alone, with the deployer as
-     `owner` and every other field 0 (`pending_owner` null; EVENTS.md 4.16). Every other state table is empty. The
-     pipeline starts at `book_start_block`;
+   - with `snapshot_import = "none"`, `chain_cursor` at `book_start_block − 1` (its hash and time from phase 1), status
+     `backfill`, epoch 1, and the rows of the state before the book's first log: `row_images()` of `olobook-core`'s
+     `DeploymentState::new(config, sources, deployer, cursor)`, which are the `book_settings` row, with the deployer as
+     `owner` and every other field 0 (`pending_owner` null; EVENTS.md 4.16), and the `sources` rows, the configuration's
+     lists (SCHEMA.md 3.11). Every other state table is empty. The pipeline starts at `book_start_block`;
    - with a URL, STATE.md 8.3 step 5's rows and `chain_cursor` at the snapshot's block, status `backfill`.
 
 A stop before the commit leaves no row, and the next start begins at phase 1 again. A `deployments` row thus always has
@@ -799,9 +825,9 @@ first-started it holds. Two writers cannot both commit a first start, since `dep
 (SCHEMA.md 2.1): a phase 2 that fails on that uniqueness, because another writer committed first, ends the attempt, and
 the next start finds the row and raises its epoch as for any deployment.
 
-The constructor's `book_settings` row belongs to the first start, not to the book's first block. That block's undo
-record therefore holds it as the row's previous value (STATE.md 6.1), not `Absent`: a rollback of the first block
-(4.3) writes it back, and the row stays.
+The constructor's `book_settings` row and the `sources` rows belong to the first start, not to the book's first block.
+That block's undo record therefore holds the settings' as the row's previous value (STATE.md 6.1), not `Absent`: a
+rollback of the first block (4.3) writes it back, and the row stays.
 
 ### 7.2 Becoming the writer
 
@@ -864,13 +890,8 @@ For each deployment, after its epoch raise (7.2), and after the reducer version 
 - **A deployment that is `resyncing`** is not loaded, and its endpoints answer `503 syncing` (API.md 1.5). When a
   `resync-chain` of it is running, the executor continues it (7.4). When none is (an earlier one failed in its steps 3
   or 4), it stays `resyncing`, with an alert, until an operator queues `resync-chain` for it again.
-- **A deployment whose sources in the config differ from its `deployments` row** (SCHEMA.md 2.1) is loaded as it is,
-  then paused with `config_changed` (6.4) when it is not paused or paused with `rpc_unavailable`; one paused for
-  another reason keeps that pause and its reason. Either way its pipeline does not run until `resync-chain` rebuilds
-  it from the config's sources, or the config is set back. The other deployments start as usual. A deployment paused
-  with `config_changed` whose sources in the config equal its row again (the change was undone) has that pause lifted
-  at this start, as `unpause` would; since `config_changed` never replaced another pause, an older `verify_mismatch`
-  or `deep_reorg` is never lifted with it.
+- **A deployment whose sources in the config differ from its state's** is loaded as any other; 7.9 says what its
+  pipeline's start makes of the difference.
 
 **Liveness while loading.** A process that has answered `/v1/live` with `200` before, a follower taking over, keeps
 answering it while it loads, with its loading progress, for at most `service.takeover_grace_secs` (CONFIG.md 3.1) from
@@ -1032,7 +1053,6 @@ success; `progress` is as below while the command runs.
 | `usage`, `unknown_deployment`, `named_deployment`, `idempotency_conflict`, `not_queued`, `no_writer` | the CLI | above; nothing is queued, or the queued command is cancelled (`no_writer`) |
 | `unknown_deployment` | per-chain | the writer's config does not name the deployment (a config that changed after the CLI read its own) |
 | `not_started` | per-chain | the config names the deployment but it has no `deployments` row yet (its first start has not committed); the claim ends it, fenced by the executor's epoch alone |
-| `config_changed` | `unpause` | the config's sources differ from the `deployments` row, whatever the deployment's pause |
 | `resyncing` | `unpause` | the deployment is `resyncing` (only `resync-chain` moves it on) |
 | `pause_changed` | `unpause` | the deployment's pause is no longer the one recorded when the command was claimed |
 | `export_not_configured` | `export-snapshot` | the config has no `[snapshots.export]` |
@@ -1062,9 +1082,7 @@ success; `progress` is as below while the command runs.
 deployment runs none), one transaction, fenced by both epochs, checks that the deployment's pause is still that one
 (`status = 2` and the same `paused_*`), writes its status and clears `paused_*`, and ends the command; then its pipeline
 goes on. So the effect and the end commit together: a run after a stop finds either both done or neither, and a pause
-that came after the claim, whatever its reason, is never lifted by it (`pause_changed`). Refused: `resyncing`; any
-deployment whose sources in the config differ from its row (`config_changed`), whatever its pause. Once they are equal
-again, a `config_changed` pause is lifted like any pause, and a start lifts it by itself (7.3).
+that came after the claim, whatever its reason, is never lifted by it (`pause_changed`). Refused: `resyncing`.
 
 **`export-snapshot`.** Refused when the config has no `[snapshots.export]` (`export_not_configured`) and unless the
 deployment is `live` (`not_live`). Its target is taken between two of the deployment's batches, at once, with no commit
@@ -1128,7 +1146,7 @@ change.
 **`resync-chain`** rebuilds one deployment while every other one runs on. Its steps:
 
 1. **Check**, changing nothing (`checking`): the reads of 7.1 phase 1; with `--snapshot`, also STATE.md 8.3 steps 1
-   to 4 (the manifest's signature and versions, its sources equal to the config's, the download, its size and hash,
+   to 4 (the manifest's signature and versions, its book equal to the config's, the download, its size and hash,
    the block's header, the full hash). A failure ends the command failed (`snapshot_refused` with the check, or
    `rpc_error`, `s3_error`) and leaves the deployment as it was. The checked snapshot is kept, on local disk, for
    step 4.
@@ -1147,16 +1165,15 @@ change.
    transaction, fenced, that also sets `progress.rowsLeft`; the history tables first. The database never holds one
    long transaction for it, so the other deployments' commits are not slowed by one.
 4. **Start again** (`starting`). One transaction, fenced, deletes the deployment's `chain_cursor` row (`WHERE dep = $1
-   AND epoch = $e`, `$e` the epoch the writer holds for it) and its `deployments` row, writes the new ones as 7.1
-   phase 2 does (taking the partitions lock, above; a new generation, SCHEMA.md 2.1; status `backfill`; the sources the
-   config names now; with
-   `--snapshot`, the checked snapshot's rows, STATE.md 8.3 step 5), and sets `progress` = `replaying`. The new
-   `chain_cursor` row carries `epoch = $e`, so the writer's later commits are fenced as before. The deployment always
-   has a row, so the API never answers it with `404`. Its pipeline starts once the transaction has committed; a
+   AND epoch = $e`, `$e` the epoch the writer holds for it) and its `deployments` row, writes the new ones as 7.1 phase
+   2 does (taking the partitions lock, above; a new generation, SCHEMA.md 2.1; status `backfill`; the sources the config
+   names now; with `--snapshot`, the checked snapshot's rows, STATE.md 8.3 step 5), and sets `progress` = `replaying`.
+   The new `chain_cursor` row carries `epoch = $e`, so the writer's later commits are fenced as before. The deployment
+   always has a row, so the API never answers it with `404`. Its pipeline starts once the transaction has committed; a
    `COMMIT` of unknown outcome makes the writer exit with code 3, and the writer that takes over starts the deployment
    or finds it still `resyncing`.
-5. **Replay** (`replaying`). Its pipeline runs again from the new cursor (and takes on the sources a `config_changed`
-   pause was about); `progress` holds its synced and target blocks meanwhile. The executor's poll, every second, ends
+5. **Replay** (`replaying`). Its pipeline runs again from the new cursor; `progress` holds its synced and target blocks
+   meanwhile. The executor's poll, every second, ends
    the command: succeeded once the commit that sets the deployment's `live_since_block` (5.1) has committed, failed
    (`paused`) once a pause has (6.4; the deployment stays paused), each in a transaction of its own (Lifecycle step
    5), at most about a second after the deployment's own commit. A writer that stops or dies between that commit and
@@ -1219,16 +1236,17 @@ which opens the deployments' providers to prepare and writes its claim and its r
    view starts with the status the writer last wrote, `chain_cursor.status`, read once the snapshot is in with the
    cursor's block, never `live` by default; a status it cannot read is a failed load;
 3. it applies each `block` message exactly as the writer applied the block (the same prologue, logs, epilogues and
-   touched pairs: `olobook-core` applies them all, 5.1 step 1), from the message's logs, senders and token metadata,
-   with no RPC: each token of the message is set as a change of the message's block, whichever block registered it
-   (5.3). It checks the state hash against the message's and appends the message to its own events window. It
-   applies `rollback` and `finalized` messages as a client does, and takes each `heartbeat`'s `chainHead` and
-   `status` for its view (one with a `status` it does not know keeps the view's, API.md 1.8), so that its own heartbeats
-   carry the writer's pause and its lift (6.4 step 3). A paused writer publishes no block above the block its pause
-   stands at (6.4): for the follower, the cursor's block when it loaded the deployment paused (step 2), or the
-   `syncedBlock` of the writer's heartbeat that said `paused`. A `block` message above it makes the view `live`, since
-   on a chain whose blocks keep coming no heartbeat comes, so that a lift shows with the first block after it; one at or
-   below it, published before the pause and replayed by a resume, after a cold start above all, leaves the view paused;
+   touched pairs: `olobook-core` applies them all, 5.1 step 1), from the message's logs, senders, token metadata and
+   sources, with no RPC: each token of the message is set as a change of the message's block, whichever block registered
+   it (5.3), and the sources it carries before its logs (7.9). It checks the state hash against the message's and
+   appends the message to its own events window. It applies `rollback` and `finalized` messages as a client does, and
+   takes each `heartbeat`'s `chainHead` and `status` for its view (one with a `status` it does not know keeps the
+   view's, API.md 1.8), so that its own heartbeats carry the writer's pause and its lift (6.4 step 3). A paused writer
+   publishes no block above the block its pause stands at (6.4): for the follower, the cursor's block when it loaded the
+   deployment paused (step 2), or the `syncedBlock` of the writer's heartbeat that said `paused`. A `block` message
+   above it makes the view `live`, since on a chain whose blocks keep coming no heartbeat comes, so that a lift shows
+   with the first block after it; one at or below it, published before the pause and replayed by a resume, after a cold
+   start above all, leaves the view paused;
 4. a dropped stream resumes from its last applied block (`after`, `hash`, `generation`, API.md 4.2 case 1), with no
    reload, at the endpoint of the row as last read (step 1): at once after a close with 1012 (a writer's announcement or
    stop, 7.8, 7.6, which sends every message it published before ahead of the close; a process that ends otherwise
@@ -1262,20 +1280,33 @@ proxy's) is a failed load, tried again 1 s later.
 
 ### 7.6 Shutdown
 
-On `SIGTERM` a writer first hands over (7.8), unless `service.handover_wait_ms` is 0 (CONFIG.md 3.1); it then stops, and
-so does one with nothing to hand over: stop fetching (the reads in flight are abandoned, those a provider takes and
-never answers included, so a round does not wait out their timeouts and retries, 2.5); finish or abandon the batch being
-applied (a batch not yet in its commit is undone; a commit in progress completes); publish; mark every command it is
-running `released`, leaving it running for the next writer to continue without counting an attempt (7.4); close every
-stream with WebSocket close code 1012 (service restart), each once it has sent every message published before, refuse
-new ones, and wait until the closes are sent, at most 1 s, so that every published block is on its way to the followers,
-ahead of each stream's close, when the lock is free (a follower that takes over applies what its stream already holds,
-7.5 step 4, and a planned handover's successor waits for the writer's last block, 7.8); release the advisory lock (close
-its connection), also when releasing the commands failed; exit 0. The API serves until then. `SIGINT` is taken as
-`SIGTERM`; a second signal while a writer hands over stops it at once, by these steps. A follower's `SIGTERM` stops its
-following (and a preparation, 7.8) and exits 0. A process manager kills a process that has not stopped by its stop
-timeout (an orchestrator's stop timeout, commonly at most 120 s, then `SIGKILL`), which is to be far above
-`handover_wait_ms`; a kill at any point leaves the database at the last commit (STATE.md 7).
+**Leaving.** A load balancer or a service proxy goes on sending a process requests for some seconds after the process
+was asked to stop, until every sender has taken it out of rotation. So from its first `SIGTERM` a process is
+**leaving**: for `service.stop_delay_ms` (CONFIG.md 3.1) it goes on as before, a writer writing, publishing and running
+commands, a follower following and trying the lock (7.2), each serving the API and its streams and answering `/v1/live`
+(API.md 2.2) as it did, and only then stops. One thing changes at the signal: a leaving process claims no planned
+handover (7.8), so that when several processes are asked to stop one after another, none hands the writer role to one
+about to stop. A handover it claimed before the signal goes on by 7.8, one whose claim was under way as the signal came
+included, and a leaving follower still takes a lock no one holds (7.2): a writer about to stop is better than none. It
+is then the writer as any other, and hands over once its own delay has passed. With `stop_delay_ms` 0 a process stops at
+the signal.
+
+**Stopping.** The delay passed, a writer first hands over (7.8), unless `service.handover_wait_ms` is 0 (CONFIG.md 3.1);
+it then stops, and so does one with nothing to hand over: stop fetching (the reads in flight are abandoned, those a
+provider takes and never answers included, so a round does not wait out their timeouts and retries, 2.5); finish or
+abandon the batch being applied (a batch not yet in its commit is undone; a commit in progress completes); publish; mark
+every command it is running `released`, leaving it running for the next writer to continue without counting an attempt
+(7.4); close every stream with WebSocket close code 1012 (service restart), each once it has sent every message
+published before, refuse new ones, and wait until the closes are sent, at most 1 s, so that every published block is on
+its way to the followers, ahead of each stream's close, when the lock is free (a follower that takes over applies what
+its stream already holds, 7.5 step 4, and a planned handover's successor waits for the writer's last block, 7.8);
+release the advisory lock (close its connection), also when releasing the commands failed; exit 0. The API serves until
+then. `SIGINT` is taken as `SIGTERM`; a second signal, during the delay or while a writer hands over, stops the process
+at once, by these steps. A follower, the delay passed, stops its following (and a preparation, 7.8) and exits 0. A stop
+thus takes `stop_delay_ms`, for a writer up to `handover_wait_ms` more, and a few seconds. A process manager kills a
+process that has not stopped by its stop timeout (an orchestrator's stop timeout, commonly at most 120 s, then
+`SIGKILL`), which is to be far above `stop_delay_ms` + `handover_wait_ms`; a kill at any point leaves the database at
+the last commit (STATE.md 7).
 
 ### 7.7 Upgrades
 
@@ -1394,15 +1425,16 @@ ready, and when it took over, each time the database's `now()`, so one clock tim
 epoch inserts it; the follower that claims it updates it, fenced by that epoch. A row of an epoch that is no longer the
 instance's is history, which every later writer counts (9, "Planned handovers' outcomes").
 
-**The writer**, on `SIGTERM`, with `service.handover_wait_ms` above 0 (CONFIG.md 3.1):
+**The writer**, once it stops, `service.stop_delay_ms` after its `SIGTERM` (7.6, "Leaving"), with
+`service.handover_wait_ms` above 0 (CONFIG.md 3.1):
 
 1. **Announces.** It inserts the row, fenced (`INSERT ... SELECT ... WHERE` its epoch is still `instance_writer.epoch`;
-   no row inserted: it is no longer the writer, exit code 3), then closes every stream with 1012 (API.md 4.3), each
-   once it has sent every message published before. Its clients reconnect; a load balancer that took this process out
-   of rotation before its stop sends them to a follower, which serves the same
-   blocks and resumes them from their last applied block (API.md 4.2 case 1); a client that resumes at once sees no
-   gap in its blocks. The followers resume their own streams from it at once (7.5 step 4). It goes on serving the API
-   and every stream opened from then on. Its command executor claims no command from then on (7.4 step 2).
+   no row inserted: it is no longer the writer, exit code 3), then closes every stream with 1012 (API.md 4.3), each once
+   it has sent every message published before. Its clients reconnect; a load balancer that took this process out of
+   rotation while it was leaving (7.6) sends them to a follower, which serves the same blocks and resumes them from
+   their last applied block (API.md 4.2 case 1); a client that resumes at once sees no gap in its blocks. The followers
+   resume their own streams from it at once (7.5 step 4). It goes on serving the API and every stream opened from then
+   on. Its command executor claims no command from then on (7.4 step 2).
 2. **Goes on writing.** Its pipelines run on, commit and publish as before. It reads the row every 100 ms.
 3. **Waits** for a follower to claim the handover, at most 1 s after the announcement (`handover_wait_ms` when that
    is shorter), and for that successor to be ready, at most `handover_wait_ms` after the announcement. Each read of
@@ -1428,7 +1460,7 @@ UPDATE handovers SET successor = $me, claimed_at = now()
 `$me` is its `service.advertise`. One follower's update finds the row: it is the successor, and every other follower
 goes on following and trying the lock every second (7.2). A follower claims only once it has loaded the writer's
 snapshot of every deployment it can follow (7.5 step 2; one the writer answers `503 syncing` or `404 not_found` for it
-cannot), and never when it refuses to follow (7.7). The successor:
+cannot), never when it refuses to follow (7.7), and never once it was asked to stop (7.6, "Leaving"). The successor:
 
 1. **Waits for the lock, queued.** On its lock's connection (7.2) it calls `pg_advisory_lock(k)` with `lock_timeout`
    250 ms, again at once after each timeout. PostgreSQL grants a released lock to the session waiting for it before any
@@ -1445,14 +1477,17 @@ cannot), and never when it refuses to follow (7.7). The successor:
      at once);
    - it fetches on its own (10.4) every block from the cursor of the state it holds + 1 to the known head, as the live
      mode would (10.3, "Blocks to take": the parent hash its input must rest on, the clones and strategies registered
-     below it, a hash a provider named; with its hedged asks, 10.4, which it does not count, 9), at most
+     below it; its logs whatever its bloom; with its hedged asks, 10.4, which it does not count, 9), at most
      `live.max_lag_blocks` blocks above that cursor. Each input carries the held `fc` as its `Fz` (4.1: an `Fz` no
-     higher than `fc` moves nothing, so none needs a read of its own). Inputs are kept by block number, one per number;
+     higher than `fc` moves nothing, so none needs a read of its own), and its reads go by it too: they are of blocks
+     above it, near the head, where a provider that is outvoted gave a failed answer and no more (3.3 step 5). Inputs
+     are kept by block number, one per number;
    - as it applies the writer's blocks (7.5), it drops the inputs at or below its new cursor; at a `rollback` message,
      or a reload (a stream closed with 4410, a hash mismatch), every input above the new cursor, and fetches again from
      there, a rollback that came with the block it rolls back between two of its looks included; an input whose fetch
-     was asked for before that drop is not kept, though it may rest on the new cursor. An input that no longer rests on
-     the block below it is fetched again.
+     was asked for before that drop is not kept, though it may rest on the new cursor. No header pushed for a block
+     above the new cursor stands after that drop (10.4, "Pushed headers"). An input that no longer rests on the block
+     below it is fetched again.
 
    A deployment is **prepared** while its stream from the writer is up, the head trigger has a known head at most
    `live.max_lag_blocks` above the held cursor, and either its per-block fetch has given an input (agreed, and resting
@@ -1496,17 +1531,19 @@ cannot), and never when it refuses to follow (7.7). The successor:
    it by 7.3; a start made again does not wait again. A deployment it was ready with whose state 7.3 keeps and that is
    `live` and not paused once loaded starts in the live mode at once (10.1), with what it carried over: its inputs are
    the taken inputs of 10.2, applied from the cursor + 1 as any input is (one at or below the cursor, or that does not
-   rest on it, dropped and its block fetched again, 10.2), each with reason `prepared` (9). Its inputs are dropped, and
-   the live mode fetches every block from the cursor + 1, when the state it follows moved since the preparation last
-   kept them in step: a rollback the follower applied before its stop, or another publisher. An input of the branch a
-   rollback left may still rest on the cursor. A message that reaches the follower after its stop is not applied: a
-   carried input of a branch it leaves goes by 10.2 and 10.5, as at any entry into the live mode. Any other deployment,
-   every one of a successor that was not ready, starts by 7.3. One with no `deployments` row, its chain added by the
-   release (7.7), has no cursor to reach: it is followed no longer as its first start (7.1) begins.
+   rest on it, dropped and its block fetched again, 10.2), each with reason `prepared` (9). Its inputs are dropped, with
+   the headers pushed above the cursor (10.4, "Pushed headers"), and the live mode fetches every block from the cursor +
+   1, when the state it follows moved since the preparation last kept them in step: a rollback the follower applied
+   before its stop, or another publisher. An input of the branch a rollback left may still rest on the cursor. A message
+   that reaches the follower after its stop is not applied: a carried input of a branch it leaves goes by 10.2 and 10.5,
+   as at any entry into the live mode. Any other deployment, every one of a successor that was not ready, starts by 7.3.
+   One with no `deployments` row, its chain added by the release (7.7), has no cursor to reach: it is followed no longer
+   as its first start (7.1) begins.
 5. **Abandons** the preparation when `instance_writer.epoch` is no longer the handover's, after `handover_wait_ms`
    + 60 s without the lock (past the writer's longest stay: its wait, its stop at most 1 s later, its pipelines' last
-   commits and its streams' closes), or at its own shutdown: it closes the providers and connections it opened, sets
-   their quarantine gauges to 0 (9), and tries the lock every second again (7.2).
+   commits and its streams' closes), or at its own shutdown, `stop_delay_ms` after its signal (7.6): it closes the
+   providers and connections it opened, sets their quarantine gauges to 0 (9), and tries the lock every second again
+   (7.2).
 
 **What a prepared takeover skips**, and why that is safe: the catch-up round of 7.3, and 4.2's check of the cursor block
 before it. In the live mode a block is taken only when its header chains to the block before it (4.2, "In the live
@@ -1515,9 +1552,10 @@ rollback handler (10.3, "Hints"), and so does a first block that does not chain 
 partition DDL when the month is one the successor found, and deletes the `tail_blocks` at or below `fc` as every
 writer's first commit does (SCHEMA.md 6 step 6).
 
-**What it covers.** A writer's `SIGTERM` while a follower follows it and is prepared within `handover_wait_ms`. Not a
-crash, a `SIGKILL`, a lost lock connection or a stop by a failed health check, which 7.2 and 7.3 handle as before: a
-follower tries the lock every second and starts with a catch-up round. In particular:
+**What it covers.** A writer's planned stop (7.6) while a follower that is not leaving follows it, claims the handover
+and is prepared within `handover_wait_ms`. Not a crash, a `SIGKILL`, a lost lock connection or a stop by a failed health
+check, which 7.2 and 7.3 handle as before: a follower tries the lock every second and starts with a catch-up round. In
+particular:
 
 - **A writer killed during the preparation** releases the lock with its connection. The successor, queued, is granted
   it at once and goes on by step 4; when the writer had committed a block it never published, the state the successor
@@ -1527,6 +1565,15 @@ follower tries the lock every second and starts with a catch-up round. In partic
   7.2.
 - **More than one follower**: one claims; the others follow on and, once the successor writes, resume from their last
   applied block at the endpoint the row then names (7.5 step 4).
+- **Several processes asked to stop one after another**, as a rolling deploy stops the old ones once the new ones are
+  healthy: each claims nothing from its own signal on, and the writer announces only `stop_delay_ms` after its own. So
+  when the other old processes' signals come before the writer's or within `stop_delay_ms` of it, only a new process can
+  claim, and once one claims in time (the writer's step 3) and takes over there is one handover. When none claims in
+  time, the writer stops all the same, and an old follower whose own delay has not passed tries the lock beside the new
+  processes (7.2): granted it, it writes until its delay has passed, then hands over in its turn. An old process whose
+  signal comes later than the announcement may have claimed by then. It goes on: granted the lock before its own delay
+  has passed, it writes until then and hands over in its turn; else it abandons the preparation (the successor's step
+  5).
 - **A follower behind the writer's stream** catches up by step 4's wait; one still behind after it starts by 7.3,
   its events window emptied. So does one whose stream dropped and whose writer's address no longer answers: its
   following, waiting on a connection, ends at step 4's stop (7.5).
@@ -1541,8 +1588,50 @@ follower tries the lock every second and starts with a catch-up round. In partic
   answering, its fetches not chaining) is left out of the readiness 2 s after the claim; each starts by 7.3 (by 7.1
   with no `deployments` row, 7.7), and the others still take over prepared. With `handover_wait_ms` below about 3 s, a
   deployment that cannot be prepared can still leave the successor not ready.
-- **No claim**: when no follower claims within 1 s of the announcement, the writer stops then (step 3), and the takeover
-  is 7.2's.
+- **No claim**: when no follower claims within 1 s of the announcement, every follower leaving included, the writer
+  stops then (step 3), and the takeover is 7.2's.
+
+### 7.9 The sources of the state and of the configuration
+
+A deployment goes by the routers, BrokerFactories and FlipStrategyFactories that its **state** lists
+(`BookState.sources`, STATE.md 2); the configuration (CONFIG.md 3.4) says what the lists are to become. The writer
+compares the two once, when it holds the lock and starts the deployment's pipeline (7.2 step 4). When they are equal it
+reads nothing. Otherwise it asks one batch, at the agreed head (3.3 step 1), or at the cursor when that is higher,
+pinned by its hash and agreed as any read:
+
+| Entry | Asked | Then |
+| --- | --- | --- |
+| one whose address the state does not list | `eth_getCode` | without code it is added; with code it is refused |
+| one that is to become a current one (CONFIG.md 5) | a router's `book()`, the book, and `weth()`, the present current router's if there is one; a BrokerFactory's `book()`; a FlipStrategyFactory's `brokerFactory()`, the one it is listed with | when one answers otherwise, or not at all, having no code, the lists keep the order the state has, the added addresses in front, and the log says so |
+
+An entry is an address in its list, a FlipStrategyFactory's with its BrokerFactory.
+
+**What is refused** stays out, and the chain runs on without it. The log names it with the reason, and
+`olobook_sources_missing` (9) counts it:
+
+- an address that the state does not list and that has code: CONFIG.md 5.1 says what to do in its place;
+- one that the state lists otherwise, as another kind of contract or, a FlipStrategyFactory, with another BrokerFactory:
+  its entry in the state stays;
+- a FlipStrategyFactory whose BrokerFactory is refused.
+
+**The lists** become the entries that the state has and the configuration does not, in the state's order, then the
+configured ones in the configuration's, without a refused one. An entry no longer configured stays, since only a replay
+can take one out. A list that was empty has no current one to keep: the last of the addresses then added to it is its
+current one at once, before it is deployed.
+
+**Why no replay is needed.** A contract keeps its code, so one without code at a block is not deployed yet: up to that
+block it has logged nothing and called nothing, the book included. The lists only decide what becomes of an address that
+logged or called the book, so a replay with this one listed from the start reads the same logs with the same answers. It
+gives the same state, rows and hashes, but for `sources` itself, and the full hash is the replay's from the block that
+adds the address on.
+
+**The block that changes the lists.** The pipeline fetches every block by the new lists, and sets them with the next
+block it applies whenever the state's differ: with the first, and again after a rollback of that one. They are the first
+change of the block (EVENTS.md 8, "The sources"), and its message carries them (`sources`, API.md 4.3). Every holder of
+the state takes them from there: a follower and a client go by the state's lists, not by a configuration of their own.
+
+**A planned handover's successor** (7.8) asks once it has the lock. When the lists change, every block it prepared is
+fetched again.
 
 ## 8. Snapshot export
 
@@ -1573,10 +1662,12 @@ none again, below), `olobook_rpc_disagreements_total`, `olobook_reorgs_total`, `
 the row written, or a start under it, until the first round that agrees for an `rpc_unavailable` pause, whoever lifted
 its row (an operator's `unpause` while the providers are still down leaves the gauge and the published view paused until
 that round, 7.4), or, for another reason's, until the start that follows its end (an operator's `unpause` or
-`resync-chain`, or 7.3's own lift of `config_changed`); else 0), `olobook_balance_reads_pending`,
+`resync-chain`); else 0), `olobook_sources_missing` (the configured routers and factories that are refused, 7.9),
+`olobook_balance_reads_pending`,
 `olobook_tokens_pending` (the tokens whose metadata is not read yet, 5.3, after each commit and rollback),
 `olobook_stream_subscribers`, `olobook_snapshot_age_seconds`, `olobook_anomalies_total{kind}`,
-`olobook_reconcile_total{account,outcome}` (5.4; `account` is `clone` or `router`, never an address),
+`olobook_reconcile_total{account,outcome}` (5.4; `account` is `clone` or `router`, whichever of them, never an
+address),
 `olobook_attribution_unknown_total{kind}` (`kind`: `transfer`, a `broker_transfers` row with `attributed = false`;
 `router_take`, a take with `flows_known = false`), `olobook_command_running{command}` (0 or 1; `drop-history-month`
 without `chain`), `olobook_resync_remaining_rows` (rows a resync has still to delete, step 3),
@@ -1601,9 +1692,10 @@ its handshake's answer, `101` once upgraded or its refusal (API.md 4.3); the str
 from the followers': a process that takes over keeps its `role="follower"` series, frozen at their last counts, beside
 its `role="writer"` ones until it ends. These series are not exported at 0 (below): their label sets come from the
 requests, so a label set's first request in a process is not seen by `increase()`. Alerts: any `mismatch`; an unknown
-rate above its baseline (VERIFICATION.md 4); a command that fails; a command queued for more than 5 minutes. Logs are
-JSON lines with `chain`, `block`, `epoch` and, for every pause and alert, the reason and position; every command's
-claim, resumption and end is logged with its `id`, `command`, `requested_by` and the writer's epoch.
+rate above its baseline (VERIFICATION.md 4); a command that fails; a command queued for more than 5 minutes;
+`olobook_sources_missing` above 0: a configured address was refused, which the log names, and the chain runs on without
+it (7.9). Logs are JSON lines with `chain`, `block`, `epoch` and, for every pause and alert, the reason and position;
+every command's claim, resumption and end is logged with its `id`, `command`, `requested_by` and the writer's epoch.
 
 **Series at 0 from the start.** Each process's series are its own: each process is scraped on its own and every series
 labelled with the process, so two processes never fill one series, and a series starts at its first scrape. A counter's
@@ -1622,14 +1714,14 @@ keep a provider-quarantine alert firing, until that follower restarts. Each depl
 
 - `olobook_reorgs_total`, `olobook_rpc_disagreements_total`, and the histograms `olobook_reorg_depth`,
   `olobook_batch_seconds` and `olobook_head_to_api_seconds`; `olobook_logs_bloom_misses_total` when the chain sets
-  `live.logs_bloom`; `olobook_push_inconsistencies_total{reason}`, each reason, when it sets `live.push_empty_blocks`;
+  `live.logs_bloom`;
 - for each of these label values: `olobook_phase_seconds{phase}`; `olobook_anomalies_total{kind}`, each kind of the
   core's (SCHEMA.md 4.6); `olobook_reconcile_total{account,outcome}`, `outcome` `ok`, `mismatch`, `skipped_unread`,
   `skipped_unknown` or `skipped_unexpected` (5.4); `olobook_attribution_unknown_total{kind}`;
   `olobook_live_handovers_total{reason}`; `olobook_takeovers_total{path}`; `olobook_live_blocks_total{reason}`,
   `fetched`, `prepared` and `pushed`;
 - per provider of `rpc_http`: `olobook_rpc_requests_total{provider,method,result}`, for each method the service calls
-  over HTTP (`eth_blockNumber`, `eth_call`, `eth_chainId`, `eth_getBlockByNumber`, `eth_getLogs`,
+  over HTTP (`eth_blockNumber`, `eth_call`, `eth_chainId`, `eth_getBlockByNumber`, `eth_getCode`, `eth_getLogs`,
   `eth_getTransactionByHash`, `eth_getTransactionReceipt`) and `result` `ok`, `error` or `not_found`;
   `olobook_rpc_batch_fallbacks_total{provider,reason}`, `reason` `refused` or `waiting`;
   `olobook_fetch_hedges_total{provider,trigger,outcome}`, `trigger` `not_found` or `time`, `outcome` `used`,
@@ -1686,6 +1778,10 @@ planned handover), and a deployment's step with its `chain` and `block`:
   following took to stop (`stopped_ms`); `loaded`, whether the held state was kept; `started`, `live` with the inputs
   taken or `catch_up`; `published`, its first published block, with its `olobook_head_to_api_seconds` when it has one.
 
+**A stop's logs.** A process logs its stop (7.6) at `info`: `leaving`, at its first signal, with its `stop_delay_ms`
+(not when that is 0); `shutting down`, once the delay has passed and the stop begins; `stopping at once`, at a second
+signal.
+
 `olobook_head_to_api_seconds` is how long a new block takes to reach the API, measured by the writer on its own clock
 for each block it applies while `live`: from the moment it first learns that the chain's head has reached the block's
 number to the moment the block is published (6.3), which is when the API's published view moves to it. A block number
@@ -1709,28 +1805,27 @@ or not at all, in `olobook_head_to_api_seconds`, `olobook_phase_seconds{phase="f
 | `olobook_phase_seconds` | histogram | `phase`: `fetch`, `apply`, `reads`, `commit`, `publish` | each live commit's parts (10.6): `fetch`, from its last block's first head (above) to that block's input accepted; `apply`, the blocks in memory; `reads`, the reads of 5; `commit`, the transaction; `publish`, the messages and the view |
 | `olobook_chain_finalized_block` | gauge | | the latest agreed `Fz` (3.4), beside `olobook_finalized_block`, which is `fc` (4.1) |
 | `olobook_writer_queue_blocks` | gauge | | block inputs taken and waiting to be applied (10.2) |
-| `olobook_fetch_hedges_total` | counter | `provider`; `trigger`: `not_found`, `time`; `outcome`: `used`, `abandoned`, `failed`, `outvoted` | each hedged ask of the writer's per-block fetch (10.4, "Hedged asks"; a planned handover's successor counts none of its preparation's, 7.8: it fetches the blocks the writer applies, and the hedged asks are read against the blocks applied, below): the provider asked, what made the read ask it (an ask that lacked the block, or `live.fetch_hedge_ms`; the first of them when both did), and what became of its answer: one of the accepted value's votes, abandoned once a value was accepted without it, failed, or another value (outvoted, 3.3 step 5, or an answer to a read that did not agree) |
+| `olobook_fetch_hedges_total` | counter | `provider`; `trigger`: `not_found`, `time`; `outcome`: `used`, `abandoned`, `failed`, `outvoted` | each hedged ask of the writer's reads in the live mode, the per-block fetch's and the balances' before a commit (10.4, "Hedged asks"; a planned handover's successor counts none of its preparation's, 7.8: it fetches the blocks the writer applies, and the hedged asks are read against the blocks applied, below): the provider asked, what made the read ask it (an ask that lacked the block, or `live.fetch_hedge_ms`; the first of them when both did), and what became of its answer: one of the accepted value's votes, abandoned as the read ended without it (3.3), failed, or another value (outvoted, 3.3 step 5, or an answer to a read that did not agree) |
 | `olobook_ws_connected` | gauge | `provider` | 1 while the provider's WebSocket is connected and subscribed, else 0 (10.3); only for a provider with a WebSocket in `rpc_ws`: one whose entry is `""` has no series |
 | `olobook_ws_reconnects_total` | counter | `provider` | reconnects, silence included (10.3) |
 | `olobook_head_notices_total` | counter | `provider` | `newHeads` notifications received (10.3) |
 | `olobook_head_arrival_seconds` | histogram | `provider` | per block, from its first head from any provider (above) to this provider's notification of it |
-| `olobook_logs_bloom_misses_total` | counter | | each answer of the per-block fetch whose logs read hold an emitter or topic its header's `logsBloom` does not (10.4, "The logs bloom"): the gate is then off for the chain until the process ends; only for a chain that sets `live.logs_bloom` |
-| `olobook_push_inconsistencies_total` | counter | `reason`: `hash`, `fields`, `header`, `logs` | what was inconsistent in the chain's pushed headers (10.4, "Pushed blocks"): no block is then taken from pushes until the process ends, and `logs` pauses the deployment; only for a chain that sets `live.push_empty_blocks` |
+| `olobook_logs_bloom_misses_total` | counter | | each block with a log its header's `logsBloom` does not hold, found when its logs were read, by each answer, and each block the gate excluded that has a log after all, found when it was checked (10.4, "The logs bloom"): the gate is then off for the chain until the process ends, and the second pauses the deployment; only for a chain that sets `live.logs_bloom` |
 
-`reason` of `olobook_live_blocks_total`: `fetched`, a block the live mode fetched on its own (10.4); `prepared`, a
-block a planned handover's successor fetched while it prepared (7.8) and applied from the input it carried over;
-`pushed`, a block taken from its pushed headers, with no request (10.4, "Pushed blocks"). A rollback and a fork found
-by `Fz`'s hash count in `olobook_reorgs_total` and `olobook_reorg_depth`; the per-block fetch's and the rollback
-handler's calls in `olobook_rpc_requests_total`, one per call of a batch (2.5).
+`reason` of `olobook_live_blocks_total`: `pushed`, a block taken with no request, its header pushed and its logs
+excluded by its bloom (10.4); `fetched`, any other the live mode took, its header or its logs read over HTTP;
+`prepared`, a block a planned handover's successor took while it prepared (7.8) and applied from the input it carried
+over. A rollback and a fork found by `Fz`'s hash count in `olobook_reorgs_total` and `olobook_reorg_depth`; the
+per-block fetch's and the rollback handler's calls in `olobook_rpc_requests_total`, one per call of a batch (2.5).
 
 **Alerts of the live mode** (thresholds other than "any" are set by the operators from what production measures): a
 provider's WebSocket not connected for more than 10 minutes (`olobook_ws_connected`); the live mode handing over to
 catch-up repeatedly (`olobook_live_handovers_total`); `olobook_head_to_api_seconds` above its threshold; hedged asks
 (`olobook_fetch_hedges_total`) above a share of the blocks fetched (`olobook_live_blocks_total{reason="fetched"}`): the
-providers asked first are slow or behind; any increase of `olobook_push_inconsistencies_total`: a chain's pushes are not
-what the chain is, and its blocks are read over HTTP until a restart, or, `logs`, its state lacks logs and it is paused;
-any increase of `olobook_logs_bloom_misses_total`: a chain's blooms do not hold its logs, its gate is off until a
-restart, and a block the gate excluded before may have missed a log (10.4, "The logs bloom").
+providers asked first are slow or behind (a commit's balance reads count too, so one block can count more than once, and
+one taken with no request can count); any increase of `olobook_logs_bloom_misses_total`: a chain's blooms do not hold
+its logs, or a contract logs an event the service does not know; its gate is off until a restart, and a block the gate
+excluded before may have missed a log, which a resync alone brings back (10.4, "The logs bloom").
 
 ## 10. The live mode
 
@@ -1774,10 +1869,10 @@ among themselves:
 
 | Instruction | From | Carries | Dropped, unrun, when |
 | --- | --- | --- | --- |
-| apply block `N` | the per-block fetch (10.4) | the **block input**: `N`, its hash, parent hash and time; its logs in position order; the senders it needs (10.4), but no token metadata, which the task reads once it has applied the block in memory (5.3); its reason (9); the `Fz` agreed before its header was taken (4.1) | its parent hash is not the cursor's hash when it is next |
+| apply block `N` | the per-block fetch (10.4) | the **block input**: `N`, its hash, parent hash and time; its logs in position order; the senders it needs (10.4), but no token metadata, which the task reads once it has applied the block in memory (5.3); its reason (9); the `Fz` it rests on (4.1) | its parent hash is not the cursor's hash when it is next |
 | roll back to `Y` | the rollback handler (10.5) | `Y` and its hash | the deployment's hash at `Y` (its journal, or `fc`'s) is not that hash, or the cursor is not above `Y` |
 | pause with `deep_reorg` | the rollback handler (10.5) | `fc` and its hash as the journal had them when the check found another hash on the chain at `fc` | the journal's `fc` or its hash is no longer that |
-| pause with `verify_mismatch` | the check of a pushed block (10.4, "Pushed blocks") | the block and its hash | the deployment's hash at the block (its journal, or `fc`'s) is another, or the cursor is below it |
+| pause with `verify_mismatch` | the check of a block whose logs its bloom excluded (10.4, "The logs bloom") | the block and its hash | the deployment's hash at the block (its journal, or `fc`'s) is another, or the cursor is below it |
 | a command's request | the executor (7.4) | as in catch-up mode (`Control`) | never |
 
 - **Order.** Block inputs are applied in block order only: the next one applied is always the cursor + 1. Inputs of
@@ -1795,86 +1890,106 @@ among themselves:
 
 - **Connections.** Each provider with a WebSocket (`rpc_ws`, CONFIG.md 3.4) has one connection. At each connect, its
   `eth_chainId` is checked (3.2) and `eth_subscribe("newHeads")` is sent; the hash each notification gives is kept per
-  provider and number, for the 256 most recent numbers (a fork deeper than that is found by the next block, whose
-  header does not chain, 10.5), with the header it came in. A connection is up once its subscription is answered: one
-  whose `eth_subscribe` is refused is closed, as is one silent for `live.ws_silence_ms`, or whose `eth_subscribe` goes
-  unanswered that long, and a closed connection is reconnected after the backoff of 2.5, which starts over only after a
-  connection was up. Its state is `olobook_ws_connected` (9).
-- **The known head.** The highest number any provider's notification names is the known head `h`. At each entry into
-  the live mode, a known head more than `live.max_lag_blocks` above the head the round that handed over agreed on
-  (10.1), or above the cursor at a planned handover's entry (7.8), is set back to that head, and the first
-  notifications above it are forgotten: a number one provider named in error hands the live mode back once, not at
+  provider and number, for the 256 most recent numbers (a fork deeper than that is found by the next block, whose header
+  does not chain, 10.5), and the headers of those that stand (10.4, "Pushed headers"). A connection is up once its
+  subscription is answered: one whose `eth_subscribe` is refused is closed, as is one silent for `live.ws_silence_ms`,
+  or whose `eth_subscribe` goes unanswered that long, and a closed connection is reconnected after the backoff of 2.5,
+  which starts over only after a connection was up. Its state is `olobook_ws_connected` (9).
+- **The known head.** A provider's head is the number its latest notification names, while its connection is up, and the
+  highest of the providers' heads is the known head `h`. It is taken anew at each notification, so it falls once they
+  have all moved to a lower head, as after a reorg to a shorter branch: no provider then has a block above it, which is
+  none to take, and a fetch of one that fails says nothing. At each entry into the live mode, a known head more than
+  `live.max_lag_blocks` above the head the round that handed over agreed on (10.1), or above the cursor at a planned
+  handover's entry (7.8), is set back to that head, and the providers' heads that far above it, with the first
+  notifications above it, are forgotten: a number one provider named in error hands the live mode back once, not at
   every entry. The first notification of a number from any provider starts that block's clock for
-  `olobook_head_to_api_seconds` (9), and the 4,096 most recent first notifications are kept, so a block a reorg
-  replaced keeps its number's.
+  `olobook_head_to_api_seconds` (9), and the 4,096 most recent first notifications are kept, so a block a reorg replaced
+  keeps its number's.
 - **Blocks to take.** Every block from the cursor + 1 to `h` that is not taken or being taken is fetched on its own
   (10.4), at once. A head more than one above the one before it leaves a **gap**: the blocks between, whose headers no
   notification gave, are fetched on their own too, and their headers MUST chain (10.4).
 - **Hints.** A notification for a number at or below the cursor whose hash is not the deployment's at that number
-  (the journal) is a hint for the rollback handler (10.5), from whichever provider it comes.
-- **No WebSocket.** While no provider's WebSocket is connected (or none is configured), the trigger reads the latest
-  header, `eth_getBlockByNumber("latest", false)`, of the first `T` healthy providers every `fetch.poll_ms`; the lowest
-  number among them is a head as above (3.3 step 1), and each provider's hash is compared as a notification's is.
-  The head poll's answers are checked as a round's head read is (3.2: `max_head_age_secs`, and `max_head_lag_blocks`
-  among them); one that failed or was quarantined gives way to the next healthy provider (3.3 step 4), as in the live
-  mode's read of `Fz` (3.4).
-- A notification is data in one case, a block that cannot hold the deployment's logs, on a chain that sets
-  `live.push_empty_blocks` (10.4, "Pushed blocks"). In every other, a block's header and input are the per-block fetch's
-  (10.4): a notification's hash only lets the per-block fetch read the logs in the same round trip as the header (10.4
-  step 1), its `logsBloom` only says whether to ask for them in that round trip (10.4, "The logs bloom"), and its number
-  only says which providers the per-block fetch may also ask (10.4, "Hedged asks").
+  (the journal) is a hint for the rollback handler (10.5), from whichever provider it comes, once for each provider that
+  names the hash: after a reorg at the head they name the new block one after another, and the check the first one
+  brings may still find the others' HTTP sides on the block it replaced.
+- **No WebSocket.** While no provider has a head as above, none being connected (or configured) or none having named one
+  since it was, the trigger reads the latest header, `eth_getBlockByNumber("latest", false)`, of the first `T` healthy
+  providers every `fetch.poll_ms`; the lowest number among them is the known head (3.3 step 1), and each provider's hash
+  is compared as a notification's is. A head that came after the last such read and before a subscription was answered,
+  which no notification names, is thus found by the next one; a notification ends a read in flight, which it makes
+  needless. The head poll's answers are held against each other (3.2: `max_head_lag_blocks`); one that failed or was
+  quarantined gives way to the next healthy provider (3.3 step 4), as in the live mode's read of `Fz` (3.4).
+- A notification gives a block's header when it is proven and `T` providers sent it alike (10.4, "Pushed headers"), and
+  it says which providers have the block, which are the ones asked for the rest (10.4, "Hedged asks"). Nothing else is
+  taken from it.
 
 ### 10.4 The per-block fetch
 
-One component reads one block on its own, by HTTP, for every part that needs a block: the live mode, for each block, and
-a planned handover's successor, for each block it prepares (7.8). Its input is a block number `N`, the hash expected for
-`N`'s parent (the deployment's at `N − 1`, or that of the block `N − 1` taken and not yet applied), and, when a provider
-has named one, a hash `h` for `N`: the first provider's in list order to name one, with the `logsBloom` its
-notification gave, if any. In the live mode, a provider that named a hash for `N` itself is asked with its own as `h`
-("Hedged asks"), and its own bloom.
+One component takes one block on its own for every part that needs a block: the live mode, for each block, and a planned
+handover's successor, for each block it prepares (7.8). Its input is a block number `N`, the hash expected for `N`'s
+parent, when it is known (the deployment's at `N − 1`, or that of the block `N − 1` taken and not yet applied), and the
+clones and strategies registered before `N`. It has three steps:
 
-Each provider asked answers in at most three round trips, each one batch, or as many sent at once as 2.5 says when it
-holds more than 100 calls (a block with logs of more than 100 transactions): one for a block with no log, two for a
-block with logs, three for a block whose new clones or strategies log in transactions the first logs did not name
-(step 2); one more in each case when no `h` is known, or the header's hash is not `h` (step 1):
-
-1. **Header and logs.** `eth_getBlockByNumber(N, false)`, and, when `h` is known, in the same batch, the block's logs
-   by that hash: `eth_getLogs({ blockHash: h, address: [book, router, brokerFactory, flipFactory, every clone and
-   strategy registered before N] })`, with no topics (an address list longer than 1,000 is split as in 2.3). When `h`
-   is not known, or the header's hash is not `h`, the logs are read by the header's hash, in another request. A
+1. **Header.** The one `T` healthy providers pushed alike ("Pushed headers", below), with no request; otherwise the
+   agreed answer to `eth_getBlockByNumber(N, false)`. Its parent hash MUST be the expected one, when that is known: a
+   pushed header with another is not taken, and the block's is read over HTTP; when that one has another too, the block
+   is not taken, and the rollback handler checks the chain from it (10.5).
+2. **Logs.** Unless the header's bloom rules them out ("The logs bloom", below), the block's logs by the header's hash
+   `h`: `eth_getLogs({ blockHash: h, address: [book, every router, every BrokerFactory, every FlipStrategyFactory, every
+   clone and strategy registered before N] })`, with no topics (an address list longer than 1,000 is split as in 2.3). A
    factory's logs are kept only when Q1 matches them (topic 0 `BrokerCreated` or `StrategyCreated`): a factory may log
    other events, which the core would record as anomalies. When the kept logs create clones or strategies (EVENTS.md
    2.1), the same provider is asked, by the same hash and in the next batch, for the logs of the new addresses: they
-   hold the new contracts' logs from before their creation log in the creating transaction, and every later call to
-   them in the block.
-2. **Receipts.** `eth_getTransactionReceipt` of every transaction with a log from step 1, in the batch after the
-   header and logs; with a creation, that is the batch of the new addresses' logs, and a transaction that only those
-   logs name has its receipt read in one more batch. Each receipt's `blockHash` MUST be the header's hash, else the
-   answer is failed. From each receipt are taken the logs that Q3 or
-   Q4 match: topic 0 `Transfer` and topic 2 `book`, or topic 0 `Transfer` and topic 1 `book`, with any number of
-   topics after those, which is how `eth_getLogs` matches topics by position (a four-topic ERC-721 `Transfer` matches
-   here as it does there, and EVENTS.md 3.6 drops it later). A receipt holds every log of its transaction, so these
-   are exactly the `Transfer`s Q3 and Q4 return for it. The receipt's `from` is the transaction's sender, kept for
-   each transaction whose logs hold a `Take` whose taker is `router` (EVENTS.md 7.1). A block whose step 1 kept no
-   log has no step 2: it is empty.
+   hold the new contracts' logs from before their creation log in the creating transaction, and every later call to them
+   in the block.
+3. **Receipts.** `eth_getTransactionReceipt` of every transaction with a log from step 2, in the batch after its logs;
+   with a creation, that is the batch of the new addresses' logs, and a transaction that only those logs name has its
+   receipt read in one more batch. Each receipt's `blockHash` MUST be `h`, else the answer is failed. From each receipt
+   are taken the logs that Q3 or Q4 match: topic 0 `Transfer` and topic 2 `book`, or topic 0 `Transfer` and topic 1
+   `book`, with any number of topics after those, which is how `eth_getLogs` matches topics by position (a four-topic
+   ERC-721 `Transfer` matches here as it does there, and EVENTS.md 3.6 drops it later). A receipt holds every log of its
+   transaction, so these are exactly the `Transfer`s Q3 and Q4 return for it. The receipt's `from` is the transaction's
+   sender, kept for each transaction with a router take without an event (EVENTS.md 7.1). A block
+   whose step 2 kept no log has no step 3: it is empty.
 
-A provider that refuses the logs of step 1 as too big is read by the receipts of all the block's transactions, checked
-as 2.3 says ("A block refused as too big"), in two more round trips: the logs of both steps, the creations and the
-senders are taken from them by the same rules, so the answer is the one the logs give.
+A provider that refuses the logs of step 2 as too big is read by the receipts of all the block's transactions, checked
+as 2.3 says ("A block refused as too big"), in two round trips: the logs of both steps, the creations and the senders
+are taken from them by the same rules, so the answer is the one the logs give.
 
-The provider's **answer** is the header, the logs of both steps and the senders, normalized as "One block fetched on
-its own" (3.5). The block is agreed as any read (3.3 steps 2 to 6): the first `T` healthy providers asked at once, the
-next ones when an answer fails or differs; in the live mode, also a provider that has named the block when an ask
-lacks it or is slow ("Hedged asks", below). Then:
+Steps 2 and 3 are one read: a provider's **answer** is the logs of both and the senders, normalized as "One block's
+logs" (3.5). It and the header over HTTP are agreed as any read (3.3 steps 2 to 6), with hedged asks. Everything of a
+block thus rests on one hash that `T` providers gave. A block with no log costs one round trip per provider asked, one
+with logs two, and one with a creation at most three; a header read over HTTP adds one; a block whose header was pushed
+and whose logs its bloom rules out costs no request. A block that registers a token takes one round trip more before its
+commit, the metadata's, which the task reads once it has applied the block (5.3). For any block, this fetch and a
+catch-up round yield the same applied input (2.3) and therefore the same state hashes (ACCEPTANCE.md 6, L2).
 
-- **Chaining.** The agreed header's parent hash MUST be the expected one. Otherwise the block is not taken, and the
-  rollback handler checks the chain from it (10.5).
+- **Pushed headers.** A notification says what its provider's head was when it came, not what the chain has at that
+  number now. After a reorg a node may name its new head alone, not the new branch's blocks below it, so a push of a
+  block the reorg replaced is not always followed by one of the block that replaced it. A provider's pushes therefore
+  **stand** as one chain only: its latest, and those below it as far as each is the parent of the one above it.
+  - A push ends every one of its provider's before it that it does not rest on: those at its number or above, and all of
+    them when the one below it is not its parent, or never came (a gap).
+  - The end of a provider's connection (10.3) ends all of its pushes: what it would have named since is not known.
+  - A rollback to `Y`, in either mode (4.3 step 5), ends every provider's pushes above `Y`: `T` providers said over HTTP
+    that the chain has other blocks there, and a provider may be about to name them.
+
+  A header is taken from the pushes that stand and are **proven**: the Keccak-256 of the RLP of its fields, in
+  Ethereum's header order, is the hash it states, so each field, its `logsBloom` included, is the block's. One that
+  lacks a field, or whose field does not decode, is not proven. The header is `N`'s as soon as the pushes of `T` healthy
+  providers give the same one for `N`. The others are waited for until 250 ms after the first, while `T` can still be
+  alike: only a healthy provider that is connected, and whose latest push is below `N`, may still push it, so one that
+  is quarantined, whose connection is down or that has moved past `N` holds no block. Then, and at once for a number
+  with no such push (a gap, or a head read over HTTP, 10.3), the header is read over HTTP. So it is when the pushed one
+  does not rest on the expected parent: either the deployment's block or the pushes are of a branch the chain has left,
+  and only the chain says which. With `live.push_headers` off (CONFIG.md 3.4), it always is.
 - **Hedged asks.** A provider asked for a block that another provider named first may not have it yet. It may say so
-  (2.5, "Not found"), or hold the request until its backend has the block, which looks like a slow answer. In the live
-  mode (the blocks to take, 10.3, and a planned handover's successor's, 7.8), the read does not wait on it while another
-  provider has the block. A provider **has named** `N` when its own notifications (10.3: its `newHeads`, or a head
-  poll's header from it) named `N` or a higher number. While no hash has `T` votes, the read asks one more healthy
-  provider that has named `N` and was not asked yet, the first in list order, without waiting for the asks in flight:
+  (2.5, "Not found"), or hold the request until its backend has the block, which looks like a slow answer. A provider
+  **has named** `N` when its own notifications (10.3: its `newHeads`, or a head poll's header from it) named `N` or a
+  higher number. So the first `T` healthy providers that have named `N`, in list order, are asked at once, and one that
+  has not only while fewer than `T` have. And the read does not wait on an ask while another provider has the block:
+  while no hash has `T` votes, it asks one more healthy provider that has named `N` and was not asked yet, the first in
+  list order, without waiting for the asks in flight:
   - at once, when an ask in flight answers that its provider lacks the block (2.5, "Not found"); that provider's own
     retries go on beside it;
   - when `live.fetch_hedge_ms` (CONFIG.md 3.4; 0 turns this trigger off) have passed since the read's last ask, a
@@ -1882,90 +1997,73 @@ lacks it or is slow ("Hedged asks", below). Then:
 
   A trigger that finds no such provider is kept: the next healthy provider to name `N` or a higher number is asked as it
   does. Answers are agreed as in 3.3: each provider asked once per read, `T` votes from distinct providers, the outvoted
-  quarantined (3.3 step 5). Once a value is accepted, the asks still in flight are **abandoned**: no further batch of
-  theirs is sent, and none counts, neither as a vote, nor as a failed answer (3.2), nor as outvoted. A read goes by 3.6
-  only once no ask is in flight and the list is exhausted. Each provider's answer keeps the round trips above; each
-  hedged ask of the writer is counted in `olobook_fetch_hedges_total` (9). The first providers asked are still the first
-  `T` healthy ones in list order, the order of priority (CONFIG.md 3.4): a provider is not asked before them because it
-  named the block first.
+  quarantined (3.3 step 5). Once the read has ended, with a value or with none (3.3, "Hedged asks"), the asks still in
+  flight are **abandoned**: no further batch of theirs is sent, and none counts, neither as a vote, nor as a failed
+  answer (3.2), nor as outvoted. Each hedged ask of the writer is counted in `olobook_fetch_hedges_total` (9).
+
+  The balances read before a commit of the live mode (5.1 step 3) are asked by the same rules, `N` the batch's last
+  block, whose hash pins them. An ask says that its provider lacks the block by a not-found error (2.5), which that
+  provider's own retries go on with after their backoff.
+- **A block replaced meanwhile.** A reorg between steps 1 and 2 can leave the providers without the block `h`, and step
+  2 with no answer. The header of `N` is then read over HTTP: when it is another block's, the block is taken from it,
+  from step 1's check of its parent on; when it is still `h`'s, the failure of step 2 stands, and when it cannot be
+  read, that read's does (3.6): providers that part on the header are on two branches, which passes, and are not too
+  few.
 - **Discovery in flight.** Blocks are read concurrently, so a block can be read before the creations of a block below
   it are known. A block input is taken only when its logs were read with every clone and strategy registered by the
   blocks below it; one read without some of them is read again, from step 1, with the full list.
 - **The logs bloom.** With `live.logs_bloom` (CONFIG.md 3.4; off by default, set per chain once its headers' blooms
-  are known to hold every log's emitter), the logs of step 1 are asked for only when the block may hold them. A block's
-  `logsBloom`, which its hash commits to, holds the emitter and the topics of each of its logs, so a bloom that holds
-  none of step 1's addresses (the book, the router, the factories, every clone and strategy registered below `N`)
-  rules out every log step 1 would read, and with them step 1's creations and step 2. Each provider asked goes by the
-  bloom of the header it answered by number: when it holds none of them, its answer is the header with no log and the
-  logs are not asked for; else they are read as above. The bloom its notification gave (10.3) is a hint only: when it
-  holds none of them, step 1's first batch is the header alone, and when the header's own bloom may hold one, the
-  logs are read by the header's hash in another request, one round trip more. A header with no `logsBloom` that
-  decodes has its logs read. The bloom is part of the answer (3.5), so a block is taken without its logs only when `T`
-  providers answered the same bloom: a provider whose bloom differs disagrees, and the next is asked (3.3). A clone
-  created in the block puts its factory's log, and so the factory, in the bloom: such a block is read as above, the
-  new addresses' logs included. Each block whose logs are read is checked: every emitter and topic of step 1's logs
-  MUST be in the bloom of the header the provider answered. One that is not turns the gate off for the chain for the
-  rest of the process, logged at `error` and counted (`olobook_logs_bloom_misses_total`, 9); the logs read stand. Such
-  a bloom may have excluded an earlier block whose logs it left out too, so the operators verify the chain (`verify`,
-  7.4) and resync it when that finds differences, and set the key again only once the cause is known. The
-  gate is the writer's: a planned handover's successor reads every block's logs (7.8). A read takes the gate as it is
-  when the read starts, for every provider it asks.
-- **Pushed blocks.** With `live.push_empty_blocks` (CONFIG.md 3.4; off by default, needs `live.logs_bloom`), the live
-  mode takes block `N` from its `newHeads` notifications, with no request, when all of these hold, and reads it as
-  above when one does not:
-  - at least `T` healthy providers pushed its header alike, and no healthy one named another hash for `N`. A pushed
-    header counts only when it is **proven**: the Keccak-256 of the RLP of its fields, in Ethereum's header order, is
-    the hash it states, so each field, its `logsBloom` included, is the block's. One that lacks a field, or whose
-    field does not decode, never counts;
-  - its parent hash is the hash of block `N − 1` as the deployment has it or has taken it;
-  - its bloom holds none of step 1's addresses, and the gate of the logs bloom is on.
+  are known to hold every log's emitter and topics), the logs of step 2 are asked for only when the block may hold them.
+  A block's `logsBloom`, which its hash commits to, holds the emitter and the topics of each of its logs. So the block
+  has no log of a kind of contract when its bloom holds no address of that kind, or none of the events that the kind
+  logs, by their topic 0 (EVENTS.md 3). When that is so of every kind step 2 reads (the book; the routers, the
+  BrokerFactories and the FlipStrategyFactories listed; the clones and the strategies registered below `N`), the bloom
+  rules out every log step 2 would read, and with them its creations and step 3. Each kind goes with its own events
+  only: of the events of all kinds together, a full bloom nearly always seems to hold one. The bloom is the header's
+  only when the header is proven, pushed or read over HTTP; without it the logs are read. A clone created in the block
+  puts its factory and `BrokerCreated` in the bloom: such a block is read as above, the new addresses' logs included.
+  The contracts log no other event (2.3); the second check below, which asks with no topics, would show one.
 
-  Its input is the header with no log. A block whose first push's bloom may hold one of the addresses is read at once.
-  One it rules out waits for the other pushes, until 50 ms after the first: only while block `N − 1` had `T` proven
-  pushes within as long, so that while a provider pushes late or not at all, no block waits. One block in 100 taken so
-  is also read over HTTP, its logs whatever its bloom, 2 s later, delaying nothing.
+  Whether the gate loses no log is checked as it runs, in two ways. Every emitter and topic of step 2's logs MUST be in
+  the bloom of the block's header. And one in 1,000 of the blocks taken with no request has its logs read all the same,
+  2 s later, delaying nothing. A log that either finds turns the gate off for the chain for the rest of the process,
+  logged at `error` and counted (`olobook_logs_bloom_misses_total`, 9); the logs read stand. One of the first check is a
+  log that its block's bloom leaves out. One of the second is a log the state lacks, so the deployment pauses with
+  `verify_mismatch` (6.4, 10.2), and has one of two causes: the chain's blooms leave logs out, or the contract logs an
+  event that EVENTS.md 3 does not have. The line logged names its emitter and its topic 0, which tell the two apart.
 
-  These are **inconsistent** (a reorg, providers naming different hashes at one number, is not): a pushed header whose
-  fields give another hash than it states (`hash`); two providers' headers of one hash with another parent, time or
-  bloom (`fields`); a block read over HTTP after it was taken, on the same hash, with another parent or time
-  (`header`) or with logs (`logs`). Any of them is logged at `error` and counted (`olobook_push_inconsistencies_total`,
-  9), and no block is taken from pushes on the chain any more until the process restarts. `logs` also turns the gate
-  of the logs bloom off and pauses the deployment with `verify_mismatch` (6.4, 10.2): its bloom, which its hash commits
-  to, rules out logs the block has, so the state lacks them, and any block excluded before may lack its own. Reading
-  that block again would not find the others, so the deployment is an operator's, to resync (7.4).
+  After either check, any block the gate excluded before may lack its logs, and reading the one block found again would
+  not find the others. `verify` (7.4) does not show whether one does: it compares the book alone (STATE.md 9.2), not what
+  a router, a clone or a strategy logged. So the operators set `live.logs_bloom` off until the cause is known, and
+  rebuild the deployment with `resync-chain` (7.4): `--from-start`, or from a snapshot of a block before the first one
+  the gate may have excluded wrongly, since a later snapshot lacks the same logs. The gate is the writer's: a planned
+  handover's successor reads every block's logs (7.8).
 - **Token metadata** of the tokens the block registers is read at the block's hash (5.3) once the task has applied it
   in memory (6.1 step 3), for 1 s at most, and is not part of its input (10.2): the core's registration says which
   tokens need it.
-- A block's agreed answer is its input: an "apply block `N`" instruction (10.2).
-
-A block with no log thus costs one round trip per provider asked, one with logs two, and one with a creation at most
-three (each one more without `h`); a hedged ask adds one provider's round trips, and only when it is made. With the
-logs bloom, a block whose bloom rules its logs out costs one call per provider asked, the header, and no round trip
-more without `h`; a pushed block costs none. A block that registers a token takes one round trip more before its
-commit, the metadata's, which the task reads once it has applied the block (5.3). For any block, this fetch, its pushes
-and a catch-up round yield the same applied input (2.3) and therefore the same state hashes (ACCEPTANCE.md 6, L2).
-Every provider's HTTP is still asked while blocks are taken from pushes: by the timer of `Fz` (3.4), whose failed reads
-quarantine a provider whose HTTP fails while it still pushes (3.2). A quarantined provider's pushes do not count.
+- A block's header and agreed answer are its input: an "apply block `N`" instruction (10.2).
 
 ### 10.5 The rollback handler
 
 It runs beside the task and finds forks; the task only runs the rollbacks it sends.
 
-- **Triggers**: a header of the per-block fetch that does not chain (10.4); a hint of the head trigger (10.3); and
+- **Triggers**: a block's header that does not chain (10.4); a hint of the head trigger (10.3); and
   `Fz`'s hash compared at a move (3.4).
 - **Check.** One batch per provider asked: the headers, by number, of the cursor block and the 15 blocks below it (none
-  at or below `fc`), agreed as one read (3.3; normalized as "Headers of several blocks", 3.5). Only a header whose hash
-  is not the deployment's at its number (its journal) is evidence of a fork; a number the chain has no header for (a
-  provider a block or two behind) is none. From the cursor down, the first header that is the deployment's is the
-  fork point `Y` when a header above it was evidence. When none of the 16 is, the next 16 below are read, down to
-  `fc + 1`; when none above `fc` is and a header was evidence, the chain's hash at `fc` is compared with
-  `chain_cursor.finalized_hash` as in 4.3 step 1: equal, `Y = fc`; different, 4.4. When there is no tail block to read
-  (the cursor is `fc`), the chain's hash at `fc` is compared with `chain_cursor.finalized_hash` at once: different,
-  4.4; equal, nothing rolls back. A chain's hash at `fc` that the providers agree is none (the chain no longer reaches
-  `fc`) is too few answers, not 4.4. A check whose reads fail goes by 3.6 (a read of headers at or below the latest
-  `Fz`, or of `fc`'s, touches a finalized block; too few answers pause with `rpc_unavailable`) and is run again after
-  the backoff of 2.5. A provider that has not taken the new branch yet when the check reads (it still has the block
-  just replaced, or not yet the new one) is outvoted on unfinalized blocks: a failed answer (3.3 step 5).
+  at or below `fc`), agreed as one read (3.3; normalized as "Headers of several blocks", 3.5). The blocks above the
+  latest `Fz` and those at or below it are never in one read, so a disagreement about the head, which a reorg makes, is
+  not taken for one about a finalized block (3.6): while `Fz` is above `fc`, a batch ends above `Fz`, and the next one
+  starts at it. Only a header whose hash is not the deployment's at its number (its journal) is evidence of a fork; a
+  number the chain has no header for (a provider a block or two behind) is none. From the cursor down, the first header
+  that is the deployment's is the fork point `Y` when a header above it was evidence. When none of the batch is, the
+  next one below is read, down to `fc + 1`; when none above `fc` is and a header was evidence, the chain's hash at `fc`
+  is compared with `chain_cursor.finalized_hash` as in 4.3 step 1: equal, `Y = fc`; different, 4.4. When there is no
+  tail block to read (the cursor is `fc`), the chain's hash at `fc` is compared with `chain_cursor.finalized_hash` at
+  once: different, 4.4; equal, nothing rolls back. A chain's hash at `fc` that the providers agree is none (the chain no
+  longer reaches `fc`) is too few answers, not 4.4. A check whose reads fail goes by 3.6 (a read of headers at or below
+  the latest `Fz`, or of `fc`'s, touches a finalized block; too few answers pause with `rpc_unavailable`) and is run
+  again after the backoff of 2.5. A provider that has not taken the new branch yet when the check reads (it still has
+  the block just replaced, or not yet the new one) is outvoted on unfinalized blocks: a failed answer (3.3 step 5).
 - **No fork.** When every header read is the deployment's or missing, the trigger was one provider's alone (its own
   fork, a stale head, a provider behind): nothing rolls back. A chain that did grow shorter is found by the next
   block's fetch, whose header does not chain (10.4).

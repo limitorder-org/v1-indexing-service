@@ -8,7 +8,7 @@ use olobook_core::state::encoding::{Decode, decode};
 use olobook_core::state::tables::{RowWrite, Table};
 use sqlx::PgConnection;
 
-use super::{accounts, batch, book, brokers, markets, pairs, pool_orders};
+use super::{accounts, batch, book, brokers, markets, pairs, pool_orders, sources};
 use crate::store::StoreError;
 
 /// Writes the batch's state rows: every table's upserts, parents first, then every table's deletes, children first,
@@ -54,12 +54,7 @@ async fn write_table(
     keys: &[&[u8]],
 ) -> Result<(), StoreError> {
     match table {
-        Table::BookSettings => {
-            for row in rows {
-                book::upsert_settings(conn, dep, &decode_as(table, row)?).await?;
-            }
-            refuse_deletes(table, keys)
-        }
+        Table::BookSettings => write_settings(conn, dep, rows, keys).await,
         Table::PairDefaults => {
             book::upsert_pairs(conn, dep, &decode_all(table, rows)?).await?;
             book::delete_pairs(conn, dep, &decode_all(table, keys)?).await
@@ -128,11 +123,24 @@ async fn write_table(
             pairs::upsert_bindings(conn, dep, &decode_all(table, rows)?).await?;
             pairs::delete_bindings(conn, dep, &decode_all(table, keys)?).await
         }
+        Table::Sources => {
+            sources::upsert(conn, dep, &decode_all(table, rows)?).await?;
+            sources::delete(conn, dep, &decode_all(table, keys)?).await
+        }
     }
 }
 
 /// `book_settings` has one row, which is never deleted (SYNC.md 7.1).
-fn refuse_deletes(table: Table, keys: &[&[u8]]) -> Result<(), StoreError> {
+async fn write_settings(
+    conn: &mut PgConnection,
+    dep: i16,
+    rows: &[&[u8]],
+    keys: &[&[u8]],
+) -> Result<(), StoreError> {
+    let table = Table::BookSettings;
+    for row in rows {
+        book::upsert_settings(conn, dep, &decode_as(table, row)?).await?;
+    }
     if keys.is_empty() {
         Ok(())
     } else {

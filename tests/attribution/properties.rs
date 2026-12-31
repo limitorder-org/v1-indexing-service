@@ -225,12 +225,15 @@ pub(crate) fn p4(mismatches: &[Mismatch], fee: &FeeToken, d: &Deployment, out: &
     }
 }
 
-/// The truth of a transaction's swap: its router takes, its router calls, and the payers its takes counted as S5's
-/// read (P3 of the takes).
+/// The truth of a transaction's swaps: the takes and the calls of the routers that log no event, with the payers those takes
+/// counted as S5's read (P3 of the takes); and the trades through the router that logs one, in order, with what that router
+/// held in the book before and after them.
 pub(crate) struct SwapTruth<'a> {
     pub(crate) takes: Vec<&'a RouterTake>,
     pub(crate) calls: Vec<&'a RouterCall>,
     pub(crate) s5_payers: Vec<Address>,
+    pub(crate) trades: Vec<&'a RouterCall>,
+    pub(crate) account: Option<[BTreeMap<Address, U256>; 2]>,
 }
 
 /// P3 of the takes: a router take with `flows_known = true` has the true `in_from` and `out_to` (EVENTS.md 7.3), but
@@ -273,7 +276,7 @@ pub(crate) fn p3_takes(
         match plain {
             Some(u) if t.in_from.is_none() && row.out_to == t.out_to => out.counted.push(Counted {
                 case: S5,
-                account: d.router,
+                account: t.router,
                 token: u.token,
                 block: row.block,
                 payer: Some(u.from),
@@ -287,56 +290,130 @@ pub(crate) fn p3_takes(
     }
 }
 
-/// One side's party of a swap row against the truth: the same, or none with `native` when the router was it.
+/// One side's party of a swap row against the truth: the same, or none with `native` when a router was it.
 fn party(
     row: Option<Address>,
     native: Option<bool>,
     truth: Option<Address>,
-    router: Address,
+    d: &Deployment,
 ) -> bool {
     match native {
-        Some(true) => row.is_none() && truth == Some(router),
+        Some(true) => row.is_none() && d.is_router(truth),
         _ => row.is_some() && row == truth,
     }
 }
 
-/// P3 of the swap rows: a determined side has `amountIn = charged` (`amountOut = received`), summed over the
-/// transaction's router calls, and its true payer (recipient), null for native ETH (ALGORITHMS.md 10.1); but a payer
-/// that a take counted as S5's read (above).
+/// P3 of the swap rows: each transaction's calls of the routers that log no event are one row, and each trade through the
+/// router that logs one a row of its caller's, with its channel; a call that moved nothing is none (EVENTS.md 7.3). A row
+/// says what stayed with the router exactly when it has an event and its takes' flows are known.
 pub(crate) fn p3_swaps(
     rows: &[SwapRow],
     truth: &BTreeMap<String, SwapTruth<'_>>,
     d: &Deployment,
     out: &mut Findings,
 ) {
-    for row in rows {
-        let Some(t) = truth.get(&row.tx) else {
-            out.failures.push(Failure {
-                property: "P3",
-                tx: None,
-                why: format!("{row:?} is a swap of a transaction the run did not send"),
-            });
-            continue;
-        };
-        let charged: U256 = t.calls.iter().map(|c| c.charged).sum();
-        let received: U256 = t.calls.iter().map(|c| c.received).sum();
-        let payer = t.takes.iter().find_map(|k| k.in_from);
-        let recipient = t.takes.iter().find_map(|k| k.out_to);
-        let s5 = row.payer.is_some_and(|p| t.s5_payers.contains(&p));
-        let pay_ok = row.amount_in.is_none_or(|amount| {
-            amount == charged && (s5 || party(row.payer, row.native_in, payer, d.router))
+    let mut fail = |tx: Option<usize>, why: String| {
+        out.failures.push(Failure {
+            property: "P3",
+            tx,
+            why,
         });
-        let receive_ok = row.amount_out.is_none_or(|amount| {
-            amount == received && party(row.recipient, row.native_out, recipient, d.router)
-        });
-        if !(pay_ok && receive_ok) {
-            out.failures.push(Failure {
-                property: "P3",
-                tx: t.takes.first().map(|k| k.tx),
-                why: format!(
-                    "{row:?}: the router charged {charged} and delivered {received}, paid by {payer:?} to {recipient:?}"
-                ),
-            });
+    };
+    let with_event = |row: &SwapRow| row.by_executor || row.routers.contains(&d.event_router);
+    if let Some(row) = rows.iter().find(|row| !truth.contains_key(&row.tx)) {
+        fail(
+            None,
+            format!("{row:?} is a swap of a transaction the run did not send"),
+        );
+    }
+    for (tx, t) in truth {
+        let mut rows: Vec<&SwapRow> = rows.iter().filter(|row| row.tx == *tx).collect();
+        rows.sort_by_key(|row| row.log_index);
+        let (by_event, others): (Vec<_>, Vec<_>) = rows.into_iter().partition(|r| with_event(r));
+        let moved = |calls: &[&RouterCall]| calls.iter().filter(|c| !c.charged.is_zero()).count();
+        let index = t.takes.first().map(|k| k.tx);
+        if others.len() != moved(&t.calls).min(1) {
+            fail(index, format!("{others:?} for the calls {:?}", t.calls));
+        }
+        let says = |row: &&SwapRow| row.kept.is_some() == (with_event(row) && row.takes_known);
+        for row in others.iter().chain(&by_event).filter(|row| !says(row)) {
+            fail(index, format!("{row:?}: what stayed with the router"));
+        }
+        if let Some(why) = t.account.as_ref().and_then(|held| stayed(&by_event, held)) {
+            fail(None, why);
+        }
+        for row in others {
+            if let Err(why) = without_event(row, t, d) {
+                fail(index, why);
+            }
+        }
+        let trades: Vec<&&RouterCall> = t.trades.iter().filter(|c| !c.charged.is_zero()).collect();
+        if by_event.len() != trades.len() {
+            fail(None, format!("{by_event:?} for the trades {trades:?}"));
+        }
+        for (row, call) in by_event.into_iter().zip(trades) {
+            if !is_the_trade(row, call) {
+                fail(None, format!("{row:?} for the trade {call:?}"));
+            }
         }
     }
+}
+
+/// What is wrong with the `kept` of a transaction's trades with an event: the router's account in the book, which held the
+/// first of `held` before them, holds the second after, unless one of them does not say what stayed.
+fn stayed(rows: &[&SwapRow], [before, after]: &[BTreeMap<Address, U256>; 2]) -> Option<String> {
+    let mut account = before.clone();
+    for row in rows {
+        let kept = row.kept?;
+        if !kept.is_zero() {
+            *account
+                .entry(row.token_out.unwrap_or_default())
+                .or_default() += kept;
+        }
+    }
+    (account != *after).then(|| {
+        format!("{rows:?}: the router's account held {before:?} before them, and {after:?} after")
+    })
+}
+
+/// `row` against the calls of the routers that log no event: a determined side has `amountIn = charged` (`amountOut =
+/// received`), summed over them, and its true payer (recipient), null for native ETH (ALGORITHMS.md 10.1); but a payer that
+/// a take counted as S5's read (above).
+fn without_event(row: &SwapRow, t: &SwapTruth<'_>, d: &Deployment) -> Result<(), String> {
+    let charged: U256 = t.calls.iter().map(|c| c.charged).sum();
+    let received: U256 = t.calls.iter().map(|c| c.received).sum();
+    let payer = t.takes.iter().find_map(|k| k.in_from);
+    let recipient = t.takes.iter().find_map(|k| k.out_to);
+    let s5 = row.payer.is_some_and(|p| t.s5_payers.contains(&p));
+    let pay_ok = row.amount_in.is_none_or(|amount| {
+        amount == charged && (s5 || party(row.payer, row.native_in, payer, d))
+    });
+    let receive_ok = row.amount_out.is_none_or(|amount| {
+        amount == received && party(row.recipient, row.native_out, recipient, d)
+    });
+    (pay_ok && receive_ok).then_some(()).ok_or_else(|| {
+        format!(
+            "{row:?}: the routers charged {charged} and delivered {received}, paid by {payer:?} to {recipient:?}"
+        )
+    })
+}
+
+/// `row` is the trade `call` through the router that logs an event: its caller's, with its channel; its pay side, when it is
+/// determined, what the call charged, paid by the caller, and its receive side what the call's recipient received, in native ETH
+/// when the call says so.
+fn is_the_trade(row: &SwapRow, call: &RouterCall) -> bool {
+    let Some(trade) = &call.trade else {
+        return false;
+    };
+    let paid = (Some(call.charged), Some(call.caller), Some(trade.native_in));
+    let given = (
+        Some(call.received),
+        Some(trade.recipient),
+        Some(trade.native_out),
+    );
+    let pay = (row.amount_in, row.payer, row.native_in);
+    let receive = (row.amount_out, row.recipient, row.native_out);
+    (row.sender, row.channel) == (call.caller, trade.channel)
+        && (pay == paid || pay == (None, None, None))
+        && (receive == given || receive == (None, None, None))
 }

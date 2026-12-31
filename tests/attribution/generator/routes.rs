@@ -16,20 +16,20 @@ use super::{Action, Effect, Generator};
 use crate::support::actions;
 
 /// A seat's and a swap's deadline, far past any run.
-const FAR: u64 = 4_000_000_000;
+pub(super) const FAR: u64 = 4_000_000_000;
 /// What a swap paid in native ETH sends: 10 ETH, of which the router refunds what the route does not take.
-const NATIVE_IN: u128 = 10 * 10_u128.pow(18);
+pub(super) const NATIVE_IN: u128 = 10 * 10_u128.pow(18);
 /// The byte offset of a pool list's first entry (its kind u8 and length u16 before it): where a flip writes its rest.
 const FIRST_ENTRY: u16 = 3;
 /// The most a swap paid from a wallet may take: far above any order's size (amountIn is a uint128).
-const AMOUNT_IN: u128 = 1 << 100;
+pub(super) const AMOUNT_IN: u128 = 1 << 100;
 
 /// One hop of a drawn route: its market, whether it buys base, and the best orders of the side it takes.
-struct Leg {
-    market: usize,
-    buy: bool,
-    list: TakeList,
-    base: U256,
+pub(super) struct Leg {
+    pub(super) market: usize,
+    pub(super) buy: bool,
+    pub(super) list: TakeList,
+    pub(super) base: U256,
 }
 
 impl Generator {
@@ -58,7 +58,7 @@ impl Generator {
     }
 
     /// A route of one to four hops: its first token, its hops, its last token; none when a hop finds no order.
-    fn route(&mut self) -> Option<(Address, Vec<Leg>, Address)> {
+    pub(super) fn route(&mut self) -> Option<(Address, Vec<Leg>, Address)> {
         let mut legs: Vec<Leg> = Vec::new();
         let first = self.market();
         let buy = self.rng.bool();
@@ -220,7 +220,7 @@ impl Generator {
                 hops,
             }
         };
-        let tx = actions::router_call(payer, self.d.router, call, "swap");
+        let tx = actions::router_call(payer, self.router(), call, "swap");
         let mut action = Action::of(tx, what, Effect::None);
         action.value = value;
         Some(action)

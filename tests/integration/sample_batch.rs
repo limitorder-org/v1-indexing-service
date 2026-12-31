@@ -3,7 +3,7 @@
 
 use alloy_primitives::{B256, U256, address};
 use olobook_core::protocol::topics;
-use olobook_core::state::{DeploymentConfig, DeploymentState};
+use olobook_core::state::{DeploymentConfig, DeploymentState, FlipFactory, Sources};
 use olobook_indexer::clock::SystemClock;
 use olobook_indexer::config::{Finality, FinalityTag};
 use olobook_indexer::fetch::sizer::RangeSizer;
@@ -12,7 +12,6 @@ use olobook_indexer::pipeline::first_start::{FIRST_EPOCH, from_start};
 use olobook_indexer::rpc::Provider;
 use olobook_indexer::rpc::agree::{Pool, Settings};
 use olobook_indexer::store::cursor::CursorStatus;
-use olobook_indexer::store::deployments::StartBlocks;
 use olobook_indexer::view::{PublishedView, Publisher};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -24,14 +23,24 @@ use crate::support::pg::TestDb;
 
 pub(crate) const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/devnet-head");
 
-/// The devnet's sources (tests/fixtures/devnet-head/meta.json).
+/// The devnet's book (tests/fixtures/devnet-head/meta.json).
 pub(crate) fn devnet() -> DeploymentConfig {
     DeploymentConfig {
         chain_id: 31_337,
         book: address!("0xe7f1725e7734ce288f8367e1bb143e90bb3f0512"),
-        router: Some(address!("0x610178da211fef7d417bc0e6fed39f05609ad788")),
-        broker_factory: Some(address!("0xa513e6e4b8f2a923d98304ec87f64353c4d5c853")),
-        flip_factory: Some(address!("0x2279b7a0a67db372996a5fab50d91eaa73d2ebe6")),
+    }
+}
+
+/// The devnet's router and factories.
+pub(crate) fn devnet_sources() -> Sources {
+    let broker_factory = address!("0xa513e6e4b8f2a923d98304ec87f64353c4d5c853");
+    Sources {
+        routers: vec![address!("0x610178da211fef7d417bc0e6fed39f05609ad788")],
+        broker_factories: vec![broker_factory],
+        flip_factories: vec![FlipFactory {
+            address: address!("0x2279b7a0a67db372996a5fab50d91eaa73d2ebe6"),
+            broker_factory,
+        }],
     }
 }
 
@@ -141,9 +150,12 @@ pub(crate) async fn first_start(
     stream: &[StreamBlock],
 ) -> (Deployment, DeploymentState, PublishedView) {
     let config = devnet();
-    let starts = devnet_starts(stream);
+    // the stream's first block holds the book's first log
+    let book_start = stream[0].number;
     let rpc = pool_of(stream);
-    let started = from_start(&db.pool, &rpc, config, &starts).await.unwrap();
+    let started = from_start(&db.pool, &rpc, (config, devnet_sources()), book_start)
+        .await
+        .unwrap();
     let cursor = *started.state.book().cursor();
     let view = PublishedView {
         generation: started.row.generation,
@@ -159,20 +171,9 @@ pub(crate) async fn first_start(
         generation: started.row.generation,
         epoch: FIRST_EPOCH,
         config,
-        book_start: starts.book,
+        book_start,
     };
     (deployment, started.state, view)
-}
-
-/// The devnet's start blocks: every source from the stream's first block, which holds the book's first log.
-pub(crate) fn devnet_starts(stream: &[StreamBlock]) -> StartBlocks {
-    let first = stream[0].number;
-    StartBlocks {
-        book: first,
-        router: Some(first),
-        broker_factory: Some(first),
-        flip_factory: Some(first),
-    }
 }
 
 /// One agreeing provider serving `stream`.

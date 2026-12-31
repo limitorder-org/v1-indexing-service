@@ -3,7 +3,7 @@
 //! `newHeads`). At each connect its `eth_chainId` is checked: another chain's closes it until the process restarts
 //! (3.2, "Two sides"); every subscription is then sent again. A connection silent for `live.ws_silence_ms` is closed,
 //! and a closed one reconnected after the backoff of 2.5. Its state is `olobook_ws_connected`, its reconnects
-//! `olobook_ws_reconnects_total` (SYNC.md 9). A notification is data only as SYNC.md 10.4, "Pushed blocks", says
+//! `olobook_ws_reconnects_total` (SYNC.md 9). A notification is data only as SYNC.md 10.4, "Pushed headers", says
 //! (10.3): the subscriber decides what it is worth. The URL may hold a key: it is never logged (CONFIG.md 1).
 
 use alloy_primitives::{B256, Bloom, U64};
@@ -194,15 +194,15 @@ pub struct NewHead {
     pub parent_hash: B256,
     /// Its time, unix seconds.
     pub timestamp: u64,
-    /// Its `logsBloom`, when the notification has one that decodes: a hint (SYNC.md 10.4, "The logs bloom") unless the
-    /// header is proven ("Pushed blocks").
+    /// Its `logsBloom`, when it has one that decodes.
     pub logs_bloom: Option<Bloom>,
-    /// What its fields say of its hash (SYNC.md 10.4, "Pushed blocks").
+    /// What its fields say of its hash (SYNC.md 10.4, "Pushed headers").
     pub seal: Seal,
 }
 
 impl NewHead {
-    /// The header a `newHeads` notification's result carries; none when it is not one.
+    /// The header a `newHeads` notification's result carries, or an `eth_getBlockByNumber` answer; none when it is not
+    /// one.
     pub fn parse(result: &Value) -> Option<NewHead> {
         let field = |name: &str| result.get(name).cloned();
         let number: U64 = serde_json::from_value(field("number")?).ok()?;
@@ -216,6 +216,16 @@ impl NewHead {
             logs_bloom: field("logsBloom").and_then(|bloom| serde_json::from_value(bloom).ok()),
             seal: seal::of(result, hash),
         })
+    }
+
+    /// Whether its fields give its hash, so that each of them is the block's (SYNC.md 10.4, "Pushed headers").
+    pub fn proven(&self) -> bool {
+        self.seal == Seal::Proven
+    }
+
+    /// The block's `logsBloom`; none unless it is proven to be.
+    pub fn bloom(&self) -> Option<Bloom> {
+        self.logs_bloom.filter(|_| self.proven())
     }
 }
 

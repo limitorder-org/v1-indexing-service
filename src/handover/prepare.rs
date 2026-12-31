@@ -10,8 +10,8 @@
 //! cursor and the known head is held. What it saw is kept for the log of a deployment the readiness leaves out (SYNC.md
 //! 9, "A handover's logs").
 
-use alloy_primitives::{Address, B256};
-use std::collections::{BTreeMap, BTreeSet};
+use alloy_primitives::B256;
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tokio::sync::watch;
@@ -21,6 +21,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::api::state::Registry;
 use crate::config::ChainConfig;
+use crate::fetch::plan::{Contracts, Created};
 use crate::follow::Following;
 use crate::live::block_fetch::{BlockRequest, FetchError, Fetcher, Hedge};
 use crate::live::heads::Heads;
@@ -58,6 +59,24 @@ impl Stamp {
         Arc::ptr_eq(&self.publisher, publisher) && publisher.rollbacks() == self.rollbacks
     }
 }
+
+/// What a preparation took from its successor's side, for its deployment's first run (SYNC.md 7.8, the successor's step
+/// 4): `inputs`, and the headers pushed above the cursor (10.4), dropped when the state the follower serves with
+/// `publisher` moved since the `stamp` they were last kept in step with (a rollback the follower applied before its
+/// stop, or another publisher); whether they stay.
+pub fn in_step_with(
+    publisher: &Arc<Publisher>,
+    stamp: Option<&Stamp>,
+    (heads, inputs): (&Heads, &mut Vec<BlockInput>),
+) -> bool {
+    let current = stamp.is_some_and(|stamp| stamp.current(publisher));
+    if !current {
+        heads.rolled_back(publisher.view().block);
+        inputs.clear();
+    }
+    current
+}
+
 /// The fetch in flight: the era it was requested in, its block and its task.
 type Fetching = Option<(u64, u64, JoinHandle<()>)>;
 /// What a fetch answered: its input, or the kind of its failure ([`error_kind`]).
@@ -136,6 +155,8 @@ pub struct Preparation<T> {
     pub path: String,
     /// Its chain.
     pub chain: ChainConfig,
+    /// Its book's deployment block, its `deployments` row's.
+    pub book_start: u64,
     /// Its providers, opened for it.
     pub rpc: Arc<Pool<T>>,
     /// Its head trigger, opened for it.
@@ -165,8 +186,10 @@ pub struct Held {
     pub hash: B256,
     /// Its `fc` and hash.
     pub finalized: (u64, B256),
+    /// The contracts it goes by.
+    pub contracts: Contracts,
     /// The clones and strategies it registers.
-    pub watched: BTreeSet<Address>,
+    pub watched: Created,
 }
 
 /// Drops the inputs at or below the cursor `(block, hash)`, and every one from the first that is not the next block
@@ -214,9 +237,8 @@ fn held_of(publisher: &Publisher) -> Held {
             block: view.block,
             hash: view.hash,
             finalized: (cursor.finalized_block, cursor.finalized_hash),
-            watched: crate::pipeline::batch::watched(served.state())
-                .into_iter()
-                .collect(),
+            contracts: Contracts::of(served.state()),
+            watched: Created::of(served.state()),
         }
     })
 }
@@ -380,12 +402,7 @@ impl<T: RpcTransport> Preparation<T> {
             gone.abort();
         }
         let max_lag = u64::from(self.chain.live_settings().max_lag_blocks);
-        let (known, named) = {
-            let heads = view.borrow();
-            // block numbers and the inputs' count stay far below u64::MAX
-            let next = held.block.saturating_add(1);
-            (heads.known, heads.hash_of(next.saturating_add(self.len())))
-        };
+        let known = view.borrow().known;
         let inputs = self.lock().clone();
         // the inputs are a chain from the cursor + 1, the next block above them: block numbers and the inputs' count
         // stay far below u64::MAX
@@ -399,11 +416,7 @@ impl<T: RpcTransport> Preparation<T> {
             .is_none_or(|(_, _, fetch)| fetch.is_finished())
             && top.is_some_and(|top| next <= top)
         {
-            let fetching = self.fetch(
-                (&held, &inputs, view),
-                (next, named),
-                (seen.era, results.clone()),
-            );
+            let fetching = self.fetch((&held, &inputs, view), next, (seen.era, results.clone()));
             *fetch = Some((seen.era, next, fetching));
         }
         let shape = (held.block, inputs.len());
@@ -485,9 +498,12 @@ impl<T: RpcTransport> Preparation<T> {
     }
 
     /// The follower's state of the deployment, the inputs kept in step with it: all of them dropped at a reload (a new
-    /// publisher), the rest by [`keep_in_step`]. None while the follower holds none.
+    /// publisher), the rest by [`keep_in_step`]; no header pushed above the cursor stands after a drop of those above
+    /// it (10.4, "Pushed headers"). The latest `Fz` the preparation's reads go by is the held `fc`, as the live mode's
+    /// is never below it (3.6). None while the follower holds none.
     fn follow(&self, seen: &mut Seen) -> Option<Held> {
         let served = self.registry.get(&self.path)?;
+        let era = seen.era;
         seen.reloaded(&served.publisher, &mut self.lock());
         // counted before the cursor is read: a rollback between the two is seen at the next look
         let rollbacks = served.publisher.rollbacks();
@@ -499,6 +515,10 @@ impl<T: RpcTransport> Preparation<T> {
             rollbacks,
         });
         drop(inputs);
+        if seen.era != era {
+            self.heads.rolled_back(held.block);
+        }
+        self.rpc.never_back(held.finalized);
         Some(held)
     }
 
@@ -512,10 +532,6 @@ impl<T: RpcTransport> Preparation<T> {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn len(&self) -> u64 {
-        u64::try_from(self.lock().len()).unwrap_or(u64::MAX)
-    }
-
     /// Block `number` fetched on its own (SYNC.md 10.4), with hedged asks as in the live mode, resting on the chain the
     /// held state and the inputs below it make, read with every clone and strategy they register, and sent on
     /// `results` with the era it was requested in; a failed read sends the kind of its failure, and is made again
@@ -527,12 +543,12 @@ impl<T: RpcTransport> Preparation<T> {
             &BTreeMap<u64, BlockInput>,
             &watch::Receiver<HeadsView>,
         ),
-        (number, hash): (u64, Option<B256>),
+        number: u64,
         (era, results): (u64, Results),
     ) -> JoinHandle<()> {
         let mut watched = held.watched.clone();
         for input in inputs.values() {
-            watched.extend(input.creations.iter().copied());
+            watched.extend(&input.creations);
         }
         let parent = inputs
             .values()
@@ -541,31 +557,35 @@ impl<T: RpcTransport> Preparation<T> {
         let request = BlockRequest {
             number,
             parent: Some(parent),
-            hash,
-            bloom: None,
             watched,
         };
-        let (rpc, config, finalized) = (
+        let (rpc, contracts, finalized) = (
             Arc::clone(&self.rpc),
-            self.chain.core_config(),
+            held.contracts.clone(),
             held.finalized,
         );
-        let book_start = crate::pipeline::first_start::start_blocks(&self.chain).book;
+        let book_start = self.book_start;
         let chain = self.chain.chain_id;
-        let hedge = successors_hedge(view, self.chain.live_settings().fetch_hedge_ms);
+        let settings = self.chain.live_settings();
+        let push_headers = settings.push_headers;
+        let hedge = successors_hedge(view, settings.fetch_hedge_ms);
         tokio::spawn(async move {
-            // a successor reads every block's logs (SYNC.md 10.4, "The logs bloom")
             let fetcher = Fetcher {
                 pool: &rpc,
-                config: &config,
+                contracts: &contracts,
                 book_start,
+                // a successor reads every block's logs (SYNC.md 10.4, "The logs bloom")
                 logs_bloom: None,
+                push_headers,
             };
-            match fetcher
-                .hedged(&request, finalized, Reason::Prepared, &hedge)
-                .await
-            {
-                Ok(input) => drop(results.send((era, Ok(input))).await),
+            match fetcher.block(&request, finalized, &hedge).await {
+                Ok(input) => {
+                    let input = BlockInput {
+                        reason: Reason::Prepared,
+                        ..input
+                    };
+                    drop(results.send((era, Ok(input))).await);
+                }
                 Err(error) => {
                     tracing::debug!(chain, block = number, %error, "handover: a block could not be fetched");
                     drop(results.send((era, Err(error_kind(&error)))).await);

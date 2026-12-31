@@ -2,8 +2,10 @@
 //! their meta names, whatever is committed or published in between.
 
 use alloy_primitives::{Address, B256, U256};
-use olobook_core::state::DeploymentState;
-use olobook_indexer::view::{BlockMessage, PublishedView, Publisher, RollbackMessage};
+use olobook_core::state::{DeploymentState, Sources};
+use olobook_indexer::view::{
+    BlockMessage, MessageSources, PublishedView, Publisher, RollbackMessage,
+};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -14,15 +16,15 @@ use crate::support::pg::TestDb;
 /// Publishes an empty block `(number, hash)` after the served state's cursor, its message with the hashes the core
 /// gives the state after it (as a writer's publish carries them, SYNC.md 6.3), under `view`, else the block's own.
 fn publish(publisher: &Publisher, block: (u64, B256), view: Option<PublishedView>) {
-    publish_with(publisher, block, view, BTreeMap::new());
+    publish_with(publisher, block, view, (BTreeMap::new(), None));
 }
 
-/// As `publish`, the block's message with `senders`.
-fn publish_with(
+/// As `publish`, the block's message with `senders` and `sources`.
+pub(crate) fn publish_with(
     publisher: &Publisher,
     (number, hash): (u64, B256),
     view: Option<PublishedView>,
-    senders: BTreeMap<B256, Address>,
+    (senders, sources): (BTreeMap<B256, Address>, Option<Sources>),
 ) {
     let mut state = publisher.with_served(|served| served.state().clone());
     let cursor = *state.book().cursor();
@@ -31,6 +33,7 @@ fn publish_with(
         number,
         hash,
         time,
+        sources: sources.as_ref(),
         logs: &[],
         senders: &senders,
     };
@@ -45,6 +48,7 @@ fn publish_with(
         logs: Vec::new(),
         senders,
         tokens: Vec::new(),
+        sources: sources.as_ref().map(MessageSources::from),
         book_hash: B256::from(output.hashes.book.to_be_bytes::<32>()),
         full_hash: B256::from(output.hashes.full.to_be_bytes::<32>()),
     };
@@ -153,7 +157,7 @@ async fn an_events_page_is_cut_at_16_mib() {
         senders.collect::<BTreeMap<_, _>>()
     };
     for (n, mib) in [(1, 7), (2, 7), (3, 7), (4, 17), (5, 0)] {
-        publish_with(&publisher, (c + n, hash(n)), None, of(mib));
+        publish_with(&publisher, (c + n, hash(n)), None, (of(mib), None));
     }
     commit(&db, (c + 5, hash(5))).await;
     let mut pages = Vec::new();

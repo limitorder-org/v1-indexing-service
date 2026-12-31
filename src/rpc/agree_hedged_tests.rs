@@ -37,6 +37,8 @@ enum Plan {
     Holds,
     /// Fails after a while.
     Fails(u64),
+    /// Refuses the block as too big after a while.
+    TooBig(u64),
     /// Sends a second batch after a while, then answers the value after as long again.
     TwoBatches(u8, u64),
 }
@@ -94,6 +96,13 @@ impl Shared {
                 wait(ms).await;
                 Err(Attempt::Failed {
                     attempts: 1,
+                    error: RpcError::Decode("scripted".to_owned()),
+                })
+            }
+            Plan::TooBig(ms) => {
+                wait(ms).await;
+                Err(Attempt::TooBig {
+                    block: 100,
                     error: RpcError::Decode("scripted".to_owned()),
                 })
             }
@@ -190,7 +199,7 @@ fn clock() -> Arc<ManualClock> {
 #[tokio::test(start_paused = true)]
 async fn a_lacking_answer_asks_a_provider_that_has_named_the_block_at_once() {
     let shared = Shared::new(vec![Plan::LacksThen(1, 300), Plan::Answer(2, 500)]);
-    let (_names, view) = named(&[1]);
+    let (_names, view) = named(&[0, 1]);
     let agreed = read(&pool(2, 1, &clock()), &shared, &view, Some(1_000)).await;
     assert_eq!(
         agreed.unwrap().value,
@@ -231,15 +240,23 @@ async fn a_provider_is_asked_once_it_names_the_block_not_before() {
     }
 }
 
-/// Spec: SYNC 10.4 (Hedged asks: the first providers asked are the first `T` healthy ones in list order, whichever
-/// named the block first), CONFIG 3.4 (`rpc_http` in priority order)
+/// Spec: SYNC 10.4 (Hedged asks: the first providers asked are the first `T` healthy ones that have named the block, in
+/// list order; one that has not only while fewer than `T` have), CONFIG 3.4 (`rpc_http` in priority order)
 #[tokio::test(start_paused = true)]
-async fn the_first_provider_asked_is_the_first_in_list_order_whoever_named_the_block() {
-    let shared = Shared::new(vec![Plan::Answer(1, 500), Plan::Answer(2, 0)]);
-    let (_names, view) = named(&[1]);
-    let agreed = read(&pool(2, 1, &clock()), &shared, &view, Some(1_000)).await;
-    assert_eq!(agreed.unwrap().value, 1);
-    assert_eq!(shared.log(), vec![(0, "ask", 0)]);
+async fn the_providers_that_have_named_the_block_are_asked_first_in_list_order() {
+    for (names, asked) in [
+        (&[1, 2][..], [1, 2]),
+        (&[0, 1, 2], [0, 1]),
+        (&[2], [2, 0]),
+        (&[], [0, 1]),
+    ] {
+        let shared = Shared::new(vec![Plan::Answer(1, 500); 3]);
+        let (_names, view) = named(names);
+        let agreed = read(&pool(3, 2, &clock()), &shared, &view, Some(1_000)).await;
+        assert_eq!(agreed.unwrap().value, 1);
+        let log = asked.map(|index| (index, "ask", 0));
+        assert_eq!(shared.log(), log, "{names:?} have named it");
+    }
 }
 
 /// Spec: SYNC 10.4 (Hedged asks: `live.fetch_hedge_ms` 0 turns the trigger by time off, not the one a lacking answer
@@ -263,7 +280,7 @@ async fn a_delay_of_zero_leaves_only_the_lacking_answers_trigger() {
 /// provider, however often it says so)
 #[tokio::test(start_paused = true)]
 async fn each_provider_is_asked_once_and_a_lack_brings_in_one() {
-    let (_names, view) = named(&[1, 2]);
+    let (_names, view) = named(&[0, 1, 2]);
     let once = Shared::new(vec![Plan::Lacks, Plan::Holds, Plan::Answer(3, 0)]);
     assert!(
         bounded(&pool(3, 1, &clock()), &once, &view, None)
@@ -285,7 +302,7 @@ async fn each_provider_is_asked_once_and_a_lack_brings_in_one() {
 #[tokio::test(start_paused = true)]
 async fn the_delay_counts_from_the_reads_last_ask() {
     let shared = Shared::new(vec![Plan::Holds, Plan::Holds, Plan::Answer(3, 0)]);
-    let (_names, view) = named(&[1, 2]);
+    let (_names, view) = named(&[0, 1, 2]);
     let agreed = read(&pool(3, 1, &clock()), &shared, &view, Some(1_000)).await;
     assert_eq!(agreed.unwrap().value, 3);
     assert_eq!(
@@ -306,13 +323,13 @@ async fn the_delay_counts_from_the_reads_last_ask() {
 /// is sent), 3.3
 #[tokio::test(start_paused = true)]
 async fn the_value_is_taken_while_an_ask_is_in_flight_which_sends_no_more() {
-    let (_names, view) = named(&[1]);
+    let (_names, view) = named(&[0, 1]);
     let one = Shared::new(vec![Plan::TwoBatches(1, 2_000), Plan::Answer(2, 100)]);
     let agreed = read(&pool(2, 1, &clock()), &one, &view, Some(1_000)).await;
     assert_eq!(agreed.unwrap().value, 2);
     tokio::time::sleep(Duration::from_secs(10)).await;
     assert_eq!(one.log(), vec![(0, "ask", 0), (1, "ask", 1_000)]);
-    let (_names, view) = named(&[2]);
+    let (_names, view) = named(&[0, 1, 2]);
     let two = Shared::new(vec![Plan::Holds, Plan::Answer(5, 0), Plan::Answer(5, 0)]);
     let agreed = read(&pool(3, 2, &clock()), &two, &view, Some(1_000))
         .await
@@ -329,7 +346,7 @@ async fn the_value_is_taken_while_an_ask_is_in_flight_which_sends_no_more() {
 #[tokio::test(start_paused = true)]
 async fn an_abandoned_ask_counts_as_nothing() {
     let clock = clock();
-    let (_names, view) = named(&[1]);
+    let (_names, view) = named(&[0, 1]);
     let pool = pool(2, 1, &clock);
     for now in [1_000, 1_006, 1_012, 1_018] {
         clock.set_for_test(now);
@@ -346,7 +363,7 @@ async fn an_abandoned_ask_counts_as_nothing() {
         pool.statuses().iter().all(|status| status.healthy),
         "never failed"
     );
-    let (_names, view) = named(&[2]);
+    let (_names, view) = named(&[0, 1, 2]);
     let pool = self::pool(3, 2, &clock);
     let shared = Shared::new(vec![
         Plan::Answer(9, 5_000),
@@ -370,7 +387,7 @@ async fn an_abandoned_ask_counts_as_nothing() {
 #[tokio::test(start_paused = true)]
 async fn a_hedged_read_still_needs_t_votes() {
     let shared = Shared::new(vec![Plan::Holds, Plan::Answer(5, 0), Plan::Answer(6, 0)]);
-    let (_names, view) = named(&[2]);
+    let (_names, view) = named(&[0, 1, 2]);
     assert!(
         bounded(&pool(3, 2, &clock()), &shared, &view, Some(1_000))
             .await
@@ -407,15 +424,70 @@ async fn a_hedged_read_asks_more_and_quarantines_the_outvoted() {
     assert_eq!(healthy, vec![true, false, true]);
 }
 
-/// Spec: SYNC 10.4 (Hedged asks: a read goes by 3.6 only once no ask is in flight and the list is exhausted)
+/// What the read of `plans` comes to with a threshold of `threshold`, every provider having named the block, and when.
+async fn end_of(plans: Vec<Plan>, threshold: usize) -> (Result<u8, &'static str>, u64) {
+    let count = plans.len();
+    let shared = Shared::new(plans);
+    let (_names, view) = named(&(0..count).collect::<Vec<_>>());
+    let read = read(&pool(count, threshold, &clock()), &shared, &view, None).await;
+    let end = match read {
+        Ok(agreed) => Ok(agreed.value),
+        Err(AgreeError::Unavailable { .. }) => Err("unavailable"),
+        Err(AgreeError::Disagreement { .. }) => Err("disagreement"),
+        Err(AgreeError::TooBig { .. }) => Err("too big"),
+        Err(AgreeError::Split { .. }) => Err("split"),
+    };
+    let after = shared.start.elapsed().as_millis();
+    (end, u64::try_from(after).unwrap())
+}
+
+/// Spec: SYNC 3.3 ("Hedged asks": the read ends as soon as the asks in flight can no longer change what it comes to:
+/// too few answers once fewer than `T` providers can still answer, a disagreement once `T` have and no value can have
+/// `T` votes; never before, so that what it comes to is what it would have come to with every answer), 3.6
 #[tokio::test(start_paused = true)]
-async fn a_read_ends_unagreed_only_once_no_ask_is_in_flight() {
-    let shared = Shared::new(vec![Plan::Fails(0), Plan::Fails(2_000)]);
-    let (_names, view) = named(&[1]);
-    let begun = Instant::now();
-    let agreed = read(&pool(2, 1, &clock()), &shared, &view, Some(1_000)).await;
-    assert!(matches!(agreed, Err(AgreeError::Unavailable { .. })));
-    assert_eq!(begun.elapsed(), Duration::from_millis(2_000));
+async fn a_read_ends_once_the_asks_in_flight_can_change_nothing() {
+    use Plan::{Answer, Fails, Holds, TooBig};
+    // too few answers: at the second failure of three, the third, asked at the first one, never waited for; but not
+    // while two may still answer
+    let two_fail = vec![Fails(100), Fails(200), Holds];
+    assert_eq!(end_of(two_fail, 2).await, (Err("unavailable"), 200));
+    let one_fails = vec![Fails(100), Answer(5, 200), Answer(5, 3_000)];
+    assert_eq!(end_of(one_fails, 2).await, (Ok(5), 100 + 3_000));
+    let all_fail = vec![Fails(0), Fails(2_000)];
+    assert_eq!(end_of(all_fail, 1).await, (Err("unavailable"), 2_000));
+    // a disagreement: three answers that differ, and a fourth that can give none a third vote
+    let differ = vec![Answer(5, 100), Answer(6, 200), Answer(7, 300), Holds];
+    assert_eq!(end_of(differ, 3).await, (Err("disagreement"), 300));
+    // two that differ and one that failed: whether three will have answered is the fourth's to say, asked at 200
+    for (last, end) in [
+        (Answer(7, 900), "disagreement"),
+        (Fails(900), "unavailable"),
+    ] {
+        let plans = vec![Answer(5, 100), Answer(6, 200), Fails(300), last];
+        assert_eq!(end_of(plans, 3).await, (Err(end), 200 + 900));
+    }
+    // two of three that refuse the block as too big leave too few: the third's to say, asked at 100
+    for (last, end) in [(TooBig(900), "too big"), (Fails(900), "unavailable")] {
+        let plans = vec![TooBig(100), Fails(200), last];
+        assert_eq!(end_of(plans, 2).await, (Err(end), 100 + 900));
+    }
+    let refused = vec![TooBig(100), TooBig(200), Holds];
+    assert_eq!(end_of(refused, 2).await, (Err("too big"), 200));
+}
+
+/// Spec: SYNC 3.3 ("Hedged asks": an ask in flight at the end of a read with no value is abandoned and counts as no
+/// failed answer; those that failed count, 3.2)
+#[tokio::test(start_paused = true)]
+async fn an_ask_in_flight_when_no_value_can_be_had_counts_as_nothing() {
+    let clock = clock();
+    let (_names, view) = named(&[0, 1, 2]);
+    let pool = pool(3, 2, &clock);
+    for now in [1_000, 1_005, 1_010] {
+        clock.set_for_test(now);
+        let shared = Shared::new(vec![Plan::Fails(5_000), Plan::Fails(0), Plan::Fails(0)]);
+        assert!(read(&pool, &shared, &view, None).await.is_err());
+    }
+    assert_eq!(pool.healthy(), vec![0]);
 }
 
 /// Spec: SYNC 9 (`olobook_fetch_hedges_total{outcome}`: `used`, one of the accepted value's votes; `abandoned`, in

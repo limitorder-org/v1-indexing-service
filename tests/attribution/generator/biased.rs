@@ -37,15 +37,15 @@ use crate::support::actions::{self, Abi, Tx, abi_call};
 const FAR: u64 = 4_000_000_000;
 
 /// The biased sequences and the scenarios, by tag.
-pub(crate) const TEMPLATES: [&str; 21] = [
+pub(crate) const TEMPLATES: [&str; 22] = [
     "B1", "B2", "B3", "B4", "S1", "S2", "S3", "S4", "S5", "S5a", "S5b", "S8", "S8a", "S8b", "R1",
-    "H1", "H2", "TR", "ST", "CT", "CB",
+    "H1", "H2", "TR", "ST", "CT", "CB", "EV",
 ];
 
 impl Generator {
     /// A biased sequence or a scenario, drawn with equal weights; none when the one drawn has nothing to act on.
     pub(super) fn template(&mut self) -> Option<(&'static str, Vec<Action>)> {
-        let drawn = usize::try_from(self.rng.u32(..21)).unwrap();
+        let drawn = self.rng.usize(..TEMPLATES.len());
         self.template_of(TEMPLATES[drawn])
     }
 
@@ -75,6 +75,7 @@ impl Generator {
             ),
             "ST" => self.streams(),
             "CT" => some("CT", [self.clone_take()]),
+            "EV" => self.ev(),
             _ => some("CB", [self.callback(false), self.callback(true)]),
         }
     }
@@ -428,7 +429,7 @@ impl Generator {
             },
             list: TakeList::pool([PoolEntry { pos, tick: tick.0 }]).ok()?,
         });
-        let tx = actions::router_call(c.owner, self.d.router, swap, "swap");
+        let tx = actions::router_call(c.owner, self.router(), swap, "swap");
         let swap = Action::of(
             tx,
             format!(

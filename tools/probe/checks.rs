@@ -1,9 +1,11 @@
 //! The probe's run (VERIFICATION.md 7): each provider's HTTP side probed as http.rs says (its chain id, its answer for
-//! a block it does not have, a JSON-RPC batch) and as finality.rs says (its `safe` and `finalized` tags, the state of
+//! a block it does not have, a JSON-RPC batch), as unknown_hash.rs says (its answer for the logs of a hash no block
+//! has) and as finality.rs says (its `safe` and `finalized` tags, the state of
 //! a block the deployment's depth below its head, an `eth_call` naming a token metadata call's gas, its failures in
-//! execution), its WebSocket as socket.rs and heads.rs say; the fingerprints of every provider taken side by side for a
+//! execution), its WebSocket as socket.rs and heads.rs say, then every provider's pushed headers side by side as
+//! pushes.rs says; the fingerprints of every provider taken side by side for a
 //! person to judge whether two resell one backend (CONFIG.md 3.4). Every request is a read: over HTTP `eth_chainId`,
-//! `eth_blockNumber`, `eth_getBlockByNumber`, `eth_call`, `web3_clientVersion` and one method no node has, through the
+//! `eth_blockNumber`, `eth_getBlockByNumber`, `eth_getLogs`, `eth_call`, `web3_clientVersion` and one method no node has, through the
 //! service's own `Provider` and request shapes (src/rpc).
 
 use futures_util::future::join_all;
@@ -13,12 +15,15 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::time::Instant;
 
+use super::code;
 use super::finality;
 use super::heads;
 use super::http;
 use super::mask::Mask;
+use super::pushes;
 use super::report::{Finding, Fingerprint, Report, Verdict};
 use super::socket;
+use super::unknown_hash::unknown_hash;
 
 /// A deployment the probe knows (CONFIG.md 5), and what its checks need.
 pub(crate) struct Deployment {
@@ -31,6 +36,8 @@ pub(crate) struct Deployment {
     /// How far below a provider's head the state check reads: the depth of the state the verification reads (STATE.md
     /// 9.2), with room.
     pub(crate) state_depth: u64,
+    /// How long the providers' pushed headers are watched side by side (pushes.rs).
+    pub(crate) watch: Duration,
 }
 
 /// One provider's entries of `rpc_http` and `rpc_ws`, secrets both.
@@ -100,6 +107,9 @@ pub(crate) async fn probe(deployment: &Deployment, endpoints: &[Endpoint], mask:
     report
         .findings
         .extend(probed.into_iter().flat_map(|probed| probed.findings));
+    // alone, once the other checks are over, so that no request of theirs holds one of these
+    let watched = pushes::watch(&providers, endpoints, deployment.watch, mask).await;
+    report.findings.extend(watched);
     let several = providers.len() > 1;
     report.findings.push(Finding::new(
         None,
@@ -147,6 +157,7 @@ async fn one(
     let mut findings = vec![http::chain_id(provider, chain_id).await];
     let (lacking, unknown) = http::unknown_block(provider, mask).await;
     findings.push(lacking);
+    findings.push(unknown_hash(provider, deployment.config.book, mask).await);
     findings.push(http::batches(index, transport).await);
     findings.push(finality::finality_tags(provider, mask).await);
     findings.push(
@@ -158,6 +169,7 @@ async fn one(
         )
         .await,
     );
+    findings.push(code::code_by_hash(provider, deployment.config.book, mask).await);
     findings.push(finality::metadata_gas(provider, deployment.config.book, mask).await);
     findings.push(finality::execution_failures(provider, mask).await);
     findings.push(finality::metadata_time(provider, mask).await);

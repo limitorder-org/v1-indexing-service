@@ -6,9 +6,10 @@
 //! followed at once by one that calls it, which the follower reads before it knows the creation and reads again
 //! (SYNC.md 10.4, "Discovery in flight").
 //!
-//! The gate runs two fixed seeds of `BLOCKS` blocks. `OLOBOOK_LIVE_RANDOM_SEEDS` (`7`, `1,5,9` or `1-50`) and
-//! `OLOBOOK_LIVE_RANDOM_BLOCKS` run others, by hand; a failure names its seed, and every run writes its transactions,
-//! their outcomes and its reorgs to `run.txt` in its scratch directory.
+//! The gate runs fixed seeds of `BLOCKS` blocks. `OLOBOOK_LIVE_RANDOM_SEEDS` (`7`, `1,5,9` or `1-50`) and
+//! `OLOBOOK_LIVE_RANDOM_BLOCKS` run others, by hand, each seed in every way the follower's live mode takes a block
+//! (`Empty`); a failure names its seed and that way, and every run writes its transactions, their outcomes and its
+//! reorgs to `run.txt` in its scratch directory.
 
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -355,7 +356,7 @@ async fn start_runs(
 async fn one_run(seed: u64, blocks: u64, empty: Empty) -> Option<f64> {
     let fixture = Fixture::load();
     let anvil = Anvil::start(&fixture).await?;
-    let dir = scratch(&format!("live-random-{seed}"));
+    let dir = scratch(&format!("live-random-{seed}-{empty:?}"));
     let start = head(&anvil).await;
     let mut runs = start_runs((&fixture, &anvil), &start, (&dir, empty)).await?;
     let following = Following {
@@ -374,7 +375,10 @@ async fn one_run(seed: u64, blocks: u64, empty: Empty) -> Option<f64> {
     for process in &runs.processes {
         wait_for_finalized(&process.base, finalized).await;
     }
-    let what = format!("seed {seed} (its run: {})", dir.join("run.txt").display());
+    let what = format!(
+        "seed {seed}, {empty:?} (its run: {})",
+        dir.join("run.txt").display()
+    );
     let end = head(&anvil).await.0;
     let compared = compare(&what, (&runs.recorders[0], &runs.recorders[1]), start.0);
     let applied = end - start.0 + record.replaced;
@@ -402,8 +406,16 @@ async fn one_run(seed: u64, blocks: u64, empty: Empty) -> Option<f64> {
 #[tokio::test]
 async fn a_random_run_gives_one_state_by_both_paths() {
     let (seeds, blocks) = runs(1);
+    // seeds given by hand run here in every mode, and the other tests leave them to this one
+    let modes: &[Empty] = if std::env::var("OLOBOOK_LIVE_RANDOM_SEEDS").is_ok() {
+        &[Empty::Read, Empty::Bloom, Empty::Pushed]
+    } else {
+        &[Empty::Read]
+    };
     for seed in seeds {
-        one_run(seed, blocks, Empty::Read).await;
+        for &empty in modes {
+            one_run(seed, blocks, empty).await;
+        }
     }
 }
 
@@ -442,8 +454,8 @@ async fn a_random_run_with_the_logs_bloom_gives_one_state_by_both_paths() {
 }
 
 /// Spec: VERIFICATION 8 (as `a_random_run_gives_one_state_by_both_paths`, the follower's live mode taking the blocks
-/// that cannot hold the deployment's logs from their pushed headers), SYNC 10.4 ("Pushed blocks": the same state; a
-/// reorg is not inconsistent), CONFIG 3.4 (`live.push_empty_blocks`)
+/// that cannot hold the deployment's logs with no request, every header from its pushes), SYNC 10.4 ("Pushed headers": the
+/// same state), CONFIG 3.4 (`live.push_headers`, on by default)
 #[tokio::test]
 async fn a_random_run_with_pushed_blocks_gives_one_state_by_both_paths() {
     let (_, blocks) = runs(3);
@@ -471,12 +483,8 @@ async fn log_asks(metrics: &str) -> f64 {
     sum(metrics, &prefix).await
 }
 
-/// The follower's checks (SYNC.md 10.4, 9): no log its block's bloom leaves out, nothing inconsistent in its pushes.
+/// The follower's check (SYNC.md 10.4, 9): no log its block's bloom leaves out.
 async fn no_check_failed(what: &str, metrics: &str) {
-    for name in [
-        "olobook_logs_bloom_misses_total",
-        "olobook_push_inconsistencies_total",
-    ] {
-        assert_eq!(sum(metrics, name).await, 0.0, "{what}: {name}");
-    }
+    let misses = sum(metrics, "olobook_logs_bloom_misses_total").await;
+    assert_eq!(misses, 0.0, "{what}");
 }

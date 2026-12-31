@@ -3,20 +3,24 @@
  "book": "0xe7f1725e7734ce288f8367e1bb143e90bb3f0512",
  "ext": "0x5fbdb2315678afecb367f032d93f642f64180aa3",
  "weth": "0xcf7ed3acca5a467e9e704c703e8d87f634fb0fc9",
- "router": "0x4a679253410272dd5232b3ff7cf5dbb88f295319",
- "brokerFactory": "0x7a2088a1bfc9d81c55368ae168c2c02570cb814f",
- "flipFactory": "0x09635f643e140090a9a8dcd712ed6285858cebef",
- "sequencer": "0xc5a5c42992decbae36851359345fe25997f5c42d",
- "actorCode": "0x67d269191c92caf3cd7723f116c85e6e9bf55933",
+ "brokerFactory": "0x09635f643e140090a9a8dcd712ed6285858cebef",
+ "sequencer": "0xc3e53f4d16ae77db1c982e75a937b9f60fe63690",
+ "actorCode": "0x84ea74d481ee0a5332c457a4d796187f6ba67feb",
  "recipient": "0xb7f8bc63bbcad18155201308c8f3540b07f84f5e",
  "hostileStrategy": "0x9a676e781a523b5d0c0e43731313a708cb607508",
+ "routers": [
+  "0x4a679253410272dd5232b3ff7cf5dbb88f295319",
+  "0x7a2088a1bfc9d81c55368ae168c2c02570cb814f"
+ ],
+ "flipFactories": [
+  "0xc5a5c42992decbae36851359345fe25997f5c42d",
+  "0x67d269191c92caf3cd7723f116c85e6e9bf55933",
+  "0xe6e340d132b5f46d1e472debcd681b2abc16e57e"
+ ],
  "startBlocks": {
-  "book": 2,
-  "router": 26,
-  "brokerFactory": 27,
-  "flipFactory": 28
+  "book": 2
  },
- "prologueLastBlock": 240,
+ "prologueLastBlock": 294,
  "tokens": {
   "TKA": "0xdc64a140aa3e981100a9beca4e685f962f0cf6c9",
   "TKB": "0x5fc8d32690cc91d4c39d9d3abcbd16989f875707",
@@ -72,38 +76,47 @@
  "clones": [
   {
    "owner": "0x70997970c51812dc3a010c7d01b50e0d17dc79c8",
-   "clone": "0x2c477dfdb744e3baf87bbde078e21d382bc40700",
-   "strategy": "0x0000000000000000000000000000000000000000",
+   "clone": "0xb267c5f8279a939062a20d29ca9b185b61380f10",
+   "strategies": [],
    "delegate": "0x0000000000000000000000000000000000000000"
   },
   {
    "owner": "0x3c44cdddb6a900fa2b585dd299e03d12fa4293bc",
-   "clone": "0xeb27b4cb7446ce8d77e2fd71d25a7356cf363361",
-   "strategy": "0xb267c5f8279a939062a20d29ca9b185b61380f10",
+   "clone": "0x08ab489c878cc3f12e52953ffde61a298359d998",
+   "strategies": [
+    "0x1a7a3e29c3c4b3c858f2ded8be6ed51a07589ecf",
+    "0x8ba41269ed69496c07bea886c300016a0ba8fb5e"
+   ],
    "delegate": "0x15d34aaf54267db7d7c367839aaf71a00a2c6a65"
   },
   {
    "owner": "0x3c44cdddb6a900fa2b585dd299e03d12fa4293bc",
-   "clone": "0x6fd9a6940a9dc7574c7377855991ddfff7f27718",
-   "strategy": "0x0000000000000000000000000000000000000000",
+   "clone": "0x121c11ca1b262e7a6ec03243a3ccaf826c3ecf62",
+   "strategies": [],
    "delegate": "0x0000000000000000000000000000000000000000"
   },
   {
    "owner": "0x90f79bf6eb2c4f870365e785982e1f101e93b906",
-   "clone": "0x571e3b2066630896d994fa8521ba654bfd3c93ee",
-   "strategy": "0x08ab489c878cc3f12e52953ffde61a298359d998",
+   "clone": "0x8bebfb9d4307e2e0bc5f6115bea5c5eee4a23971",
+   "strategies": [
+    "0xbf908677c54510fe1b47fd0c212355a36417a8c7",
+    "0xe7942ac9b02c9e668f795f73f32d719462c5ff08",
+    "0xf3c6cf1c13ecc07204befce90ee14b5bf8bba4c9"
+   ],
    "delegate": "0x9965507d1a55bcc2695c58ba16fb37d819b0a4dc"
   },
   {
    "owner": "0x90f79bf6eb2c4f870365e785982e1f101e93b906",
-   "clone": "0x5c2d64cb57a5f05da44fbe16a9bff70aa49c66ce",
-   "strategy": "0x0000000000000000000000000000000000000000",
+   "clone": "0x0dd20d76b600e8e68326ae4d2edfde134f739f9c",
+   "strategies": [],
    "delegate": "0x976ea74026e726554db657fa54763abd0c3a0aa9"
   },
   {
    "owner": "0x90f79bf6eb2c4f870365e785982e1f101e93b906",
-   "clone": "0x449264284b572ac8e066cd695b2ec4e9018de1fe",
-   "strategy": "0x121c11ca1b262e7a6ec03243a3ccaf826c3ecf62",
+   "clone": "0x9347d7b84394551b61c79c558ce124e84547548f",
+   "strategies": [
+    "0x09601fba6c50825ff4a95112008311e21f3f24d9"
+   ],
    "delegate": "0x0000000000000000000000000000000000000000"
   }
  ],

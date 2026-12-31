@@ -26,7 +26,7 @@ impl<T: RpcTransport> Loop<'_, T> {
                 return Some(end);
             }
             if self.rollbacks != rollbacks {
-                drop_inputs(&mut pending, queued);
+                discard(&mut self.fetches, (&mut pending, queued)).await;
             }
         }
     }
@@ -103,8 +103,8 @@ impl<T: RpcTransport> Loop<'_, T> {
                 );
                 Some(paused(pipeline, PauseReason::DeepReorg.row()).await)
             }
-            // SYNC.md 10.4, "Pushed blocks": the state lacks the block's logs, and may lack others': an operator's, as
-            // a verification's difference is (STATE.md 9.2)
+            // SYNC.md 10.4, "The logs bloom": the state lacks the block's logs, and may lack others': an operator's, as a
+            // verification's difference is (STATE.md 9.2)
             Instruction::Missed { block } => {
                 if instructions::missed_is_stale(block, &self.journal.borrow()) {
                     return None;
@@ -112,7 +112,7 @@ impl<T: RpcTransport> Loop<'_, T> {
                 tracing::error!(
                     chain = self.label,
                     block = block.0,
-                    "a block taken from pushes has logs the state lacks: paused"
+                    "a block its logsBloom excluded has logs the state lacks: paused"
                 );
                 let row = PauseRow {
                     at_block: Some(block.0),
@@ -123,10 +123,10 @@ impl<T: RpcTransport> Loop<'_, T> {
         }
     }
 
-    /// Reads `input` over HTTP beside the task when it is a block taken from pushes that is checked (SYNC.md 10.4,
-    /// "Pushed blocks").
+    /// Reads the logs of `input` beside the task when it is a block taken with no request that is checked (SYNC.md 10.4,
+    /// "The logs bloom").
     fn check(&mut self, pipeline: &Pipeline<'_, T>, input: &BlockInput) {
-        if input.reason != Reason::Pushed || !push::sampled(input.number) {
+        if input.reason != Reason::Pushed || !bloom::sampled(input.number) {
             return;
         }
         while let Some(ended) = self.checks.try_join_next() {
@@ -139,11 +139,15 @@ impl<T: RpcTransport> Loop<'_, T> {
         }
         let deployment = pipeline.context.deployment;
         let chain_id = deployment.config.chain_id;
-        if let Some(pushes) = Pushes::of(chain_id, self.live.settings.push_empty_blocks) {
+        if let Some(gate) = LogsBloom::of(chain_id, self.live.settings.logs_bloom) {
             let rpc = Arc::clone(&self.live.rpc);
-            self.checks.spawn(push::check(
-                (rpc, deployment.config, deployment.book_start),
-                (pushes, input.clone()),
+            self.checks.spawn(bloom::check(
+                (
+                    rpc,
+                    pipeline.context.contracts.clone(),
+                    deployment.book_start,
+                ),
+                (gate, input.clone()),
                 (self.live.heads.view(), self.queue.clone()),
             ));
         }
@@ -157,12 +161,12 @@ impl<T: RpcTransport> Loop<'_, T> {
     }
 
     /// SYNC.md 4.3 step 5: every input taken and every read in flight above `to` is discarded, with the creations it
-    /// found; the next block taken is `to + 1`. A rollback waiting to run again is dropped (10.6): the chain the
-    /// handler agreed on has the deployment's block at `to`, and so every block below it; were the waiting one still
-    /// needed, the handler sends it again.
+    /// found, and no header pushed above it stands (10.4); the next block taken is `to + 1`. A rollback waiting to run
+    /// again is dropped (10.6): the chain the handler agreed on has the deployment's block at `to`, and so every block
+    /// below it; were the waiting one still needed, the handler sends it again.
     fn rolled_back(&mut self, to: u64) {
+        self.live.heads.rolled_back(to);
         self.taken.clear();
-        self.fetches.abort_all();
         self.fetching.clear();
         self.waiting.clear();
         self.attempts.clear();
@@ -170,8 +174,8 @@ impl<T: RpcTransport> Loop<'_, T> {
         self.commit_at = None;
         self.confirm_at = None;
         self.rollback_at = None;
-        // the inputs already on the queue were fetched before it (4.3 step 5); only a change of this count is read, so
-        // its wrapping round is harmless
+        // the fetches in flight and the inputs already on the queue are of before it (4.3 step 5), and go once the
+        // count moves; only its change is read, so its wrapping round is harmless
         self.rollbacks = self.rollbacks.wrapping_add(1);
         self.journal
             .send_modify(|journal| journal.tail.retain(|number, _| *number <= to));
@@ -193,6 +197,11 @@ impl<T: RpcTransport> Loop<'_, T> {
             Err(_) => return None,
         };
         self.fetching.remove(&number);
+        // SYNC.md 10.3: the chain left for a lower head meanwhile: there is no such block to take, until a head names
+        // it
+        if self.live.heads.view().borrow().known < Some(number) {
+            return None;
+        }
         let attempt = self.attempts.entry(number).or_insert(0);
         let backoff = crate::backoff::delay(*attempt);
         // the backoff caps at 15 s long before u32::MAX attempts
@@ -203,10 +212,6 @@ impl<T: RpcTransport> Loop<'_, T> {
                 self.waiting
                     .insert(number, Instant::now().checked_add(backoff)?);
                 return None;
-            }
-            // SYNC.md 3.6: a read that touches a finalized block
-            FetchError::Agree(error) if number <= self.finalized.borrow().0 => {
-                BatchError::FinalRead(RangeError::Agree(error))
             }
             FetchError::Agree(error) => BatchError::Read(error),
         };
@@ -227,12 +232,17 @@ async fn paused<T: RpcTransport>(pipeline: &mut Pipeline<'_, T>, row: PauseRow) 
     LiveEnd::End(written.map(|_| Ended::Paused(row)))
 }
 
-/// SYNC.md 4.3 step 5: after a rollback, the inputs already waiting, in `pending` or on the queue, were fetched before
-/// it: they go; the other instructions stay, in their order (10.2).
-fn drop_inputs(
-    pending: &mut std::collections::VecDeque<Instruction>,
-    queued: &mut InstructionReceiver,
+/// SYNC.md 4.3 step 5: after a rollback, the fetches in flight and the inputs already waiting, in `pending` or on the
+/// queue, are of before it: they go; the other instructions stay, in their order (10.2). A fetch may be sending its
+/// input as it is stopped, so each has ended before the queue is emptied.
+async fn discard<F: 'static>(
+    fetches: &mut JoinSet<F>,
+    (pending, queued): (
+        &mut std::collections::VecDeque<Instruction>,
+        &mut InstructionReceiver,
+    ),
 ) {
+    fetches.shutdown().await;
     pending.retain(|instruction| !matches!(instruction, Instruction::Apply(_)));
     while let Some(instruction) = queued.try_recv() {
         if !matches!(instruction, Instruction::Apply(_)) {
@@ -256,8 +266,8 @@ mod tests {
             senders: BTreeMap::new(),
             reason: Reason::Fetched,
             finalized: (1, B256::repeat_byte(1)),
-            watched: BTreeSet::new(),
-            creations: Vec::new(),
+            watched: Created::default(),
+            creations: Created::default(),
         })
     }
 
@@ -267,6 +277,33 @@ mod tests {
             Instruction::RollBack(_) => "rollback",
             Instruction::Deep { .. } => "deep",
             Instruction::Missed { .. } => "missed",
+        }
+    }
+
+    /// A stand-in for a deployment's fetches with none in flight.
+    fn no_fetches() -> JoinSet<()> {
+        JoinSet::new()
+    }
+
+    /// Spec: SYNC 4.3 step 5 (after a rollback every fetch in flight goes: one at work on another thread as it is
+    /// stopped sends its input before the queue is emptied, never after)
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_fetch_at_work_as_a_rollback_comes_leaves_no_input() {
+        for _ in 0..50 {
+            let (queue, mut queued) = crate::pipeline::instructions::queue(8);
+            let (begun, beginning) = tokio::sync::oneshot::channel();
+            let mut fetches = JoinSet::new();
+            fetches.spawn(async move {
+                begun.send(()).unwrap();
+                // its answer decoded and compared, without a pause at which it could be stopped
+                std::thread::sleep(Duration::from_millis(2));
+                queue.send(Instruction::Apply(input(13))).await.ok();
+            });
+            beginning.await.unwrap();
+            let mut pending = std::collections::VecDeque::new();
+            discard(&mut fetches, (&mut pending, &mut queued)).await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            assert!(queued.try_recv().is_none(), "an input after the rollback");
         }
     }
 
@@ -296,7 +333,7 @@ mod tests {
             Instruction::Apply(input(12)),
             Instruction::RollBack(back),
         ]);
-        drop_inputs(&mut pending, &mut queued);
+        discard(&mut no_fetches(), (&mut pending, &mut queued)).await;
         let kinds: Vec<&str> = pending.iter().map(kind).collect();
         assert_eq!(kinds, vec!["rollback", "deep", "missed"]);
         assert!(queued.try_recv().is_none(), "the queue emptied");

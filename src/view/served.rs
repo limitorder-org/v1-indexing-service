@@ -7,7 +7,7 @@
 use alloy_primitives::B256;
 use olobook_core::protocol::events::RawLog;
 use olobook_core::protocol::ids::TokenId;
-use olobook_core::state::{ApplyError, BlockInput, DeploymentState};
+use olobook_core::state::{ApplyError, BlockInput, DeploymentState, Sources};
 
 use super::message::BlockMessage;
 
@@ -60,9 +60,9 @@ impl Served {
         &self.state
     }
 
-    /// Applies a `block` message (API.md 4.3): its logs and senders, then its tokens' metadata, each a change of this
-    /// block, which registered the token or came after (SYNC.md 5.3); its hashes MUST be the state's after it. On an
-    /// error the state is as it was.
+    /// Applies a `block` message (API.md 4.3): the sources it sets, its logs and senders, then its tokens' metadata, each
+    /// a change of this block, which registered the token or came after (SYNC.md 5.3); its hashes MUST be the state's
+    /// after it. On an error the state is as it was.
     pub fn apply(&mut self, message: &BlockMessage) -> Result<(), ServedError> {
         let before = self.state.book().cursor().block;
         let logs: Vec<RawLog> = message
@@ -77,10 +77,12 @@ impl Served {
                 tx_index: log.tx_index,
             })
             .collect();
+        let sources = message.sources.as_ref().map(Sources::from);
         let input = BlockInput {
             number: message.number,
             hash: message.hash,
             time: message.time,
+            sources: sources.as_ref(),
             logs: &logs,
             senders: &message.senders,
         };

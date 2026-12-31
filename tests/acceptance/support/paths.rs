@@ -14,7 +14,7 @@ fn full_hashes(recorder: &Recorder) -> BTreeMap<u64, String> {
 }
 
 /// The follower applied the `applied` blocks in the live mode, each fetched on its own or, some of them when `pushes`,
-/// taken from its pushed header, with no handover to catch-up mode; the reference none, and handed over once, at its
+/// taken with no request, with no handover to catch-up mode; the reference none, and handed over once, at its
 /// resume (SYNC.md 9, 10.1, 10.4).
 pub(crate) async fn check_paths(what: &str, metrics: &[String; 2], (applied, pushes): (u64, bool)) {
     let mut texts = Vec::new();
@@ -23,7 +23,7 @@ pub(crate) async fn check_paths(what: &str, metrics: &[String; 2], (applied, pus
     }
     let mut taken = live_blocks(&texts[0]);
     let pushed = taken.remove("pushed").unwrap_or(0);
-    eprintln!("{what}: {pushed} of {applied} blocks taken from pushed headers");
+    eprintln!("{what}: {pushed} of {applied} blocks taken with no request");
     assert_eq!(pushed > 0, pushes, "{what}: {pushed} pushed");
     if pushes {
         *taken.entry("fetched".to_owned()).or_default() += pushed;

@@ -229,7 +229,10 @@ mod tests {
             finalized_block: 9,
             finalized_hash: B256::repeat_byte(9),
         };
-        let config = DeploymentConfig::book_only(31_337, Address::repeat_byte(0xb0));
+        let config = DeploymentConfig {
+            chain_id: 31_337,
+            book: Address::repeat_byte(0xb0),
+        };
         DeploymentState::from_rows(config, cursor, &rows, std::collections::BTreeMap::new())
             .unwrap()
     }

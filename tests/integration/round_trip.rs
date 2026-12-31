@@ -8,26 +8,27 @@ use olobook_core::protocol::ids::{MarketId, Pos, Tick, VersionNo};
 use olobook_core::state::encoding::{Encode, encode};
 use olobook_core::state::tables::rows::{PairDefaultRow, WarmRangeRow};
 use olobook_core::state::tables::{RowWrite, StateRows, Table};
-use olobook_core::state::types::FlipPair;
-use olobook_core::state::{DeploymentConfig, DeploymentState};
+use olobook_core::state::types::{Broker, FlipPair, FlipStrategy};
+use olobook_core::state::{DeploymentConfig, DeploymentState, Sources};
 use olobook_indexer::fetch::sizer::RangeSizer;
 use olobook_indexer::pipeline::batch::{Deployment, run_final};
 use olobook_indexer::pipeline::first_start::{FIRST_EPOCH, from_start};
 use olobook_indexer::rpc::agree::Pool;
 use olobook_indexer::store::cursor::CursorStatus;
-use olobook_indexer::store::deployments::StartBlocks;
+use olobook_indexer::store::load;
 use olobook_indexer::store::rows::{read, state};
 use olobook_indexer::view::{PublishedView, Publisher};
 use serde_json::Value;
 
 use crate::sample_batch::{assert_loads_back, pool_of};
+use crate::support::contracts;
 use crate::support::fake_chain::{FakeChain, empty_after, read_stream};
 use crate::support::pg::TestDb;
 
 const ACCEPTANCE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/acceptance");
 
 /// The current-state tables (SCHEMA.md 3).
-const STATE_TABLES: [&str; 18] = [
+const STATE_TABLES: [&str; 19] = [
     "book_settings",
     "pair_defaults",
     "tokens",
@@ -45,6 +46,7 @@ const STATE_TABLES: [&str; 18] = [
     "flip_strategies",
     "flip_pairs",
     "flip_leg_bindings",
+    "sources",
     "wallet_hourly",
 ];
 
@@ -52,31 +54,18 @@ fn read_json(path: &str) -> Value {
     serde_json::from_str(&std::fs::read_to_string(format!("{ACCEPTANCE}/{path}")).unwrap()).unwrap()
 }
 
-/// The acceptance deployment's sources and start blocks (tests/acceptance/fixtures/deployment.json).
-fn acceptance() -> (DeploymentConfig, StartBlocks) {
+/// The acceptance deployment, its router and factories, and its book's deployment block
+/// (tests/acceptance/fixtures/deployment.json).
+fn acceptance() -> ((DeploymentConfig, Sources), u64) {
     let deployment = read_json("fixtures/deployment.json");
-    let address = |name: &str| {
-        deployment[name]
-            .as_str()
-            .unwrap()
-            .parse::<Address>()
-            .unwrap()
-    };
-    let start = |name: &str| deployment["startBlocks"][name].as_u64().unwrap();
+    let address = |name: &str| -> Address { deployment[name].as_str().unwrap().parse().unwrap() };
     let config = DeploymentConfig {
         chain_id: deployment["chainId"].as_u64().unwrap(),
         book: address("book"),
-        router: Some(address("router")),
-        broker_factory: Some(address("brokerFactory")),
-        flip_factory: Some(address("flipFactory")),
     };
-    let starts = StartBlocks {
-        book: start("book"),
-        router: Some(start("router")),
-        broker_factory: Some(start("brokerFactory")),
-        flip_factory: Some(start("flipFactory")),
-    };
-    (config, starts)
+    let sources = contracts::sources(&deployment);
+    let book_start = deployment["startBlocks"]["book"].as_u64().unwrap();
+    ((config, sources), book_start)
 }
 
 /// Scenario A first-started, applied and committed in one batch: the deployment, its state, and each published
@@ -107,9 +96,11 @@ pub(crate) async fn scenario_a_then(
     let ran = stream.len() - held - usize::try_from(extra).unwrap();
     let last = stream[ran - 1].clone();
     let left: Vec<u64> = stream[ran..].iter().map(|b| b.number).collect();
-    let (config, starts) = acceptance();
+    let ((config, sources), book_start) = acceptance();
     let rpc = pool_of(&stream);
-    let started = from_start(&db.pool, &rpc, config, &starts).await.unwrap();
+    let started = from_start(&db.pool, &rpc, (config, sources), book_start)
+        .await
+        .unwrap();
     let cursor = *started.state.book().cursor();
     let publisher = Publisher::new(
         PublishedView {
@@ -129,7 +120,7 @@ pub(crate) async fn scenario_a_then(
         generation: started.row.generation,
         epoch: FIRST_EPOCH,
         config,
-        book_start: starts.book,
+        book_start,
     };
     let mut sizer = RangeSizer::new(5_000, 100_000);
     let (state, result) = run_final(
@@ -380,4 +371,69 @@ async fn flip_pairs_round_trip_through_the_database() {
     )
     .await;
     assert!(rows_of(&db, deployment.dep).await.flip_pairs.is_empty());
+}
+
+/// Spec: SCHEMA 3.9 (a clone may have several strategies, each its own row; `factory`, the emitter of the log that
+/// registered a clone or a strategy), 6 (upserts parents first, deletes children first); STATE 2 (`Broker.factory`,
+/// `FlipStrategy.factory`), 3 (a clone's strategies, by address), 6.2, 7 steps 1 and 5
+#[tokio::test]
+async fn two_strategies_of_a_clone_round_trip_through_the_database() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let (deployment, state, _) = scenario_a(&db).await;
+    let (clone, broker) = state.book().brokers().next().unwrap();
+    let first = state.strategies_of(*clone).next().unwrap();
+    // a second set: a clone of another BrokerFactory with a strategy, and a second strategy of the first clone
+    let [factory, flips, other_flips, other_clone] =
+        [0xb2, 0xf2, 0xf3, 0x02].map(Address::repeat_byte);
+    let clones = [Broker {
+        clone: other_clone,
+        factory,
+        ..broker.clone()
+    }];
+    let strategy = |strategy: u8, broker: Address, factory: Address| FlipStrategy {
+        strategy: Address::repeat_byte(strategy),
+        broker,
+        factory,
+        ..first.clone()
+    };
+    let strategies = [
+        strategy(0x01, *clone, flips),
+        strategy(0xff, other_clone, other_flips),
+    ];
+    let clones_of = |delete| writes_of(Table::Brokers, &clones, |b| encode(&b.clone), delete);
+    let strategies_of = |delete| {
+        writes_of(
+            Table::FlipStrategies,
+            &strategies,
+            |s| encode(&s.strategy),
+            delete,
+        )
+    };
+    write(
+        &db,
+        deployment.dep,
+        &[clones_of(false), strategies_of(false)].concat(),
+    )
+    .await;
+
+    let mut conn = db.pool.acquire().await.unwrap();
+    let loaded = load::state(&mut conn, deployment.dep, deployment.config)
+        .await
+        .unwrap()
+        .unwrap();
+    let of = |clone: Address| loaded.strategies_of(clone).cloned().collect::<Vec<_>>();
+    assert_eq!(of(*clone), [strategies[0].clone(), first.clone()]);
+    assert_eq!(of(other_clone), [strategies[1].clone()]);
+    assert_eq!(loaded.book().broker(other_clone), Some(&clones[0]));
+    assert_eq!(loaded.book().broker(*clone), Some(broker));
+
+    write(
+        &db,
+        deployment.dep,
+        &[clones_of(true), strategies_of(true)].concat(),
+    )
+    .await;
+    assert_loads_back(&db, &deployment, &state).await;
 }

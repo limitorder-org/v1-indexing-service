@@ -8,16 +8,16 @@ use alloy_primitives::{Address, U256};
 use olobook_core::derived::balances::{flip_pending_leg, flip_pending_records};
 use olobook_core::protocol::ids::{MarketId, Pos, Tick, VersionNo};
 use olobook_core::state::DeploymentState;
+use olobook_indexer::fetch::plan::Contracts;
 use olobook_indexer::fetch::sizer::RangeSizer;
 use olobook_indexer::pipeline::batch::Context;
-use olobook_indexer::pipeline::first_start::from_start;
 use olobook_indexer::pipeline::round::Pipeline;
 use olobook_indexer::store::cursor::CursorStatus;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
-use crate::pipeline::{start_blocks, until_idle, writer_of};
-use crate::reads::{config, http, pool};
+use crate::pipeline::{first_started, until_idle, writer_of};
+use crate::reads::{http, pool};
 use crate::scenario_a::read_expected;
 use crate::support::anvil::{Anvil, Fixture};
 use crate::support::pg::TestDb;
@@ -247,7 +247,7 @@ fn assert_pairs(fixture: &Fixture, checkpoint: &Value, orders: &[Value]) {
 
 /// The owner's live pairs over HTTP (API.md 6.7) against the checkpoint's: each pair's word, its legs (their
 /// positions, incarnations and stored amounts, ALGORITHMS.md 11.5; none for an empty leg), its flip counts, round
-/// trips and those of the last 24 hours (11.4), in the checkpoint's order (by clone, then pair id).
+/// trips and those of the last 24 hours (11.4), in the checkpoint's order (by clone, strategy address, then pair id).
 async fn assert_pairs_read(accounts: &str, fixture: &Fixture, checkpoint: &Value) {
     let what = format!("pairs read after {}", checkpoint["after"]);
     let (status, read) = service::get(&format!("{accounts}/pairs")).await;
@@ -320,16 +320,14 @@ async fn the_flip_pending_legs_and_their_jit_orders_are_the_expected_files() {
     let a = read_expected("A.json");
     let checkpoints = a["flipPending"]["checkpoints"].as_array().unwrap();
     let rpc = pool(vec![http(&anvil.url)], 1);
-    let starts = start_blocks(&fixture.deployment["startBlocks"]);
-    let started = from_start(&db.pool, &rpc, config(&fixture), &starts)
-        .await
-        .unwrap();
-    let (deployment, publisher) = writer_of(&started, &starts);
+    let started = first_started(&db, &rpc, &fixture).await;
+    let (deployment, publisher) = writer_of(&started);
     let mut pipeline = Pipeline {
         context: Context {
             pool: &db.pool,
             rpc: &rpc,
             deployment: &deployment,
+            contracts: Contracts::of(&started.state),
             publisher: &publisher,
             cancel: CancellationToken::new(),
             held: Box::leak(Box::new(olobook_indexer::store::Held::new(&db.pool))),
@@ -341,6 +339,7 @@ async fn the_flip_pending_legs_and_their_jit_orders_are_the_expected_files() {
         reconcile_in_backfill: false,
         unavailable: false,
         concurrency: 1,
+        configured: None,
     };
     let mut state = until_idle(&mut pipeline, started.state).await.0;
     let mut checked = 0;

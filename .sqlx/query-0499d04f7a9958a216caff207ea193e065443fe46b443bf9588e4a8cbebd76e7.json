@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM swaps WHERE dep = $1 AND block_number > $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0499d04f7a9958a216caff207ea193e065443fe46b443bf9588e4a8cbebd76e7"
+}

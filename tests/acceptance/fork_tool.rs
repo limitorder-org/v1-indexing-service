@@ -14,7 +14,7 @@ use crate::support::rpc_proxy::RpcProxy;
 use crate::support::service::{
     self, Options, Process, database_url, scratch, serve_files, store_and_key, wait_for_synced,
 };
-use crate::support::{actions, dump, metrics, pg, recorder};
+use crate::support::{actions, contracts, dump, metrics, pg, recorder};
 
 #[path = "../../tools/fork/chain.rs"]
 #[expect(
@@ -38,17 +38,20 @@ mod flow;
 mod runs;
 #[path = "../../tools/fork/scenario.rs"]
 mod scenario;
+#[path = "../../tools/fork/second.rs"]
+mod second;
 
-/// The run's blocks on a fork at `fork_block`: the scenario's nine, the finality lag's four, and those mined while a
-/// token was pending; compared, the scenario's eight with OLO logs, the lag's four, and the last final block, which
-/// the reference publishes whatever it holds (SYNC.md 2.3, 6.1): the scenario's last, or an empty one mined after it.
+/// The run's blocks on a fork at `fork_block`: the scenario's twelve, the finality lag's four, and those mined while a
+/// token was pending; compared, the scenario's ten with OLO logs, the lag's four, and the last final block, which the
+/// reference publishes whatever it holds (SYNC.md 2.3, 6.1): the scenario's last, or an empty one mined after it. The
+/// scenario's funding block has no OLO log, and neither has the second set's deployment.
 fn assert_blocks(report: &flow::Report, fork_block: u64) {
     let [before, after] = report.waited;
     assert_eq!(
         (report.head, report.compared),
         (
-            fork_block + before + 13 + after,
-            12 + usize::from(after > 0)
+            fork_block + before + 16 + after,
+            14 + usize::from(after > 0)
         )
     );
 }
@@ -56,8 +59,8 @@ fn assert_blocks(report: &flow::Report, fork_block: u64) {
 /// Spec: VERIFICATION 6 (the fork test's scenario on the deployed contracts, every transaction succeeding; its follower
 /// by the live mode's per-block fetch, every block with no handover, and its reference by catch-up rounds alone, SYNC
 /// 9, 10.1, 10.4; the reference publishes the follower's full hash at every block it published, from the scenario's
-/// eight blocks with OLO logs, its funding block having none, and the finality lag's four empty blocks, which are the
-/// reference's tail, SYNC 2.3, 6.1; the same state and tables at the end; the follower's state equal to the fork's at
+/// ten blocks with OLO logs and the finality lag's four empty blocks, which are the reference's tail, SYNC 2.3, 6.1;
+/// a second set listed before it is deployed by CREATE2 and used after; the same state and tables at the end; the follower's state equal to the fork's at
 /// the last block, STATE 9.2); ACCEPTANCE 1
 #[tokio::test]
 async fn the_fork_test_passes_on_a_fork_of_the_acceptance_chain() {

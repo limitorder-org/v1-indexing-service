@@ -17,7 +17,10 @@ The key words MUST, MUST NOT and MAY are normative.
 - `P(t)`, `quoteDown`, `quoteUp`, `feeDown`, `toUnits` are OI's (OI 1.2, notation). All arithmetic is exact integer
   arithmetic on unbounded integers; nothing in this document rounds except where a function says so.
 - Addresses are compared as 20-byte values. A topic holding an address MUST have its top 12 bytes zero.
-- `book`, `router`, `brokerFactory`, `flipFactory` are the configured addresses of one deployment (CONFIG.md).
+- `book` is the configured address of one deployment's book. Its **sources** are the contracts beside the book whose
+  logs are read: the **listed** routers, BrokerFactories and FlipStrategyFactories, the three lists of the state
+  (`BookState.sources`, STATE.md 2), which begin as the configuration's (CONFIG.md 3.4) and change only at the beginning
+  of a block (8, "The sources"; SYNC.md 7.9). Every listed contract counts alike, wherever it stands in its list.
 
 ### 1.2 Position of a log
 
@@ -49,10 +52,11 @@ log is a Claimed of the same order" holds across them.
 ### 1.4 Attribution
 
 `attr(a)` is the owner of the Broker clone `a` when `a` is a **registered clone** at the log being processed (a clone
-of the configured BrokerFactory, registered by the transaction prologue of its creation transaction: 2.1), else `a`
-itself. A clone's owner is fixed at its creation (the clone stores it in its code: no transfer), so `attr` of an
-address never changes once the clone exists. A broker that is not a clone of the configured factory (a self-built
-broker) is not registered, and `attr` of it is itself. Without the Broker source, `attr(a) = a` for every address.
+of a listed BrokerFactory, registered by the transaction prologue of its creation transaction: 2.1), else `a` itself. A
+clone's owner is fixed at its creation (the clone stores it in its code: no transfer), so `attr` of an address never
+changes once the clone exists. A broker that is no listed factory's clone (a self-built broker, a clone of a factory
+that is not listed) is not registered, and `attr` of it is itself. With no BrokerFactory listed, `attr(a) = a` for every
+address.
 
 Every row that names a wallet stores both the address the chain logged (`maker`, `taker`, `user`) and its attribution
 (`owner`), so a wallet's queries include its clones' rows without a join.
@@ -63,22 +67,22 @@ A log is decoded only by the table of its emitter's source (section 3). Decoding
 
 1. the number of topics equals the signature's (indexed parameters plus topic 0);
 2. the data length equals the signature's static size, or for `bytes` parameters the ABI encoding is canonical: the
-   offset is the head's size, 32 × the number of data (non-indexed) parameters (32 for `Ops`, 160 for `Take`), the
-   length word is followed by exactly `ceil(len / 32)` words, padding bytes are zero;
+   offset is the head's size, 32 × the number of data (non-indexed) parameters (32 for `Ops`, 160 for `Take`, 192 for
+   `Traded`), the length word is followed by exactly `ceil(len / 32)` words, padding bytes are zero;
 3. every `address` value (topic or word) has its top 12 bytes zero; every `uintN` with N < 256 fits in N bits; every
    `bool` is 0 or 1;
 4. the reserved bits of each packed word this document lists are zero.
 
-A log from a configured address whose topic 0 is not in its source's table, or that fails a check, is a
-**decode error**. A log that decodes but breaks a consistency check of sections 4 to 7 is an **inconsistent log**.
-What follows depends on the emitter:
+A log of the book, a listed contract, a registered clone or a registered strategy whose topic 0 is not in its source's
+table, or that fails a check, is a **decode error**. A log that decodes but breaks a consistency check of sections 4 to
+7 is an **inconsistent log**. What follows depends on the emitter:
 
 - **Book logs** (emitter `book`, section 4) and the book-state checks of the epilogue (7.6): a decode error or an
   inconsistent log stops the chain's pipeline before the batch commits. The batch rolls back,
   `chain_cursor.status` becomes `paused` with the reason and the log's position, and an alert fires (SYNC.md 6.4). The
   book's state is the core every other number rests on; a skipped book log would leave state and history wrong with no
   trace.
-- **Periphery logs** (the router, the factories, clones and strategies: section 5): a decode
+- **Periphery logs** (the routers, the factories, clones and strategies: section 5): a decode
   error or a failed check never pauses the chain. The log's effects that can be applied are applied, the rest are not,
   and one **anomaly** row records it (`anomalies`, SCHEMA.md 4.6: the log's position, its emitter, the check that
   failed), with a warning log and the metric `olobook_anomalies_total{kind}`. Periphery records only add attribution
@@ -89,11 +93,12 @@ What follows depends on the emitter:
 take's quote and fee, a fee pot) fits 256 bits in every log, so one that does not is an inconsistent log. An amount only
 this service computes never pauses the chain, whatever the logs hold. A sum of them is exact up to `2^256 − 1` and
 **held** there past it, so it does not depend on the order of its terms: an order's lifetime totals (1.7), the amounts
-of a clone's Hosting totals (7.4), an owner's sums (ALGORITHMS.md 6, 7), an hourly value (ALGORITHMS.md 9.2), the value
-of the orders a take filled (ALGORITHMS.md 9.1). Three have a rule of their own: a flip's amount (ALGORITHMS.md 7.3); a
-Hosting's values, null where they do not fit: a transfer's, a total's and its own (ALGORITHMS.md 11.1, 11.2); and an
-account's flows (SYNC.md 5.4). A count only this service keeps is held too, at `2^31 − 1`, the most its column holds: an
-order's `modifications`, a slot's `update_count`, a clone's `unknown_transfers`.
+of a clone's Hosting totals (7.4) and of a swap (ALGORITHMS.md 10.1), an owner's sums (ALGORITHMS.md 6, 7), an hourly
+value (ALGORITHMS.md 9.2), the value of the orders a take filled (ALGORITHMS.md 9.1). Three have a rule of their own: a
+flip's amount (ALGORITHMS.md 7.3); a Hosting's values, null where they do not fit: a transfer's, a total's and its own
+(ALGORITHMS.md 11.1, 11.2); and an account's flows (SYNC.md 5.4). A count only this service keeps is held too, at
+`2^31 − 1`, the most its column holds: an order's `modifications`, a slot's `update_count`, a clone's
+`unknown_transfers`.
 
 ### 1.6 Touched accounts
 
@@ -190,17 +195,17 @@ transaction with `Transfer`s only changes nothing: section 6, API.md 4.3).
 | # | Source | address | topics |
 | --- | --- | --- | --- |
 | F1 | Book | `book` | none (every log of the book; 3.1 lists all it can emit) |
-| F2 | Router | `router` | `[Swept]` |
+| F2 | Routers | every listed router | `[TradedOnBook, Traded, Swept]` |
 | F3 | (retired: the Uncross source, 3.3) | | |
-| F4 | Broker factory | `brokerFactory` | `[BrokerCreated]` |
+| F4 | BrokerFactories | every listed BrokerFactory | `[BrokerCreated]` |
 | F5 | Broker clones | every registered clone (2.1) | none |
-| F6 | Strategy factory | `flipFactory` | `[StrategyCreated]` |
+| F6 | FlipStrategyFactories | every listed FlipStrategyFactory | `[StrategyCreated]` |
 | F7 | Strategies | every registered strategy (2.1) | none |
 | F8 | Transfers into the book | none | `[Transfer, null, book]` |
 | F9 | Transfers out of the book | none | `[Transfer, book]` |
 
-- F2 only with the Router source; F4, F5 with Broker; F6, F7 with Hosting (which requires Broker); F8 and F9 when
-  Broker or Router is configured.
+- F2 only with a router listed; F4, F5 with a BrokerFactory; F6, F7 with a FlipStrategyFactory (which requires a
+  BrokerFactory); F8 and F9 with a router or a BrokerFactory.
 - F4 and F6 are fetched for a range before F5 and F7, and the clones and strategies they create in the range (2.1,
   "Creations of a read") are added to F5 and F7 for the same range (a clone's or a strategy's first logs are in its
   creation transaction, before its creation log: 2.1).
@@ -212,17 +217,19 @@ transaction with `Transfer`s only changes nothing: section 6, API.md 4.3).
 
 ### 2.1 Creations and the transaction prologue
 
-A factory logs its creation event **after** the new contract's own logs. In v1-periphery's factories:
+A factory logs its creation event **after** the new contract's own logs. In v1-periphery's factories, a
+FlipStrategyFactory serving the clones of one BrokerFactory and making at most one strategy a clone:
 
 | Call | Logs, in order |
 | --- | --- |
 | `BrokerFactory.create(owner)` | clone `Initialized(owner)`; `BrokerCreated(owner, clone)` |
-| `BrokerFactory.createWith(delegates, modules)` with a FlipStrategyFactory module | strategy `PolicySet(policy)` (when the module's `init` sets one); strategy `Initialized(owner, clone)`; `StrategyCreated(owner, clone, strategy)`; clone `DelegateAdded(who, seat)` per seat (the modules' first); clone `Initialized(owner)`; `BrokerCreated(owner, clone)` |
+| `BrokerFactory.createWith(delegates, modules)` with a module of each of one or more FlipStrategyFactories | per module, in the modules' order: strategy `PolicySet(policy)` (when the module's `init` sets one); strategy `Initialized(owner, clone)`; `StrategyCreated(owner, clone, strategy)`. Then clone `DelegateAdded(who, seat)` per seat (the modules' first); clone `Initialized(owner)`; `BrokerCreated(owner, clone)` |
 | `FlipStrategyFactory.create(broker)` | strategy `Initialized(owner, broker)`; `StrategyCreated(owner, broker, strategy)` |
 
 So the state learns of a clone or a strategy from its creation log, but its first logs come before that log. The
 range's creation logs are therefore read first (step 1 of SYNC.md 2.3: F4 and F6, agreed), and indexed by transaction:
-`creations[tx_hash]` = its `BrokerCreated` and `StrategyCreated` logs, each decoded and from the configured factory.
+`creations[tx_hash]` = its `BrokerCreated` and `StrategyCreated` logs, each decoded and from a listed factory of its
+kind.
 A block read on its own is read again by its hash for the addresses its creation logs name, which brings
 the new contracts' earlier logs and their later ones in the block; a block read before an earlier block's creations
 were known is read again with them (SYNC.md 10.4).
@@ -230,33 +237,29 @@ were known is read again with them (SYNC.md 10.4).
 **Creations of a read.** What a read of creation logs adds to F5 and F7: the clone of every `BrokerCreated`, and the
 strategy of a `StrategyCreated` only when its broker is a clone the read was made with (registered before it, or found
 by an earlier read: SYNC.md 2.1, 2.3, 10.4) or the clone of one of the read's own `BrokerCreated` logs, before or after
-it in the read (`createWith` logs the strategy's before the clone's). The addresses a read is made with are the
-registered strategies as well as the clones, and a broker among them is kept too: that changes nothing, as no
-strategy is the broker of a `StrategyCreated` of the configured factory (its `factory()` is the FlipStrategyFactory,
-not the BrokerFactory, 5.5). A strategy of any other broker is one the
-prologue never registers (step 2 below, 5.5), so its address is never added and its own logs are never fetched: the
-core would find their emitter registered nowhere. The reads are SYNC.md's: the Q1 of a final part, of a span of one,
-or of a range read ahead; the Q1 of every block of a tail part, together; the kept logs of a block read on its own.
-A `create(broker)` calls its broker, so a clone that is a strategy's broker exists before the strategy's transaction:
-a clone the read creates after a `StrategyCreated` naming it is the same transaction's (`createWith`), which the
-prologue registers first (step 1), and the read keeps exactly the strategies the prologue registers.
+it in the read (`createWith` logs the strategy's before the clone's). A strategy of any other broker is one the prologue
+never registers (step 2 below, 5.5), so its address is never added and its own logs are never fetched: the core would
+find their emitter registered nowhere. The reads are SYNC.md's: the Q1 of a final part, of a span of one, or of a range
+read ahead; the Q1 of every block of a tail part, together; the kept logs of a block read on its own. A `create(broker)`
+calls its broker, so a clone that is a strategy's broker exists before the strategy's transaction: a clone the read
+creates after a `StrategyCreated` naming it is the same transaction's (`createWith`), which the prologue registers first
+(step 1), and the read keeps exactly the strategies the prologue registers.
 
 The **transaction prologue** runs before the first fetched log of each transaction is applied. For each creation of
 the transaction, in log order of the creation logs, `BrokerCreated` ones first:
 
-1. `BrokerCreated(owner, clone)`: register the clone: a `brokers` record `{ clone, owner, paused: false, strategy:
-   null, home_market_id: null, home_tick: null, unknown_transfers: 0, created: the BrokerCreated's
-   position and time }` with no delegates and no Hosting totals. From here `attr(clone) = owner` (1.4).
-2. `StrategyCreated(owner, broker, strategy)`, when `broker` is a registered clone: register the strategy: a
-   `flip_strategies` record `{ strategy, broker, owner, policy: disabled (`enabled` false, `min_eligible_filled` 0),
-   created: the StrategyCreated's position }`, and set the clone's `strategy`. One whose `broker` is not a registered
-   clone registers nothing (5.5).
+1. `BrokerCreated(owner, clone)` of any listed BrokerFactory: register the clone: a `brokers` record `{ clone, owner,
+   factory: the log's emitter, paused: false, home_market_id: null, home_tick: null, unknown_transfers: 0, created: the
+   BrokerCreated's position and time }` with no delegates and no Hosting totals. From here `attr(clone) = owner` (1.4).
+2. `StrategyCreated(owner, broker, strategy)` of any listed FlipStrategyFactory, when `broker` is a registered clone:
+   register the strategy: a `flip_strategies` record `{ strategy, broker, owner, factory: the log's emitter, policy:
+   disabled (`enabled` false, `min_eligible_filled` 0), created: the StrategyCreated's position }`. A clone may have
+   several, one of each FlipStrategyFactory (5.5). One whose `broker` is not a registered clone registers nothing (5.5).
 
 Then every log of the transaction, before or after its creation log, finds the clone and the strategy. The creation
-logs themselves only check their values against the registration (5.3, 5.5) and change nothing else, so the policy a
-`PolicySet` wrote during the strategy's initialization and the seats `DelegateAdded` wrote during the clone's are kept.
-Registration is a state change of the transaction's block like any other (STATE.md 6): a rollback of the block undoes
-it.
+logs themselves change nothing more (5.3, 5.5), so the policy a `PolicySet` wrote during the strategy's initialization
+and the seats `DelegateAdded` wrote during the clone's are kept. Registration is a state change of the transaction's
+block like any other (STATE.md 6): a rollback of the block undoes it.
 
 ## 3. Catalogue
 
@@ -367,11 +370,27 @@ inconsistent log when an op uses it.
   count different from `count`, or a Take whose `count` is 0 (a take that fills nothing logs no Take, OI 4.3), is a
   decode error. Every record's `units` MUST be ≥ 1 and `q ≤ 25`.
 
-### 3.2 Router (emitter `router`)
+### 3.2 Routers (emitter: a listed router)
 
 | Event | topic0 | Decoded fields |
 | --- | --- | --- |
+| `TradedOnBook(address indexed sender, uint256 dest)` | `0xdcb9d34c8860f6f65b8e5f44d26b9cf671a149de990398b9a5dd566e0bf5b8bb` | sender; of `dest` (below): recipient 0-159 (0: the sender), channel 224-247, native ETH out 255 |
+| `Traded(address indexed sender, address indexed recipient, address tokenIn, address tokenOut, uint256 amounts, uint256 fromBook, uint256 flags, bytes fills)` | `0xd2f6302402be6d5d7c789bda537fb782ccee1b21b873985c79804dc925390981` | sender; recipient; tokenIn; tokenOut; `amounts`: paid 0-127, received 128-255; `fromBook`: the same two of the trade's takes; `flags`: executor 0-159, native ETH in 160, native ETH out 161, channel 162-185, bits 186-255 MUST be 0; `fills` (below) |
 | `Swept(address indexed token, address indexed to, uint256 account, uint256 wallet)` | `0x8496dda4d04919fec296be83f4d7d178dafb7c0d3abe1553c092f1466e8f2928` | token; to; account; wallet |
+
+These are the logs of v1-periphery's OloRouter (`docs/OLO_ROUTER.md`; OI 4.5). Each of its trades logs one of the first
+two, its **event**: `Traded` when the trade called its executor, else `TradedOnBook`. A router of an earlier build logs
+`Swept` alone. Which of the two a router is, its logs tell, trade by trade (7.3): nothing in the configuration says it.
+
+**`dest` is the sender's own word,** a word of the call that made the trade, logged as they wrote it
+(`docs/OLO_ROUTER.md`, "The entry"). The bits beside its three fields are not read. Anybody can set any of them, so none
+of them makes an anomaly.
+
+**`fills` is not read.** It is what the executor answered, in that executor's own form, and anybody can name an executor
+of their own: it may have any length and hold anything. No rule of this document looks into it, so no `fills` makes an
+anomaly and no number rests on it. The swap's row keeps it as it stands, its length and its first 2,048 bytes, beside
+the executor's address (SCHEMA.md 4.10). Who knows the executor knows the form: PoolExecutor's is 64 bytes a part that
+traded (v1-periphery `docs/POOL_EXECUTOR.md`), 32 parts in what is kept.
 
 ### 3.3 Uncross (retired)
 
@@ -380,11 +399,11 @@ sides (3.1.3; v1-periphery `docs/OLO_UNCROSS.md`, "Retired from the deploy"), an
 have no OloFlashUncross. Its takes are the caller's (7.2): two `Take`s, and no `Ops` when the stream holds nothing else.
 Nothing marks them as an uncross, and no row does.
 
-### 3.4 Broker factory and clones
+### 3.4 BrokerFactories and clones
 
 | Emitter | Event | topic0 | Decoded fields |
 | --- | --- | --- | --- |
-| `brokerFactory` | `BrokerCreated(address indexed owner, address indexed broker)` | `0x82e236eed06c342a7b36699a4d41811b412ac571be337ec29dd1b0573187ed61` | owner; clone |
+| a listed BrokerFactory | `BrokerCreated(address indexed owner, address indexed broker)` | `0x82e236eed06c342a7b36699a4d41811b412ac571be337ec29dd1b0573187ed61` | owner; clone |
 | clone | `Initialized(address indexed owner)` | `0x908408e307fc569b417f6cbec5d5a06f44a0a505ac0479b47d421a4b2fd6a1e6` | owner |
 | clone | `PausedSet(bool paused)` | `0x40db37ff5c0bdc2c427fbb2078c8f24afea940abac0e3c23bb4ea3bf2da2b212` | paused |
 | clone | `DelegateAdded(address indexed who, uint256 seat)` | `0xea230cdda4ad29de0529d49bb502497d3776eab9b0546fa48eeef831e34254d7` | who; seat: expiry 0-63, generation 64-127, actions 128-143, allMarkets 144, bits 145-255 MUST be 0 |
@@ -397,17 +416,17 @@ Nothing marks them as an uncross, and no row does.
 | clone | `Rescued(address indexed owner, address indexed token, uint256 amount)` | `0x3af790fafda720819b2fc6e15090606e81154e0ac9a92d38ecad006d99d20ecc` | owner; token; amount |
 | clone | `NoncesInvalidated(address indexed signer, uint256 next)` | `0xaefdcbe44d08205b5c786d467d3fca2574658a4eaec5260b508e4a9a8191c9ee` | signer; next |
 
-The clones are v1-periphery's Broker (`src/broker/Broker.sol`), made by the configured BrokerFactory (CONFIG.md 5). A
-clone of a factory a deployment replaced stays on chain unregistered, its book activity its own (1.4). The Broker has no
+The clones are v1-periphery's Broker (`src/broker/Broker.sol`), made by a listed BrokerFactory (CONFIG.md 5). A
+clone of a factory that is not listed stays on chain unregistered, its book activity its own (1.4). The Broker has no
 per-delegate cap: it never logs `DelegateInflowSet`, an earlier Broker's event, so a delegate's `inflow` stays empty and
 a `Deposited` by a delegate changes no seat (5.4). An operator's pair entry on a paused clone reverts with `NotOperator`
 rather than `Paused`: a revert logs nothing and changes no state.
 
-### 3.5 Strategy factory and strategies
+### 3.5 FlipStrategyFactories and strategies
 
 | Emitter | Event | topic0 | Decoded fields |
 | --- | --- | --- | --- |
-| `flipFactory` | `StrategyCreated(address indexed owner, address indexed broker, address indexed strategy)` | `0x27b29fd8831617ae32cc016e8e7b6f137c66cffd9bd505cd913acc6c0eeb8449` | owner; clone; strategy |
+| a listed FlipStrategyFactory | `StrategyCreated(address indexed owner, address indexed broker, address indexed strategy)` | `0x27b29fd8831617ae32cc016e8e7b6f137c66cffd9bd505cd913acc6c0eeb8449` | owner; clone; strategy |
 | strategy | `Initialized(address indexed owner, address indexed broker)` | `0x3cd5ec01b1ae7cfec6ca1863e2cd6aa25d6d1702825803ff2b7cc95010fffdc2` | owner; clone |
 | strategy | `PolicySet((bool,uint112) policy)` | `0x93fc2589905b129a20b6fbe7511e20c5e14436885e56ffe7c9d5093b63fae0a5` | enabled; minEligibleFilled (two static words) |
 | strategy | `PairSet(uint32 indexed pairId, uint256 pair)` | `0x809a2afd0dd16c83fed1408d710e835175f9ce9df58e16776bce74b78bc171b2` | pairId; the **pair word**: bidPos 0-31, askPos 32-63, bidTick 64-89, askTick 90-115, bits 116-175 MUST be 0, marketId 176-207, version 208-223, bits 224-255 MUST be 0 |
@@ -416,7 +435,7 @@ rather than `Paused`: a revert logs nothing and changes no state.
 
 These are v1-periphery's FlipStrategy (Flip to Make pairs, OI 4.5; BROKER_HOSTING "FlipStrategy"). A strategy of
 an earlier FlipStrategyFactory logs `Flipped` under the same topic 0 with another meaning, and other `PolicySet` fields:
-such a factory is never configured (CONFIG.md 5).
+such a factory is never listed (CONFIG.md 5).
 
 ### 3.6 Tokens
 
@@ -739,9 +758,10 @@ snapshot takes them from the snapshot.
 
 ## 5. Periphery events: effects
 
-### 5.1 Router `Swept`
+### 5.1 A router's events
 
-No state, no rows. (The sweep's book `Withdraw` is applied as 4.14.)
+No state. `TradedOnBook` and `Traded` are read by the epilogue: whose the trade's takes are (7.2), how their money moved
+and the trade's row (7.3). `Swept` has no rows. (The book `Withdraw`s of a trade and of a sweep are applied as 4.14.)
 
 ### 5.2 Uncrossed (retired)
 
@@ -749,8 +769,8 @@ No source logs it (3.3).
 
 ### 5.3 BrokerCreated
 
-The clone was registered by its transaction's prologue (2.1). Checks: the registration's owner equals the event's.
-State and rows: none beyond the registration (`brokers` insert); the clone is in F5 for the whole range (2).
+The clone was registered by its transaction's prologue (2.1), from this log. No check. State and rows: none beyond the
+registration (`brokers` insert); the clone is in F5 for the whole range (2).
 
 ### 5.4 Clone events
 
@@ -771,19 +791,16 @@ initialization logs pass). A failed check is an anomaly (1.5): the row named bel
 
 ### 5.5 StrategyCreated
 
-The configured FlipStrategyFactory makes at most one strategy a broker (v1-periphery
-`src/hosting/FlipStrategyFactory.sol`): `createModule` while its BrokerFactory makes the clone (`createWith`, 2.1), and
-`create(broker)` by the broker's owner. `create` checks what the broker answers, its `owner()` the caller and its
-`factory()` that BrokerFactory, not that the BrokerFactory made it: a contract that answers so has a strategy too, and
-logs nothing a clone logs. CONFIG.md configures the factory with that BrokerFactory, so a strategy whose broker is a
-registered clone is that clone's.
+A FlipStrategyFactory makes at most one strategy a broker (v1-periphery `src/hosting/FlipStrategyFactory.sol`):
+`createModule` while its BrokerFactory makes the clone (`createWith`, 2.1), and `create(broker)` by the broker's owner.
+`create` checks what the broker answers, its `owner()` the caller and its `factory()` that BrokerFactory, not that the
+BrokerFactory made it: a contract that answers so has a strategy too, and logs nothing a clone logs. Several
+FlipStrategyFactories may serve one BrokerFactory, and a clone may have a strategy of each.
 
-The strategy was registered by its transaction's prologue (2.1). Checks: the registration's owner and broker equal the
-event's, the clone's owner is `owner`, and the clone had no other strategy. A `StrategyCreated` whose broker is not a
-registered clone (a contract that only answers as one, or a factory configured without its BrokerFactory) registered
-nothing: no strategy, and no F7 address, since no read adds it (2.1, "Creations of a read"), so the strategy's own logs
-are never fetched. It is an anomaly. A registered strategy's flips, flip-pending fills and Hosting numbers are computed
-(ALGORITHMS.md 7.3, 11).
+The strategy was registered by its transaction's prologue (2.1), its broker being a registered clone. A
+`StrategyCreated` of any other broker is an anomaly: it registered nothing, no strategy and no F7 address, since no read
+adds it (2.1, "Creations of a read"), so the strategy's own logs are never fetched. A registered strategy's flips,
+flip-pending fills and Hosting numbers are computed (ALGORITHMS.md 7.3, 11).
 
 The strategy is in F7 for the whole range (2).
 
@@ -795,45 +812,98 @@ the rows named below are not changed.
 **Pairs and legs** (OI 4.5; BROKER_HOSTING "FlipStrategy"). A pair `(S, pairId)` is a bid leg and an ask leg of one
 version of one market, `bidTick < askTick`, each the other's flip-to order: a flip claims one leg's fills and grows the
 other leg by them. Its legs are orders of `c`. The strategy records, per version and position, the pair whose leg it
-last rested there (`legPairOf`), and never clears it; the state keeps the same record, the **bindings** (STATE.md 2).
-A position bound to a pair holds the pair's leg on a side when `c`'s live record there is on that side, at the pair's
-tick for it, in the pair's version; any other order there, or none, leaves that leg empty.
+last rested there (`legPairOf`), and never clears it; the state keeps the same record, the **bindings** (STATE.md 2),
+each strategy's apart. A position that `S` bound to a pair holds the pair's leg on a side when `c`'s live record there
+is on that side, at the pair's tick for it, in the pair's version; any other order there, or none, leaves that leg
+empty. This says whose leg an order is now, what the contract would act on. An order can be a leg of a pair of each of
+two strategies of `c`, when one rested it where the other's leg used to rest (ALGORITHMS.md 7.3, "Several strategies").
 
-A pair log binds a position only where the strategy rested a leg in the same transaction. While a transaction is
-applied, every pool record of `c` that a `Placed` or an Ops PLACE created in it, and that no pair log of `S` has bound
-since, is kept in a list (not state; dropped at its epilogue). A `PairSet` binds each of its two positions that has
-such a record of its version on the leg's side at the leg's tick: hosting, amending and moving log the legs they rest
-before it, and relocating logs it before the flip that rests the legs. A `Flipped` binds its leg's position when the
-leg's record is such a record: a flip that rested an empty leg, or a move that rested a leg it grew in the newer
-version (a leg the move did not grow is bound by the move's `PairSet`). Each binding takes its record off the list.
+**An order's pair** is another question: the pair the order was placed for. The pair log that binds a new record, a
+`PairSet` or a `Flipped` of the transaction that created it, writes the pair `(S, pairId)` on the record
+(`PoolOrder.pair`, STATE.md 2), and nothing changes it later: not a flip that grows the order, an amend, a claim or a
+cancel, nor what becomes of the pair or of the position. A record that no pair log binds has none: it is an order the
+clone placed itself, wherever it rests. So such an order where a live pair's leg would rest is of no pair, though the
+strategy takes it for that leg; and an order its pair left behind is still of that pair [product].
 
-**An order's pair.** An order is of the pair whose `PairSet` or `Flipped` bound its position in the transaction that
-created its record, and of none when no pair log did. The pair is the record's, its incarnation included, not the
-position's, and nothing changes it later: not a flip that grows the order, an amend, a claim or a cancel, nor what
-becomes of the pair or of the position. So an order the clone placed itself where a live pair's leg would rest is of no
-pair, though the strategy takes it for that leg; and an order its pair left behind is still of that pair [product].
+**Which records a pair log binds.** To **bind** a record to a pair of `S` is to set S's binding of the record's market,
+version and position to the pair's id, and to write the pair on the record; a record is bound once at most. The strategy
+binds a leg when it places it, not when it modifies it, and its log does not say which it did. But it places or modifies
+a pair's legs directly before it logs the pair: the bid, then the ask, or, in a move into a newer version, the ask, then
+the bid. Three pairs or more hosted without probes go as a stream: `Ops` logs of PLACE ops alone, then the pairs' logs
+in a row (FlipStrategy `hostPairs`, `_hostStream`, `_movePair`). So the **clone's logs**, the transaction's book logs
+before the pair log whose caller (7.4) is `c`, tell it. A `Placed` or a `Modified` is **at a leg** when it is of the
+leg's market and version, at its position, on its side and at its tick (a `Modified`'s new tick).
+
+1. **`Flipped`** binds its leg's record when the last of the clone's logs is that record's `Placed`. A leg that only
+   grew was modified, and nothing is bound.
+2. **One `PairSet`.** The **second** leg is the ask, or, in a move (a version newer than the one the pair lives in), the
+   bid; the **first** is the other. The last of the clone's logs is the second leg's when it is at that leg. The log
+   before it, or the last itself when it was not the second leg's, is the first leg's when it is at that one. A
+   `Claimed` right before a `Modified` of the same order is part of the modify, and is passed over with it. A leg whose
+   log is a `Placed` has its record bound, unless a pair log bound it before.
+3. **A run of `PairSet`s:** two or more of `S` that each start a new pair, at log indices that follow one another, are
+   one stream. Its records are those that whole `Ops` logs of PLACE ops alone created, in the ops' order: the last of
+   the clone's logs, and, as long as no deal fits, the next before as well. All the records are **dealt** to the pairs,
+   both in their order, one or two each: the pair's bid leg's, its ask leg's, or both in that order. No deal fits before
+   all of the stream's logs are taken in, and one always fits then. When several fit, the one that gives two to the
+   first pair on which they differ is taken. Each `PairSet` binds the records dealt to its pair (the run is read ahead,
+   from the transaction's logs).
+4. **When no deal fits,** the pairs are set all the same, no record is bound, and one anomaly, `pair_mismatch`, stands
+   at the run's first log. The contracts never make such a run (VERIFICATION.md 1, "What a listed contract keeps").
+
+**What the logs do not tell.** Two shapes, which only the contract's `legPairOf` would settle:
+
+- **An order the clone placed itself, directly before** the strategy hosts, amends or relocates a pair that names its
+  position, on its side and at its tick, without placing a leg there: the order is taken for the leg. A run is never
+  read so.
+- **Two positions, each named by two pairs of one run,** as in (bid 1, ask 10), (bid 2, ask 10), (bid 2, ask 3): two
+  deals can fit.
+
+The order then has a wrong pair, and its position a wrong binding: a flip-pending leg can be shown whose flip does
+nothing on the chain. The book's state, the balances and the money attributed do not rest on it.
 
 | Event | Checks | State and rows |
 | --- | --- | --- |
 | Initialized(owner, broker) | they equal the strategy's registration | none |
 | PolicySet(policy) | | `enabled` and `min_eligible_filled` of `flip_strategies` (a `PolicySet` of the strategy's initialization, before its `StrategyCreated`, included) |
-| PairSet(pairId, pair) | `bidTick < askTick`; `bidPos ≠ askPos`; the market listed and `version` one of its versions | the pair upserted from the word: market, version, positions, ticks. A new pair starts with flip counts 0; a pair amended, relocated or moved keeps its counts. A move into the current version (`relocatePair`, or a flip of an older version's pair) keeps its pair id, so it is the same pair with a new version, never a retirement. The bindings above. A `flip_pair_events` row (below) |
+| PairSet(pairId, pair) | `bidTick < askTick`; `bidPos ≠ askPos`; the market listed and `version` one of its versions | the pair upserted from the word: market, version, positions, ticks. A new pair starts with flip counts 0; a pair amended, relocated or moved keeps its counts. A move into the current version (`relocatePair`, or a flip of an older version's pair) keeps its pair id, so it is the same pair with a new version, never a retirement. The records it binds, above: each one's `pair`, and its position's binding. A `flip_pair_events` row (below). |
 | PairCancelled(pairId, pair) | the pair is live and the word equals it (market, version, positions, ticks) | the pair's only retirement: removed from the state; the strategy's `retired_flips += bid flips + ask flips` and `retired_round_trips += min(bid flips, ask flips)`, so its counts stay (ALGORITHMS.md 11.4). Its bindings stay, as the strategy's do. A `flip_pair_events` row (below) |
-| Flipped(caller, pairId, leg) | `1 ≤ fromVersion ≤ version`; `version` is the market's current version; the pair is live at the leg's tick on the leg's side, in `version` when `fromVersion = version`, and in `fromVersion` when `fromVersion < version`: a move logs each leg it grew before the `PairSet` that moves the pair into `version` (FlipStrategy `_movePair`); in a move, the pair's leg on that side in `fromVersion` is not live (the move cancelled it, or it had none); `c`'s live record at `(marketId, version, pos)` is on that side at that tick, its `open` the leg's amount, and a `Placed` or `Modified` of `c` in this transaction made or changed it | a `flips` row (below); the pair's flip count of the leg's side + 1; the binding above |
+| Flipped(caller, pairId, leg) | `1 ≤ fromVersion ≤ version`; `version` is the market's current version; the pair is live at the leg's tick on the leg's side, in `version` when `fromVersion = version`, and in `fromVersion` when `fromVersion < version`: a move logs each leg it grew before the `PairSet` that moves the pair into `version` (FlipStrategy `_movePair`); `c`'s live record at `(marketId, version, pos)` is on that side at that tick, its `open` the leg's amount, and a `Placed` or `Modified` of `c` in this transaction made or changed it | a `flips` row (below); the pair's flip count of the leg's side + 1; the record it binds, above: its `pair`, and its position's binding |
 
 A `Flipped` logs one leg grown: its stored amount is larger than before the flip, and a flip of a pair whose legs both
 filled logs two (BROKER_HOSTING "Both legs filled"). The `flips` row holds the strategy, the caller, the pair, the leg
 (`(marketId, version, pos, incarnation)` of its record, side, tick, `amount`), `from_version`, and:
 
 - `grown_by` = `amount` − `before`, where `before` is the leg's `open` just before this flip changed it, as FlipStrategy
-  compares it (`_flipPair`, `_restMoved`): the `open` that the last `Modified` of the leg's record
-  in this transaction replaced (4.9's `o`); 0 when a `Placed` made the record and the pair did not move; in a move
-  (`fromVersion < version`), the `open` of the pair's leg on that side in `fromVersion` just before its `Cancelled` in
-  this transaction (0 when that side had no live leg there; the checks leave no other case). A take of the leg earlier
-  in the same transaction is so left out, as the strategy leaves it out. A `Flipped` logs a leg whose stored amount
-  grew, so `grown_by > 0`: a `Flipped` whose `grown_by` would be 0 or less is an anomaly (1.5), and no row is written;
+  compares it (`_flipPair`, `_restMoved`): the `open` that the last `Modified` of the leg's record in this transaction
+  replaced (4.9's `o`); 0 when a `Placed` made the record and the pair did not move; in a move (`fromVersion <
+  version`), the `open` of the pair's leg on that side in `fromVersion` just before the move's own `Cancelled` of it
+  ("Whose cancel it was", below), 0 when there is none. A take of the leg earlier in the same transaction is so left
+  out, as the strategy leaves it out. A `Flipped` logs a leg whose stored amount grew, so `grown_by > 0`: a `Flipped`
+  whose `grown_by` would be 0 or less is an anomaly (1.5), and no row is written;
 - `round_trip`: true when the count just raised the pair's `min(bid flips, ask flips)` by one. A pair's round trips are
   a flip into each of its legs, once each (ALGORITHMS.md 11.4), so a strategy's rows with `round_trip` count them.
+
+**Whose cancel it was.** `cancelPairs` and a move cancel a pair's live legs right before they log the pair. So a cancel
+that ended a leg belongs to the first move or `PairCancelled` after it whose pair had the leg. A pair of another
+strategy with the same leg that moves or is cancelled later in the transaction found it empty: its amount before is 0.
+
+The logs do not always tell the strategy's cancel from the clone's own. When the clone itself cancels a leg and, later
+in the same transaction, its pair moves or is cancelled, the strategy found the leg empty. A `PairCancelled` does not
+say so: the clone's cancel is taken for the strategy's, and the leg's amount before is then too high. A `Flipped` of a
+move says it by its `amount`. What a move rests is made of the leg's own open and of `f`, the fills that it settled of
+the pair's other leg (FlipStrategy `_movePair`): a leg with `x` open is stored as
+
+```
+rests(x) = ask: stored(min(x + f, 2^112 − 1))
+           bid: stored(min(floor((quoteDown(x, bidTick) + quoteDown(f, askTick)) / P(bidTick)), 2^112 − 1))
+```
+
+with `stored(a)` = `units × 10^q` of `toUnits(a)` (OI 1.2), and `f` the `filled_paid` of the last `order_events` row
+with `filled_paid > 0`, before the `Flipped` in its transaction, at the other leg's position in `fromVersion`; 0 without
+one. So a cancel that ended the leg with `o` open was the clone's own, and `before` is 0, when `o ≥ amount`, since the
+leg grew, or when `rests(0) = amount` and `rests(o) ≠ amount`. Any other is the move's, and `before` is `o`; also where
+`rests(0)` and `rests(o)` are both `amount`, `o` being lost in the rounding of what an order stores.
 
 **Pair rows.** Each `PairSet` and each `PairCancelled` that passes its checks writes one `flip_pair_events` row
 (SCHEMA.md 4.9): the strategy, its clone `c` and its owner, the pair id, the log's pair word (market, version,
@@ -852,15 +922,15 @@ applied, from the pair as the state held it just before:
   `Modified` or Ops of their legs before the `PairSet`, so the records are there. A `relocatePair` of a pair of the
   current version logs its `PairSet` before the flip that rests an empty leg, so that leg is 0 in its row, and its
   `Flipped` row holds what the flip rested.
-- A `PairCancelled` row holds each leg's `open` just before the `Cancelled` or the Ops CANCEL op that ended its record
-  in this transaction, what the cancel returned; 0 for a leg that was empty, which no cancel ended. `cancelPairs`
+- A `PairCancelled` row holds each leg's `open` just before its own `Cancelled` or Ops CANCEL op ("Whose cancel it
+  was", above), what the cancel returned; 0 for a leg that was empty, which no cancel of its own ended. `cancelPairs`
   cancels the legs before it logs `PairCancelled` (under `Internal` settlement, several pairs' legs in one Ops log,
   then their `PairCancelled`s), so the legs are no longer live when it is applied. While a transaction is applied,
   every pool record that a `Cancelled` or an Ops CANCEL ended in it is kept, with its `open` just before that cancel,
   in a second list (not state; dropped at the epilogue). The leg on a side is that list's
   record of `c` at the pair's position for the side, on that side, at the pair's tick for it, in the pair's version,
   at a position bound to the pair. The fills a cancel settled are its record's own `claim` row (4.13), not this
-  row's.
+  row's. A pair of another strategy whose leg the same order was stays live, that leg empty.
 
 These rows change no state, so no hash, snapshot or stream message changes with them (STATE.md 9.1). A log that fails
 its checks writes none.
@@ -878,30 +948,54 @@ Runs once per transaction after its last fetched log is applied, before the next
 
 ### 7.1 Sender
 
-When the transaction has a `Take` whose taker is `router`, its sender (`from`) is needed. It is read with
-`eth_getTransactionByHash` (SYNC.md 2.3, batched per range and fetched before the range is applied). It reaches
-followers and thick clients in the block message (`senders`, API.md 4.3).
+When the transaction has a router take without an event (7.3), its sender (`from`) is needed: no log says who sent that
+trade. It is read with `eth_getTransactionByHash` (SYNC.md 2.3, batched per range and fetched before the range is
+applied). It reaches followers and thick clients in the block message (`senders`, API.md 4.3). A transaction whose
+router takes all have events needs none.
 
 ### 7.2 Take owner and self-trades
 
-For each `Take` of the transaction: `owner = sender` when `taker = router`, else `attr(taker)`. For each of its fills,
-`self_trade = (fill.owner = take.owner)`. Both columns are written in the take's and its fills' rows.
+For each `Take` of the transaction, `owner` is:
+
+- of a router take with an event (7.3): `attr(sender)`, the event's sender. It called the router and paid for the take,
+  as `taker` does in a take of the book itself, whoever sent the transaction: a wallet's own call, a smart wallet, an
+  aggregator's contract;
+- of a router take without one: the transaction's sender (7.1);
+- of any other take: `attr(taker)`. A take of the book that a router's executor makes is of this kind, the executor's
+  own.
+
+For each of its fills, `self_trade = (fill.owner = take.owner)`. Both columns are written in the take's and its fills'
+rows.
 
 ### 7.3 Router swaps
 
-A **router take** is a `Take` with `taker = router`. The router (v1-periphery's OloRouter) runs each take as the book's
-`takeAndPay`, or as `take` for a route hop that neither pays from the payer nor delivers to the recipient. The book
-settles the take inside that call, input first and output second, and only then emits the `Take` (v1-core `8ae05c4`,
-`_finishTake`). A take's amounts are `paid` and `got`: a buy pays `quote + fee` of the quote token and gets `base` of
-the base token, a sell pays `base` and gets `quote − fee`. Both are above 0 in every logged Take.
+A **router take** is a `Take` whose taker is a listed router, and **the router** of a take is its own taker: a
+transaction may hold takes of several routers, each read with its own. The router (v1-periphery's OloRouter) runs each
+take as the book's `takeAndPay`, or as `take` for one that neither pays from the payer nor delivers to the recipient.
+The book settles the take inside that call, input first and output second, and only then emits the `Take` (v1-core
+`8ae05c4`, `_finishTake`). A take's amounts are `paid` and `got`: a buy pays `quote + fee` of the quote token and gets
+`base` of the base token, a sell pays `base` and gets `quote − fee`. Both are above 0 in every logged Take.
 
-| Side | Router hop flag (`swap` sets both) | What the chain logs | Without the flag |
+| Side | The take's flag, which no log carries | What the chain logs | Without the flag |
 | --- | --- | --- | --- |
-| input | FROM_PAYER (take bit 198) | the book calls the router back for `paid` and the router moves it into the book: `Transfer(payer → book)` of the input token, value `paid`, where `payer` is the router's caller; for native ETH in, the router wraps the ETH first and logs `Transfer(router → book)` of WETH | the router's book account is debited: no Transfer |
+| input | FROM_SENDER (take bit 198; FROM_PAYER of an earlier build) | the book calls the router back for `paid` and the router moves it into the book: `Transfer(payer → book)` of the input token, value `paid`, where `payer` is the router's caller; for native ETH in, the router wraps the ETH first and logs `Transfer(router → book)` of WETH | the router's book account is debited: no Transfer |
 | output | TO_RECIPIENT (take bit 199) | the book pushes `got`, after the input's Transfer: `Transfer(book → to)` of the output token, value `got`. `to` is the recipient, or the router itself for an unwrap; the router then unwraps the WETH and sends ETH to the recipient, which no log shows | the router's book account is credited: no Transfer |
 
-The book holds its lock through the settle, so no book log comes between a take's Transfers and its `Take`. The router
-emits nothing per swap, and no log carries a hop's flags, so the flags are read back from the Transfers.
+The book holds its lock through the settle, so no book log comes between a take's Transfers and its `Take`.
+
+**A swap** is one trade through a router, and its **event** the `TradedOnBook` or `Traded` that the router logs at the
+trade's end (3.2). A router's logs are its events, the Takes with it as taker and the Withdraws with it as user. No
+trade and no sweep of a router runs inside another one of it (OI 4.5), so its logs in a transaction, in order, are one
+trade's after another's:
+
+- **With an event.** A swap's takes are the router's takes before the event and after the router's event before that, if
+  the transaction has one. A `Traded` with no take is a swap too, one of its executor alone.
+- **Without one.** The router takes that no event of their router follows in the transaction, whichever routers they
+  went through, are one swap: nothing in the logs parts them.
+
+A router take is with or without an event as its swap is. A transaction can hold several swaps, of several senders and
+of both kinds. An event that does not decode (1.5) is none here: the takes before it are the router's next event's, or
+without one.
 
 **Pre- and post-settle logs.** A book call moves its tokens either before or after it emits its log:
 
@@ -916,9 +1010,9 @@ moves no token. 7.4 uses the same two kinds.
 tokens, netted per token, after its last log: its `Ops`, or, for a stream of TAKE ops alone, which logs no `Ops`, its
 last TAKE's log. Without an `Ops` after them, the logs do not tell such a `Take` or `Placed` from one of `take`,
 `takeThenRest` or `place`. So, as a candidate of a Transfer that follows it, a `Take` or `Placed` whose caller is
-not the router counts as post-settle too, here and in 7.4. The router never sends a multicall, so its own takes stay
-pre-settle: a route's next hop is never read as settling the hop before it, and no Transfer after a router take is
-read as that take's.
+no listed router counts as post-settle too, here and in 7.4. A router never sends a multicall, so the takes of every
+listed router stay pre-settle: a route's next hop is never read as settling the hop before it, a take of one router
+right after one of another keeps its known flows, and no Transfer after a router take is read as that take's.
 
 **Transfers of value 0.** No book call moves an amount of 0 (v1-core `8ae05c4`): a push of 0 sends nothing
 (`_push`), a deposit of 0 reverts, a settle pulls only a shortfall above 0 (`_fund`, a multicall's `_commit`), a take's
@@ -939,28 +1033,65 @@ above 0 after L's previous book log (1.3; from the transaction's start when ther
 order:
 
 1. **Output.** When the last Transfer of `W(L)` is `Transfer(book → x)` of L's output token with value `got`, then
-   `out_to = x`. Otherwise `out_to` is null: the output went to the router's account.
+   `out_to = x`; of a take with an event only when `x` is whom the trade pays: the recipient that the event names, or
+   the router for native ETH out. Otherwise `out_to` is null: the output went to the router's account.
 2. **Input.** Let `T` be the Transfer of `W(L)` just before the one step 1 matched, or the last of `W(L)` when step 1
    matched none. When `T` is `Transfer(y → book)` of L's input token with value `paid`, then `in_from = y`. Otherwise
    `in_from` is null: the input came from the router's account.
-3. **Known.**
-   - When L's previous book log is absent, or is neither post-settle nor a `Take` or `Placed` whose caller is not the
+3. **Known, of a take with an event.** The event names the sender, and which takes the sender paid follows from their
+   tokens: those that do all pay one token, the swap's first take is one of them, since a route holds nothing before it,
+   and every other token a take pays is one that an earlier take gave (OI 4.5; `docs/OLO_ROUTER.md`, "Several takes").
+   What another call left in `W(L)` comes before L's own Transfers, so it is not looked at.
+   - **L pays the token that the swap's first take pays, and no take of the swap before L gave it:** the sender paid it,
+     since the route holds none. `flows_known = true` when step 2 matched a Transfer from the sender, or from the router
+     for native ETH in.
+   - **L pays that token after a take of the swap gave it,** on a route that comes back to the token it began with:
+     `flows_known = false`, whatever the steps matched. The sender or the route paid it, and no log tells which: a
+     Transfer into the book of exactly `paid` can be one that the trade's own rules had made.
+   - **L pays another token:** what the route held paid it, so `in_from` is null whatever step 2 found.
+     `flows_known = true` when step 1 matched or `W(L)` is empty. (A push that another call made just before, of L's
+     output token, of exactly `got` and to the one whom the trade pays, would be read as L's when L's own output stayed
+     with the router. The trade's own rules would have to make it, and the row that is wrong then is that trade's alone,
+     its sender's own. SYNC.md 5.4 shows the router's account as a `mismatch`, by which no other trade's row is read
+     differently: ALGORITHMS.md 10.1.)
+4. **Known, of a take without an event.**
+   - When L's previous book log is absent, or is neither post-settle nor a `Take` or `Placed` whose caller is no listed
      router, every Transfer of `W(L)` is L's. `flows_known = true` when steps 1 and 2 matched every Transfer of `W(L)`:
      none, one or both. Any other Transfer in `W(L)` makes `flows_known = false`. Examples are a token that logs its
      transfer differently from the amount the book moved (a fee on transfer out), and a plain transfer to the book's
      address.
-   - When L's previous book log is post-settle, or a `Take` or `Placed` whose caller is not the router (a multicall
+   - When L's previous book log is post-settle, or a `Take` or `Placed` whose caller is no listed router (a multicall
      TAKE op's, above), that call's Transfers may come first in `W(L)`, and a single match could be one of them.
      `flows_known = true` only when both steps matched: L's two Transfers, in settle order, end the window. Otherwise
      `flows_known = false`.
-   - When `flows_known = false`, `in_from` and `out_to` are null.
+5. When `flows_known = false`, `in_from` and `out_to` are null.
 
-`in_from`, `out_to` and `flows_known` are written on L's `takes` row. They are null on every take whose taker is not
-the router. SYNC.md 5.4 checks them against the router's book balance read from the chain.
+`in_from`, `out_to` and `flows_known` are written on L's `takes` row, with the swap it is a part of (`swap_log_index`,
+SCHEMA.md 4.1). They are null on every take that is no router take. SYNC.md 5.4 checks them against each router's book
+balance read from the chain.
 
-A **swap** is read per transaction: its router takes, in log order (ALGORITHMS.md 10.1, API.md 6.3). What a route left
-in the router's account is refunded by the book's `Withdraw(user = router, to = sender)`. That is a Withdraw, not a
-take, so no take's flows include it.
+**Output that waited.** A trade can name rules, which may have the output of its takes wait in the router's account and
+say at its end how much of it stays there (`docs/OLO_ROUTER.md`, "Rules"). Such a take logs no output Transfer: its
+`out_to` is null. The router pays the rest, all in one, by the book's `Withdraw(user = the router, to, amount)` after
+the swap's last take and before its event, so a Withdraw of the router's there pays the recipient: `to` is the
+recipient, or the router itself, which unwraps it. There is none when all of it stays.
+
+Any other Withdraw of a router's pays no recipient: one after a swap's event and before the router's next take or event,
+or after the takes of a swap without one, sends back to the sender what the route left over; and one that the router's
+next log, a `Swept` whose `account` is above 0, follows is the sweep's, no swap's. No take's flows include a Withdraw;
+SYNC.md 5.4 counts each once, as the Withdraw it is.
+
+**What a swap gave.** Of a swap with an event, what it gave of a token is `got` of each of its takes that give it, less
+`paid` of each that pays with it and whose `in_from` is null, less the swap's Withdraws of it after its event. A trade
+sends back all that its route still holds, so this is 0 of every token but that of its output, and of that one too when
+no take gave the recipient any. Of its output the book **paid the recipient** `got` of each take whose `out_to` is set,
+and the Withdraw of the output that waited. The rest stayed in the router's account by the trade's rules, which no log
+says. ALGORITHMS.md 10.1 gives it as the swap's `kept`, by the logs alone, whichever rules a trade named and however
+they reckon.
+
+**The swap's row** (`swaps`, SCHEMA.md 4.10) is written for each swap of the transaction, in log order, with the amounts
+of ALGORITHMS.md 10.1. A swap that moved nothing writes none: a `TradedOnBook` with no take, and a `Traded` with no take
+whose amounts are both 0.
 
 ### 7.4 Broker transfers
 
@@ -988,8 +1119,8 @@ when the log is pre-settle, after it when the log is post-settle. The lock keeps
 them. Take a fetched Transfer `T` (F8, F9) of a registered token and of a value above 0 (a Transfer of value 0 is no
 book call's, 7.3), and let `o` be its counterparty: `from` for a Transfer into the book, `to` for one out of it. Let
 `b` be the transaction's last book log before `T` and `a` its first book log after `T`; either may be absent. T's
-**candidates** are `b` when it is post-settle or a `Take` or `Placed` whose caller is not the router (a multicall TAKE
-op's settles after it; the router sends none, 7.3), and `a` when it is pre-settle. Each is kept only when it can have
+**candidates** are `b` when it is post-settle or a `Take` or `Placed` whose caller is no listed router (a multicall TAKE
+op's settles after it; a router sends none, 7.3), and `a` when it is pre-settle. Each is kept only when it can have
 moved `T`:
 
 | Log | Can move |
@@ -1022,19 +1153,19 @@ A candidate's **caller** is the address its log names as acting:
 FeesCollected has no caller. A Flash is never a candidate: it moves no token (7.3).
 
 **One pull per token.** A book call asks its caller for each token it pulls once (a route: once per FROM_PAYER hop,
-each its own call), and a registered clone's pay callback makes that pull in one Transfer from the clone's owner, the
-router's in one Transfer from the payer, or from the router itself for native ETH in (VERIFICATION.md 1, A11). A
+each its own call), and a registered clone's pay callback makes that pull in one Transfer from the clone's owner, a
+router's in one Transfer from the payer, or from that router itself for native ETH in (VERIFICATION.md 1, A11). A
 post-settle call makes its Transfers right after its last log, and a pre-settle call right before its log. No other
 book call comes in between (A4), but code that its token transfers call can run there and send tokens to the book: a
 token's hook, and for a router take the recipient of its output push, which comes before the take's log. A Transfer
 from `o` of a value above 0 still needs o's own code or a contract `o` approved. So, for a Transfer `T` into the book,
 call **another pull** any other fetched Transfer into the book of T's token and of a value above 0 whose `from` is
-T's `from`, or, for the router, the router itself. Then:
+T's `from`, or, for a call of a listed router, that router itself. Then:
 
 - when the caller of `b` is a registered clone, `b` is dropped if another pull lies between `b` and `T`: b's pull of
   that token from `o`, if it made one, is the first after it;
-- when the caller of `a` is a registered clone or `router`, `a` is dropped if another pull lies between `T` and `a`:
-  a's pull is the last before it.
+- when the caller of `a` is a registered clone or a listed router, `a` is dropped if another pull lies between `T` and
+  `a`: a's pull is the last before it.
 
 A Transfer this leaves without a candidate is one no book call made, such as a plain transfer to the book's address
 that the owner's own wallet sends in the transaction, right after its clone's call or right before it.
@@ -1090,7 +1221,10 @@ transaction with C bit 170 set has had its `ProprietaryMarketListed` (4.2).
 
 ## 8. Block prologue
 
-Before the logs of each applied block (SYNC.md 6.1) are applied, a block without logs included:
+**The sources.** When a block's input has `sources` (SYNC.md 7.9), the state's lists are set to them, whole, as the
+first change the block makes, and the rest of the block goes by them.
+
+Then, before the logs of each applied block (SYNC.md 6.1) are applied, a block without logs included:
 
 1. **Saved vs taking references** for the block's placements: for every `Placed` and Ops PLACE among the block's
    logs, the reference is computed from the state as it stands now, which is the end of the previous block

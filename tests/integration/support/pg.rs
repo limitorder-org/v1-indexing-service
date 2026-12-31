@@ -29,12 +29,15 @@ pub(crate) struct TestDb {
 impl TestDb {
     /// A new migrated database; none (the test skips) when no server answers and Postgres is not required.
     pub(crate) async fn new() -> Option<TestDb> {
-        TestDb::migrated_through(None).await
+        let db = TestDb::empty().await?;
+        olobook_indexer::store::migrate::run(&db.pool)
+            .await
+            .unwrap();
+        Some(db)
     }
 
-    /// A new database migrated through migration `through` only, as a release before the later migrations left it, or
-    /// through every migration when none; none (the test skips) as for `new`.
-    pub(crate) async fn migrated_through(through: Option<i64>) -> Option<TestDb> {
+    /// A new database without a table; none (the test skips) as for `new`.
+    pub(crate) async fn empty() -> Option<TestDb> {
         let admin = admin_url();
         let mut conn = match PgConnection::connect(&admin).await {
             Ok(conn) => conn,
@@ -73,20 +76,6 @@ impl TestDb {
             .connect_with(options)
             .await
             .unwrap();
-        match through {
-            None => olobook_indexer::store::migrate::run(&pool).await.unwrap(),
-            Some(version) => {
-                let migrations = olobook_indexer::store::migrate::migrator()
-                    .iter()
-                    .filter(|migration| migration.version <= version)
-                    .cloned()
-                    .collect();
-                sqlx::migrate::Migrator::with_migrations(migrations)
-                    .run(&pool)
-                    .await
-                    .unwrap();
-            }
-        }
         Some(TestDb { pool, name, admin })
     }
 }

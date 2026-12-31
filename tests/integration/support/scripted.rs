@@ -6,9 +6,12 @@
 //! with success and a zero word (the book balances a live batch reads, SYNC.md 5.1: any value serves a test of the
 //! pipeline's control flow; a pair it reconciles may record a mismatch). Hung: every request is taken and never
 //! answered, as an HTTP provider's that times out (SYNC.md 2.5). A block refused: its logs, in any range that covers
-//! it, and its receipts are refused as too big (SYNC.md 2.3). A token's calls (SYNC.md 5.3), which revert, taken and
-//! never answered, or answered.
+//! it, and its receipts are refused, as too big (SYNC.md 2.3) or with another error. The blocks a fork replaced, whose
+//! logs it may go on answering by their hashes, as a node that still has them does; and the error it answers for a hash
+//! it does not know, "unknown block" unless a test names another. A token's calls (SYNC.md 5.3), which revert, taken
+//! and never answered, or answered.
 
+use alloy_primitives::Address;
 use olobook_indexer::rpc::{RpcTransport, TransportError};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -17,6 +20,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use super::fake_chain::{FakeChain, StreamBlock};
+use super::multicall;
 
 /// How a token's `symbol()`, `name()` and `decimals()` are answered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,19 +51,29 @@ struct Inner {
     sender_reads: Mutex<Vec<(String, Instant)>>,
     /// The tag of every header read, in order.
     header_reads: Mutex<Vec<String>>,
+    /// The hash of the block of every log read by one, in order.
+    log_reads: Mutex<Vec<String>>,
     /// Reads of a header by its number fail.
     numbered_refused: AtomicBool,
     /// Every request is taken and never answered.
     hanging: AtomicBool,
     /// The requests taken while hung.
     hung: AtomicU64,
-    /// The block whose logs and receipts are refused as too big.
-    too_big: Mutex<Option<u64>>,
+    /// The block whose logs and receipts are refused, and the error they are refused with.
+    refused: Mutex<Option<(u64, Value)>>,
     /// The next read of this block's header by its number answers this header.
     once: Mutex<Option<(u64, Value)>>,
     tokens: Mutex<Tokens>,
     /// The block each call of a token taken named.
     token_blocks: Mutex<Vec<Value>>,
+    /// The addresses that have code when asked (SYNC.md 7.9); no other does.
+    deployed: Mutex<Vec<Address>>,
+    /// The address of each `eth_getCode` taken.
+    code_reads: Mutex<Vec<Address>>,
+    /// The chains served before, when the logs of their blocks are still answered by hash.
+    replaced: Mutex<Option<Vec<Arc<FakeChain>>>>,
+    /// The error the logs of a hash it does not know are answered with.
+    unknown: Mutex<Value>,
 }
 
 impl Scripted {
@@ -74,13 +88,18 @@ impl Scripted {
             missing: Mutex::new(None),
             sender_reads: Mutex::new(Vec::new()),
             header_reads: Mutex::new(Vec::new()),
+            log_reads: Mutex::new(Vec::new()),
             numbered_refused: AtomicBool::new(false),
             hanging: AtomicBool::new(false),
             hung: AtomicU64::new(0),
-            too_big: Mutex::new(None),
+            refused: Mutex::new(None),
             once: Mutex::new(None),
             tokens: Mutex::new(Tokens::Revert),
             token_blocks: Mutex::new(Vec::new()),
+            deployed: Mutex::default(),
+            code_reads: Mutex::default(),
+            replaced: Mutex::new(None),
+            unknown: Mutex::new(json!({ "code": -32_000, "message": "unknown block" })),
         }));
         scripted.serve(stream);
         scripted
@@ -89,8 +108,33 @@ impl Scripted {
     /// Answers from `stream` from now on.
     pub(crate) fn serve(&self, stream: &[StreamBlock]) {
         let head = stream.last().map_or(0, |block| block.number);
-        *self.0.chain.lock().unwrap() = Arc::new(FakeChain::new(stream.to_vec()));
+        let chain = Arc::new(FakeChain::new(stream.to_vec()));
+        let before = std::mem::replace(&mut *self.0.chain.lock().unwrap(), chain);
+        if let Some(replaced) = self.0.replaced.lock().unwrap().as_mut() {
+            replaced.push(before);
+        }
         self.0.head.store(head, Ordering::SeqCst);
+    }
+
+    /// From now on it answers for the logs of a block a fork replaces, by its hash, as a node that still has it does.
+    pub(crate) fn keep_replaced(&self) {
+        *self.0.replaced.lock().unwrap() = Some(Vec::new());
+    }
+
+    /// The logs of a hash it does not know answered with this error from now on.
+    pub(crate) fn answer_unknown_with(&self, code: i64, message: &str) {
+        *self.0.unknown.lock().unwrap() = json!({ "code": code, "message": message });
+    }
+
+    /// The chain whose blocks a read of logs by `hash` is answered from: its own, else the last one served that had it;
+    /// none when it does not know the hash.
+    fn knows(&self, hash: &str) -> Option<Arc<FakeChain>> {
+        let own = Arc::clone(&self.0.chain.lock().unwrap());
+        let replaced = self.0.replaced.lock().unwrap();
+        let before = replaced.iter().flatten().rev().cloned();
+        std::iter::once(own)
+            .chain(before)
+            .find(|chain| chain.has(hash))
     }
 
     /// The finalized and safe blocks `lag` below the head from now on.
@@ -121,21 +165,25 @@ impl Scripted {
 
     /// The logs of block `number`, and its receipts, refused as too big from now on (SYNC.md 2.3).
     pub(crate) fn refuse_block(&self, number: u64) {
-        *self.0.too_big.lock().unwrap() = Some(number);
+        self.refuse_block_with(number, -32_005, "response too large");
     }
 
-    /// Whether `request` is for the logs or a receipt of the block refused.
-    fn refuses(&self, request: &Value) -> bool {
-        let Some(number) = *self.0.too_big.lock().unwrap() else {
-            return false;
-        };
+    /// The logs of block `number`, and its receipts, answered with this error from now on.
+    pub(crate) fn refuse_block_with(&self, number: u64, code: i64, message: &str) {
+        let error = json!({ "code": code, "message": message });
+        *self.0.refused.lock().unwrap() = Some((number, error));
+    }
+
+    /// The error `request` is refused with, when it is for the logs or a receipt of the block refused.
+    fn refuses(&self, request: &Value) -> Option<Value> {
+        let (number, error) = self.0.refused.lock().unwrap().clone()?;
         let chain = Arc::clone(&self.0.chain.lock().unwrap());
         let tag = Value::String(format!("{number:#x}"));
         let param = &request["params"][0];
         let quantity = |value: &Value| {
             u64::from_str_radix(value.as_str().unwrap().trim_start_matches("0x"), 16).unwrap()
         };
-        match request["method"].as_str() {
+        let refused = match request["method"].as_str() {
             Some("eth_getLogs") if param["blockHash"].is_string() => {
                 param["blockHash"] == chain.header(&tag)["hash"]
             }
@@ -146,7 +194,8 @@ impl Scripted {
                 chain.receipt(param.as_str().unwrap())["blockNumber"] == tag
             }
             _ => false,
-        }
+        };
+        refused.then_some(error)
     }
 
     /// The next read of block `number`'s header by its number answers `header` (another branch's), the reads after it
@@ -175,6 +224,16 @@ impl Scripted {
         (self.0.token_blocks.lock().unwrap().iter())
             .map(|block| block["blockHash"].clone())
             .collect()
+    }
+
+    /// `contracts` have code from now on, and no other address.
+    pub(crate) fn deploy(&self, contracts: &[Address]) {
+        *self.0.deployed.lock().unwrap() = contracts.to_vec();
+    }
+
+    /// The address of each `eth_getCode` it took, in order.
+    pub(crate) fn code_reads(&self) -> Vec<Address> {
+        self.0.code_reads.lock().unwrap().clone()
     }
 
     /// How many requests it took while hung.
@@ -208,6 +267,12 @@ impl Scripted {
         (self.0.header_reads.lock().unwrap().iter())
             .filter(|read| **read == tag)
             .count()
+    }
+
+    /// How many times the logs of a block were read by its hash.
+    pub(crate) fn log_reads(&self, hash: &str) -> usize {
+        let reads = self.0.log_reads.lock().unwrap();
+        reads.iter().filter(|read| **read == hash).count()
     }
 
     /// When transaction `hash` was read, in order.
@@ -253,6 +318,35 @@ impl Scripted {
         }
     }
 
+    /// The answer to an `eth_getCode`, which it keeps.
+    fn code(&self, request: &Value) -> &'static str {
+        let address: Address = request["params"][0].as_str().unwrap().parse().unwrap();
+        self.0.code_reads.lock().unwrap().push(address);
+        let deployed = self.0.deployed.lock().unwrap().contains(&address);
+        if deployed { "0x60" } else { "0x" }
+    }
+
+    /// The answer to `eth_blockNumber`.
+    fn block_number(&self, id: &Value) -> Value {
+        if let Some(left) = self.0.block_numbers.lock().unwrap().as_mut() {
+            if *left == 0 {
+                return not_served(id);
+            }
+            *left -= 1;
+        }
+        let head = self.0.head.load(Ordering::SeqCst);
+        json!({ "jsonrpc": "2.0", "id": id, "result": format!("{head:#x}") })
+    }
+
+    /// The answer to `request`, for the logs of the block `hash`.
+    fn logs_of(&self, hash: &str, request: &Value) -> Value {
+        if let Some(chain) = self.knows(hash) {
+            return chain.answer(request);
+        }
+        let error = self.0.unknown.lock().unwrap().clone();
+        json!({ "jsonrpc": "2.0", "id": request["id"], "error": error })
+    }
+
     async fn answer(&self, request: &Value) -> Value {
         let id = &request["id"];
         if request["method"] == "eth_call" && !is_multicall(&request["params"][0]) {
@@ -262,20 +356,20 @@ impl Scripted {
         if self.0.down.load(Ordering::SeqCst) {
             return not_served(id);
         }
-        if self.refuses(request) {
-            return json!({ "jsonrpc": "2.0", "id": id,
-                           "error": { "code": -32_005, "message": "response too large" } });
+        if request["method"] == "eth_getLogs"
+            && let Some(hash) = request["params"][0]["blockHash"].as_str()
+        {
+            self.0.log_reads.lock().unwrap().push(hash.to_owned());
+        }
+        if let Some(error) = self.refuses(request) {
+            return json!({ "jsonrpc": "2.0", "id": id, "error": error });
+        }
+        if let Some(hash) = request["params"][0]["blockHash"].as_str() {
+            return self.logs_of(hash, request);
         }
         match request["method"].as_str() {
             Some("eth_blockNumber") => {
-                if let Some(left) = self.0.block_numbers.lock().unwrap().as_mut() {
-                    if *left == 0 {
-                        return not_served(id);
-                    }
-                    *left -= 1;
-                }
-                let head = self.0.head.load(Ordering::SeqCst);
-                return json!({ "jsonrpc": "2.0", "id": id, "result": format!("{head:#x}") });
+                return self.block_number(id);
             }
             Some("eth_call") if is_multicall(&request["params"][0]) => {
                 let result = zero_results(&request["params"][0]);
@@ -315,6 +409,9 @@ impl Scripted {
                 {
                     tokio::time::sleep(delay).await;
                 }
+            }
+            Some("eth_getCode") => {
+                return json!({ "jsonrpc": "2.0", "id": id, "result": self.code(request) });
             }
             Some("eth_getTransactionByHash") if self.misses(&request["params"][0]) => {
                 return json!({ "jsonrpc": "2.0", "id": id, "result": null });
@@ -364,23 +461,9 @@ fn is_multicall(call: &Value) -> bool {
 /// `aggregate3`'s result for its calls: each `(true, abi.encode(0))`.
 fn zero_results(call: &Value) -> String {
     let data = call["data"].as_str().or(call["input"].as_str()).unwrap();
-    let bytes = alloy_primitives::hex::decode(data).unwrap();
-    // selector, the array's offset, its length
-    let count = usize::try_from(alloy_primitives::U256::from_be_slice(&bytes[36..68])).unwrap();
-    let word = |v: usize| alloy_primitives::U256::from(v).to_be_bytes::<32>();
-    let mut out = Vec::new();
-    out.extend_from_slice(&word(32));
-    out.extend_from_slice(&word(count));
-    for i in 0..count {
-        out.extend_from_slice(&word(count * 32 + i * 128));
-    }
-    for _ in 0..count {
-        // success, the bytes' offset, their length, one zero word
-        for value in [1, 64, 32, 0] {
-            out.extend_from_slice(&word(value));
-        }
-    }
-    format!("0x{}", alloy_primitives::hex::encode(out))
+    let zero = |_| Some(vec![0; 32]);
+    let answers: Vec<_> = multicall::calls(data).into_iter().map(zero).collect();
+    multicall::result(&answers)
 }
 
 /// The error a provider answers a method it does not serve with.

@@ -99,8 +99,9 @@ impl Generator {
             },
         ];
         let call = self.s5_call((payer, &hops), (1, 0));
-        self.s5_route = Some((payer, hops, kind));
-        let tx = actions::router_call(payer, self.d.router, call, "swap");
+        let router = self.router();
+        self.s5_route = Some((payer, router, hops, kind));
+        let tx = actions::router_call(payer, router, call, "swap");
         let what = format!(
             "{payer:#x} swaps TKA for WETH through the router's account, a transfer of the second take's paid between"
         );
@@ -119,7 +120,7 @@ impl Generator {
 
     /// S5's transaction with its flip naming the second take's `paid`, as the run traced it (or its kind's amount).
     pub(crate) fn s5_named(&mut self, drawn: &mut Drawn, paid: u64) {
-        let Some((payer, hops, kind)) = self.s5_route.take() else {
+        let Some((payer, router, hops, kind)) = self.s5_route.take() else {
             return;
         };
         let named = match kind {
@@ -128,7 +129,7 @@ impl Generator {
             S5Kind::OtherToken => (paid, 1),
         };
         let call = self.s5_call((payer, &hops), named);
-        let data = actions::router_call(payer, self.d.router, call, "swap").data;
+        let data = actions::router_call(payer, router, call, "swap").data;
         drawn.data.clone_from(&data);
         drawn.actions[0].data = data;
     }

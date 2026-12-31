@@ -21,7 +21,6 @@ use super::accounts::owner_param;
 use super::error::ApiError;
 use super::list::hex_address;
 use super::meta::{Attempts, Meta, Needs, at_one_view, at_view, consistent};
-use super::order_pairs::{Pairs, Record};
 use super::orders::order_json;
 use super::params::Params;
 use super::server::json_response;
@@ -47,7 +46,8 @@ struct Live {
     legs: [Option<PoolOrder>; 2],
 }
 
-/// The owner's live pairs (EVENTS.md 5.6), in `market` when given, by clone, then pair id.
+/// The owner's live pairs (EVENTS.md 5.6), in `market` when given, by clone, then strategy address, then pair id (API.md
+/// 6.7): a pair id is its strategy's own.
 fn live_pairs(state: &DeploymentState, owner: Address, market: Option<MarketId>) -> Vec<Live> {
     let book = state.book();
     let mut out: Vec<Live> = book
@@ -63,19 +63,8 @@ fn live_pairs(state: &DeploymentState, owner: Address, market: Option<MarketId>)
             })
         })
         .collect();
-    out.sort_by_key(|live| (live.clone, live.pair.pair_id));
+    out.sort_by_key(|live| (live.clone, live.pair.strategy, live.pair.pair_id));
     out
-}
-
-/// The legs' records, each named by its position and incarnation.
-fn legs(pairs: &[Live]) -> impl Iterator<Item = Record> {
-    pairs.iter().flat_map(|live| {
-        let pos = [live.pair.bid_pos, live.pair.ask_pos];
-        live.legs.iter().zip(pos).filter_map(|(leg, pos)| {
-            let key = (live.pair.market_id, live.pair.version, pos);
-            leg.as_ref().map(|r| Record::at(key, r))
-        })
-    })
 }
 
 /// The legs whose stored amount a modify row holds (ALGORITHMS.md 11.5: `modifications` above 0), by key.
@@ -103,10 +92,10 @@ fn modified(pairs: &[Live]) -> Result<Vec<RecordKey>, ApiError> {
 fn leg_json(
     state: &DeploymentState,
     (live, pos, leg): (&Live, olobook_core::protocol::ids::Pos, &PoolOrder),
-    (stored, orders): (&BTreeMap<RecordKey, U256>, &Pairs),
+    stored: &BTreeMap<RecordKey, U256>,
 ) -> Result<Value, ApiError> {
     let key = (live.pair.market_id, live.pair.version, pos);
-    let mut order = order_json(state, &Closed::Pool(key, leg.clone()), None, orders)?;
+    let mut order = order_json(state, &Closed::Pool(key, leg.clone()), None)?;
     let stored = if leg.modifications == 0 {
         Some(leg.placed_amount)
     } else {
@@ -134,7 +123,7 @@ fn leg_json(
 fn pair_json(
     state: &DeploymentState,
     live: &Live,
-    read: (&BTreeMap<RecordKey, U256>, &Pairs),
+    stored: &BTreeMap<RecordKey, U256>,
     trips: Option<u64>,
     hosting: &(Option<Hosted>, Option<u64>),
 ) -> Result<Value, ApiError> {
@@ -142,7 +131,7 @@ fn pair_json(
     let mut legs = Vec::new();
     for (leg, pos) in live.legs.iter().zip([p.bid_pos, p.ask_pos]) {
         legs.push(match leg {
-            Some(r) => leg_json(state, (live, pos, r), read)?,
+            Some(r) => leg_json(state, (live, pos, r), stored)?,
             None => Value::Null,
         });
     }
@@ -235,12 +224,6 @@ async fn pairs_at(
     let hostings = read_pairs::hostings(&mut tx, served.target.dep, &of)
         .await
         .map_err(store)?;
-    let orders = Pairs::read(
-        &mut tx,
-        (&served.publisher, &meta, served.target.dep),
-        legs(&live),
-    )
-    .await?;
     drop(tx);
     let pairs = at_view(&served.publisher, &meta, |s| {
         live.iter()
@@ -248,7 +231,7 @@ async fn pairs_at(
             .map(|(l, hosting)| {
                 let of = (l.pair.strategy, l.pair.pair_id);
                 let count = covered.then(|| trips.get(&of).copied().unwrap_or_default());
-                pair_json(s, l, (&stored, &orders), count, hosting)
+                pair_json(s, l, &stored, count, hosting)
             })
             .collect::<Result<Vec<_>, _>>()
     })??;
@@ -261,6 +244,6 @@ fn coverage(served: &Served, meta: &Meta) -> Coverage {
     Coverage {
         history_from_block: meta.history_from.block,
         history_from_time: meta.history_from.time,
-        start_block: served.chain.book.start_block,
+        start_block: served.target.book_start,
     }
 }

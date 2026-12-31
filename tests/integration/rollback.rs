@@ -2,13 +2,14 @@
 //! records leaves the database as it was before the batch. And the tail's rows end with their finality (SCHEMA.md
 //! 2.3, 6 step 6).
 
-use alloy_primitives::{Address, B256};
+use alloy_primitives::B256;
 use olobook_core::state::DeploymentState;
 use olobook_core::state::rows::HistoryRows;
 use olobook_core::state::types::Cursor;
 use olobook_core::state::undo::UndoRecord;
 use olobook_indexer::apply::{AppliedBlock, apply_blocks};
 use olobook_indexer::fetch::Reader;
+use olobook_indexer::fetch::plan::{Contracts, Created};
 use olobook_indexer::fetch::sizer::RangeSizer;
 use olobook_indexer::pipeline::batch::{Context, Deployment, run_final};
 use olobook_indexer::pipeline::pending::Pending;
@@ -23,14 +24,6 @@ use olobook_indexer::view::{PublishedView, Publisher};
 use crate::sample_batch::{FIXTURE, assert_loads_back, first_start, pool_of};
 use crate::support::fake_chain::{FakeChain, StreamBlock, read_stream};
 use crate::support::pg::TestDb;
-
-fn watched(state: &DeploymentState) -> Vec<Address> {
-    let book = state.book();
-    book.brokers()
-        .map(|(clone, _)| *clone)
-        .chain(book.strategies().map(|(strategy, _)| *strategy))
-        .collect()
-}
 
 /// A deployment whose stream's first half is committed and final, and second half committed as tail blocks.
 pub(crate) struct Tail {
@@ -350,16 +343,17 @@ pub(crate) async fn apply_range(
     from: u64,
     to: u64,
 ) -> Vec<AppliedBlock> {
+    let contracts = Contracts::of(state);
     let reader = Reader {
         pool: rpc,
-        config: &deployment.config,
+        contracts: &contracts,
         book_start: deployment.book_start,
     };
     let part = reader
-        .final_part(sizer, &watched(state), from, to)
+        .final_part(sizer, &Created::of(state), from, to)
         .await
         .unwrap();
-    apply_blocks(state, &part.blocks).unwrap()
+    apply_blocks(state, &part.blocks, &contracts.sources).unwrap()
 }
 
 /// Spec: SCHEMA 6 ("The time bound": the partitioned tables' rows above the target are deleted at or after the earliest
@@ -400,6 +394,7 @@ async fn a_rollback_deletes_the_rows_of_a_block_older_than_its_target() {
         pool: &tail.db.pool,
         rpc: &rpc,
         deployment: &tail.deployment,
+        contracts: Contracts::of(&tail.state),
         publisher: &publisher,
         cancel: tokio_util::sync::CancellationToken::new(),
         held: &held,

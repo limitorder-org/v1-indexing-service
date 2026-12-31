@@ -214,7 +214,9 @@
      "logIndex": 0,
      "subIndex": 0,
      "time": 1800000372
-    }
+    },
+    "pairStrategy": null,
+    "pairId": null
    },
    {
     "marketId": 3,
@@ -253,7 +255,9 @@
      "time": 1800000444
     },
     "closed": null,
-    "lastFill": null
+    "lastFill": null,
+    "pairStrategy": null,
+    "pairId": null
    }
   ],
   "batch_slots": [],
@@ -291,7 +295,6 @@
     "clone": "C",
     "owner": "O",
     "paused": false,
-    "strategy": "S",
     "homeMarketId": null,
     "homeTick": null,
     "unknownTransfers": 0,
@@ -299,7 +302,8 @@
      "block": 27,
      "logIndex": 4,
      "time": 1800000324
-    }
+    },
+    "factory": "brokerFactory"
    }
   ],
   "broker_delegates": [
@@ -330,11 +334,32 @@
     "created": {
      "block": 27,
      "logIndex": 1
-    }
+    },
+    "factory": "flipFactory"
    }
   ],
   "flip_pairs": [],
   "flip_leg_bindings": [],
+  "sources": [
+   {
+    "role": 0,
+    "place": 0,
+    "address": "router",
+    "brokerFactory": null
+   },
+   {
+    "role": 1,
+    "place": 0,
+    "address": "brokerFactory",
+    "brokerFactory": null
+   },
+   {
+    "role": 2,
+    "place": 0,
+    "address": "flipFactory",
+    "brokerFactory": "brokerFactory"
+   }
+  ],
   "take_windows": [
    {
     "marketId": 1,
@@ -395,7 +420,8 @@
     "lastTick": 26212300,
     "inFrom": null,
     "outTo": null,
-    "flowsKnown": null
+    "flowsKnown": null,
+    "swapLogIndex": null
    },
    {
     "block": 31,
@@ -414,7 +440,8 @@
     "lastTick": 26212300,
     "inFrom": null,
     "outTo": null,
-    "flowsKnown": null
+    "flowsKnown": null,
+    "swapLogIndex": null
    }
   ],
   "fills": [
@@ -559,6 +586,7 @@
   "broker_transfers": [],
   "flips": [],
   "flip_pair_events": [],
+  "swaps": [],
   "anomalies": [],
   "wallet_hourly": []
  },
