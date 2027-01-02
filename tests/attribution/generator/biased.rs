@@ -17,7 +17,9 @@
 //!   owner's own code sending the owner's tokens inside another's settle (generator/owners.rs);
 //! - `R1`, `H1` and `H2`, of tokens' and recipients' hooks (generator/hooks.rs);
 //! - `TR`, `ST`, `CT`, `CB`: take-then-rest, a clone's Stream, a clone's single take, a wallet's CALLBACK
-//!   (generator/calls.rs).
+//!   (generator/calls.rs);
+//! - `MV` and `MVa`: a clone's own cancel of a leg of its pair right before a flip moves the pair (generator/hosting.rs),
+//!   after a transaction of the book's owner alone, which cannot act in the Sequencer's: the fee change.
 
 use alloy_primitives::{Address, U256};
 use olobook_core::protocol::Pos;
@@ -37,9 +39,9 @@ use crate::support::actions::{self, Abi, Tx, abi_call};
 const FAR: u64 = 4_000_000_000;
 
 /// The biased sequences and the scenarios, by tag.
-pub(crate) const TEMPLATES: [&str; 22] = [
+pub(crate) const TEMPLATES: [&str; 24] = [
     "B1", "B2", "B3", "B4", "S1", "S2", "S3", "S4", "S5", "S5a", "S5b", "S8", "S8a", "S8b", "R1",
-    "H1", "H2", "TR", "ST", "CT", "CB", "EV",
+    "H1", "H2", "TR", "ST", "CT", "CB", "EV", "MV", "MVa",
 ];
 
 impl Generator {
@@ -76,6 +78,8 @@ impl Generator {
             "ST" => self.streams(),
             "CT" => some("CT", [self.clone_take()]),
             "EV" => self.ev(),
+            "MV" => self.new_version_of_a_pair("MV"),
+            "MVa" => self.new_version_of_a_pair("MVa"),
             _ => some("CB", [self.callback(false), self.callback(true)]),
         }
     }

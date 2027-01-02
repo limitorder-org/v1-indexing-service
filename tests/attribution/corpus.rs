@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use crate::book_logs::Moves;
 use crate::chain::Clone;
 use crate::generator::{Action, Drawn, Effect, Step, TEMPLATES};
+use crate::invariance;
 use crate::properties::{self, Failure};
 use crate::run::{self, Ran};
 use crate::sender::Plan;
@@ -190,11 +191,12 @@ pub(crate) async fn write_scenarios() {
 
 /// Whether `tag` took effect in `ran`: a transaction of it whose every action succeeded, and in it the case its
 /// sequence is for (generator/biased.rs): S5's take counted, S5a's and S5b's hostile transfer sent and their second
-/// take's flows unknown; an S8 counted (two for S8a, P1's and P2's); S2's and S4's flip; R1's recipient's hook and H1's
-/// and H2's token's hook sending to the book; B4's clone's pull right after the router take's log; ST's clone's pull
-/// after the transaction's last book log (a stream's deferred settle, A10); CB's wallet paying itself in its pay
-/// callback; CT's take by a clone, TR's by a clone or a wallet; EV's trades of two senders with an event, and an earlier
-/// router's swap that took too.
+/// take's flows unknown; an S8 counted (two for S8a, P1's and P2's); S2's and S4's flip; MV's and MVa's move
+/// after the clone's own cancel, of as much as the flip logs or more and of less; R1's recipient's hook and H1's and H2's
+/// token's hook sending to the book; B4's clone's pull right after the router take's log; ST's clone's pull after the
+/// transaction's last book log (a stream's deferred settle, A10); CB's wallet paying itself in its pay callback; CT's
+/// take by a clone, TR's by a clone or a wallet; EV's trades of two senders with an event, and an earlier router's swap
+/// that took too.
 fn effective(ran: &Ran, tag: &str) -> bool {
     (ran.chain.sent.iter().enumerate())
         .filter(|(_, s)| s.tag == tag && s.ok.iter().all(|ok| *ok))
@@ -217,6 +219,8 @@ fn happened(ran: &Ran, tag: &str, (tx, block): (usize, u64)) -> bool {
         "S8" | "S8b" => counted(properties::S8) > 0,
         "S8a" => counted(properties::S8) >= 2,
         "S2" | "S4" => ran.chain.flips.iter().any(|f| f.tx == tx),
+        "MV" => counted(invariance::OWN_CANCEL) > 0,
+        "MVa" => counted(invariance::OWN_CANCEL_OF_LESS) > 0,
         "R1" => sent_by(d.recipient),
         "H1" | "H2" => sent_by(d.token("HOST")),
         "ST" => {

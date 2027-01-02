@@ -1,9 +1,9 @@
 //! The sources of an owner's History rows (API.md 6.3; ALGORITHMS.md 10), each read newest first at or below a key by
 //! its owner index, its market filter applied, never below the history coverage: the owner's fills (`fills_owner`, the
 //! take's transaction by `takes_pos`), its takes that went through no router (`takes_owner`), its batch calls that
-//! settled fills (`batch_updates_owner`, their sub-orders' `order_events` rows by `order_events_owner`) and its pairs'
-//! `flip_pair_events` rows (`flip_pair_events_owner`). Its trades through a router are `read_swaps`', and its
-//! strategies' flips `read_flips`'.
+//! settled fills (their sub-orders' `order_events` rows by `order_events_owner_batch_settles`, each call's by
+//! `batch_updates_owner`) and its pairs' `flip_pair_events` rows (`flip_pair_events_owner`). Its trades through a router
+//! are `read_swaps`', and its strategies' flips `read_flips`'.
 
 use alloy_primitives::{Address, B256};
 use olobook_core::protocol::ids::{MarketId, Slot, VersionNo};
@@ -161,18 +161,18 @@ pub async fn batch_settles(
         r#"SELECT b.block_number, b.log_index, extract(epoch FROM b.block_time)::bigint AS "block_time!", b.tx_hash,
                   b.market_id, b.version, b.slot, b.fee::text AS "fee!", b.maker_part::text AS "maker_part!",
                   e.orders AS "orders!", e.base::text AS "base!", e.quote::text AS "quote!"
-             FROM batch_updates b
-             CROSS JOIN LATERAL (
-                   SELECT count(*) FILTER (WHERE o.filled_paid > 0) AS orders,
+             FROM (SELECT o.block_number, o.log_index, o.block_time, count(*) AS orders,
                           coalesce(sum(o.proceeds) FILTER (WHERE o.is_bid_before), 0) AS base,
                           coalesce(sum(o.proceeds) FILTER (WHERE NOT o.is_bid_before), 0) AS quote
                      FROM order_events o
-                    WHERE o.dep = b.dep AND o.owner = b.owner AND o.block_number = b.block_number
-                      AND o.log_index = b.log_index AND o.block_time = b.block_time
-                      AND o.kind BETWEEN 10 AND 14) e
-            WHERE b.dep = $1 AND b.owner = $2 AND ($3::bigint[] IS NULL OR b.market_id = ANY($3))
-              AND (b.block_number, b.log_index) <= ($4, $5) AND b.block_number >= $6 AND e.orders > 0
-            ORDER BY b.block_number DESC, b.log_index DESC LIMIT $7"#,
+                    WHERE o.dep = $1 AND o.owner = $2 AND o.kind >= 10 AND o.filled_paid > 0
+                      AND ($3::bigint[] IS NULL OR o.market_id = ANY($3))
+                      AND (o.block_number, o.log_index) <= ($4, $5) AND o.block_number >= $6
+                    GROUP BY o.block_number, o.log_index, o.block_time
+                    ORDER BY o.block_number DESC, o.log_index DESC LIMIT $7) e
+             JOIN batch_updates b ON b.dep = $1 AND b.owner = $2 AND b.block_number = e.block_number
+                                 AND b.log_index = e.log_index AND b.block_time = e.block_time
+            ORDER BY b.block_number DESC, b.log_index DESC"#,
         source.dep,
         source.owner.as_slice(),
         source.markets.as_deref(),

@@ -3,8 +3,8 @@
 //! a strategy. An Order (3.1) has its pair on its record.
 
 use alloy_primitives::Address;
-use olobook_core::state::PositionKey;
 use olobook_core::state::rows::{FillRow, OrderEventRow, RowOrder};
+use olobook_core::state::{DeploymentState, PositionKey};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use std::collections::BTreeMap;
@@ -67,13 +67,21 @@ pub fn pair_json(strategy: Address, clone: Address, pair_id: u32) -> Value {
     json!({ "strategy": hex_address(strategy), "clone": hex_address(clone), "pairId": pair_id })
 }
 
+/// The keys of the records that may be of a pair: one of a maker without a strategy is of none, and is not read.
+fn keys(state: &DeploymentState, records: impl IntoIterator<Item = Record>) -> Vec<RecordKey> {
+    records
+        .into_iter()
+        .filter(|r| state.strategies_of(r.maker).next().is_some())
+        .filter_map(|r| r.stored())
+        .collect()
+}
+
 /// The pairs of a response's records.
 #[derive(Debug, Default)]
 pub struct Pairs(BTreeMap<RecordKey, (Address, u32)>);
 
 impl Pairs {
-    /// Reads the pairs of `records` in the response's transaction. A record of a maker without a strategy is of no
-    /// pair, and is not read.
+    /// Reads the pairs of `records` in the response's transaction, the served state still at its view.
     pub async fn read(
         tx: &mut PgConnection,
         (publisher, meta, dep): (&Publisher, &Meta, i16),
@@ -83,13 +91,24 @@ impl Pairs {
         if records.is_empty() {
             return Ok(Pairs::default());
         }
-        let mut keys: Vec<RecordKey> = at_view(publisher, meta, |state| {
-            records
-                .iter()
-                .filter(|r| state.strategies_of(r.maker).next().is_some())
-                .filter_map(Record::stored)
-                .collect()
-        })?;
+        let keys = at_view(publisher, meta, |state| keys(state, records))?;
+        Pairs::of_keys(tx, dep, keys).await
+    }
+
+    /// Reads the pairs of `records` in the response's transaction, by the response's copy of the served state.
+    pub async fn read_by(
+        tx: &mut PgConnection,
+        (state, dep): (&DeploymentState, i16),
+        records: impl IntoIterator<Item = Record>,
+    ) -> Result<Pairs, ApiError> {
+        Pairs::of_keys(tx, dep, keys(state, records)).await
+    }
+
+    async fn of_keys(
+        tx: &mut PgConnection,
+        dep: i16,
+        mut keys: Vec<RecordKey>,
+    ) -> Result<Pairs, ApiError> {
         keys.sort_unstable();
         keys.dedup();
         if keys.is_empty() {

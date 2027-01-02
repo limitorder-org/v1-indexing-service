@@ -574,7 +574,7 @@ the full hash differs from the reference's, whose state has other `sources`, and
 
 **What is frozen.**
 
-- The schema: migrations `0001` to `0009` (SCHEMA.md).
+- The schema: migrations `0001` to `0010` (SCHEMA.md).
 - The wire formats:
   - the API's JSON (API.md);
   - the event and stream messages (API.md 4.2, 4.3);

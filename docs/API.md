@@ -68,7 +68,10 @@ from that view and that transaction: a read of the served state for the response
 block and hash (not its generation, which a served state never changes: a new generation comes only with a new
 publisher, at a start or a follower's reload, SYNC.md 7.3, 7.5); when a block was published or rolled back since, the
 handler drops what it read and starts again from the published view, without the wait. A mismatch of either kind is one
-of the 20 attempts; after the 20th, `503 busy`. A client retries a `503 busy` after a backoff.
+of the 20 attempts; after the 20th, `503 busy`. A client retries a `503 busy` after a backoff. An owner's history and
+rebates (6.3, 6.4), whose rows can take longer to read than the chain takes for a block, read the served state once,
+before their rows, and keep a full copy of it: a block published or rolled back while they read their rows starts
+nothing again, and the answer is of the view its `meta` names.
 
 ### 1.4 minBlock
 
@@ -216,7 +219,9 @@ except `/v1/health` and `/v1/live`.
 `sources` are the routers and factories that the state lists at the published view (SYNC.md 7.9), not the
 configuration's: `routers`, `brokerFactories` and `flipFactories` (each with the BrokerFactory whose clones it serves),
 in their order, and the current ones (CONFIG.md 5), `router`, `brokerFactory` and `flipFactory`, each null when there is
-none. `sources` is null while the process holds no state of the deployment.
+none. `sources`, `syncedBlock`, `finalizedBlock` and `chainHead` are null while the process holds no state of the
+deployment, and `status` is null before its first start commits. The other deployments' rows say what they always do, so
+a client reads its own deployment's row and lets the nulls of another be.
 
 `status` is `backfill`, `live`, `paused` or `resyncing` (SCHEMA.md 1.3). `progress` is null when the deployment answers
 reads (1.5); else `{ "phase": "starting" }` before its first start commits, while a resync stops it or starts it again
@@ -641,11 +646,11 @@ by the full key:
 | Source | Index | Rows |
 | --- | --- | --- |
 | `fills` with `owner` = the owner | `fills_owner` | Fill; `tx` from its take (`takes_pos`) |
-| `order_events` with `owner` = the owner, kinds 0 to 2 | `order_events_owner` | Claim, Cancel |
+| `order_events` with `owner` = the owner, kinds 0 and 1, and 2 with `filled_paid > 0` | `order_events_owner_settles` | Claim, Cancel |
 | `takes` with `owner` = the owner, `flows_known` null | `takes_owner` | Market order |
 | `swaps` with `owner` = the owner | `swaps_owner` | Swap; its takes by `takes_tx`, those of its `swap_log_index`, and, of swaps without an event, the `account_mismatches` rows of their routers whose window meets the page's blocks (ALGORITHMS.md 10.1) |
 | `flips` of each strategy of the owner (the published view's strategies whose `owner` is the owner) | `flips_strategy` | Flip |
-| `batch_updates` with `owner` = the owner, each with an `order_events` row of `filled_paid > 0` | `batch_updates_owner` | Batch settle; its sub-orders, base and quote from the call's `order_events` rows (`(dep, block_number, log_index)`) |
+| `order_events` with `owner` = the owner, kinds 10 to 14, `filled_paid > 0`, one row per `BatchUpdated` | `order_events_owner_batch_settles` | Batch settle; its sub-orders, base and quote from those rows, its slot, fee and maker part from the call's `batch_updates` row (`batch_updates_owner`) |
 | `flip_pair_events` with `owner` = the owner | `flip_pair_events_owner` | the four `pair_*` kinds |
 
 A swap row stands at its event, or, without one, at its last take. Its takes are never read as rows of their own, so a

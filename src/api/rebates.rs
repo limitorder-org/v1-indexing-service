@@ -1,11 +1,11 @@
 //! `GET /v1/{chain}/accounts/{owner}/rebates` (API.md 6.4; ALGORITHMS.md 6, 8.3, 9): an owner's rebates over a scope
 //! (a pair's markets, or one market). The 24-hour numbers (rebate, cells, APR, Saved vs taking), the open orders'
 //! value and every row's rebate and Saved vs taking come from the olobook-core derived layer at the served state at
-//! the response's view, over the owner's fills of the last 24 hours read in the response's transaction. Rows fall in
-//! two groups: the unclaimed group (the state's records with fills unpaid, newest last fill first, whole, on the first
-//! page) and the settled group (claims and batch settles that paid fills, list 8, paged). `lifetime` sums the scope's
-//! rebates paid ever (its closed records' read in the response's transaction, its live ones' from the state) and owed
-//! now.
+//! the response's view, copied before the rows are read (1.3), over the owner's fills of the last 24 hours read in the
+//! response's transaction. Rows fall in two groups: the unclaimed group (the state's records with fills unpaid, newest
+//! last fill first, whole, on the first page) and the settled group (claims and batch settles that paid fills, list 8,
+//! paged). `lifetime` sums the scope's rebates paid ever (its closed records' read in the response's transaction, its
+//! live ones' from the state) and owed now.
 
 use alloy_primitives::{Address, U256};
 use axum::extract::{Path, Query, State};
@@ -593,9 +593,9 @@ fn rows(
     Ok((body, kept))
 }
 
-/// The answer's body at the served state (API.md 6.4).
+/// The answer's body at the state of its view (API.md 6.4).
 fn answer(
-    (served, meta): (&Served, &Meta),
+    (served, meta, state): (&Served, &Meta, &DeploymentState),
     scope_of: (Address, &BTreeSet<MarketId>),
     read: &Read,
     page: (&Scope, bool),
@@ -605,14 +605,12 @@ fn answer(
         history_from_time: meta.history_from.time,
         start_block: served.target.book_start,
     };
-    at_view(&served.publisher, meta, |state| {
-        let mut body = window(state, scope_of, read, &coverage)?;
-        let (rows, kept) = rows(state, scope_of, read, page)?;
-        if let (Some(object), Value::Object(more)) = (body.as_object_mut(), rows) {
-            object.extend(more);
-        }
-        Ok((body, kept))
-    })?
+    let mut body = window(state, scope_of, read, &coverage)?;
+    let (rows, kept) = rows(state, scope_of, read, page)?;
+    if let (Some(object), Value::Object(more)) = (body.as_object_mut(), rows) {
+        object.extend(more);
+    }
+    Ok((body, kept))
 }
 
 /// `GET /v1/{chain}/accounts/{owner}/rebates` (API.md 6.4).
@@ -631,16 +629,17 @@ pub async fn rebates(
     at_one_view(|attempts| rebates_at((&state, &served), owner, asked, attempts)).await
 }
 
-/// One attempt at an owner's rebates (API.md 6.4), every value from its view (1.3).
+/// One attempt at an owner's rebates (API.md 6.4), every value from its view: the state's from a copy taken before the
+/// rows are read, so that a block published meanwhile starts nothing again (1.3).
 async fn rebates_at(
-    (state, served): (&ApiState, &Served),
+    (api, served): (&ApiState, &Served),
     owner: Address,
     (request, page, min_block): (&Request, &PageOf, Option<u64>),
     attempts: Attempts,
 ) -> Result<Response, ApiError> {
     let view = || served.publisher.view();
     let (meta, mut tx) = consistent(
-        &state.pool,
+        &api.pool,
         served.target,
         view,
         Needs::Live,
@@ -648,11 +647,11 @@ async fn rebates_at(
         &attempts,
     )
     .await?;
-    let markets = at_view(&served.publisher, &meta, |s| {
-        let known = request.market.is_none_or(|m| s.book().market(m).is_some());
-        known.then(|| markets_of(s, request.market, request.pair).unwrap_or_default())
-    })?
-    .ok_or_else(|| ApiError::not_found("no such market"))?;
+    let state = at_view(&served.publisher, &meta, DeploymentState::clone)?;
+    if (request.market).is_some_and(|m| state.book().market(m).is_none()) {
+        return Err(ApiError::not_found("no such market"));
+    }
+    let markets = markets_of(&state, request.market, request.pair).unwrap_or_default();
     let scope = Scope {
         list: List::Rebates,
         direction: page.direction,
@@ -668,10 +667,11 @@ async fn rebates_at(
                 .and_then(|k| key_of::<4>(&k))
         })
         .transpose()?;
-    let read = read_page(&mut tx, (served, &meta), (owner, &markets), (below, page)).await?;
+    let of = (served.target.dep, &meta, &state);
+    let read = read_page(&mut tx, of, (owner, &markets), (below, page)).await?;
     drop(tx);
     let (mut body, kept) = answer(
-        (served, &meta),
+        (served, &meta, &state),
         (owner, &markets),
         &read,
         (&scope, below.is_none()),
@@ -693,10 +693,10 @@ async fn rebates_at(
 }
 
 /// The page's reads in the response's transaction: the scope's fills of the last 24 hours, the settled rows below the
-/// cursor, and the ended pool records they name.
+/// cursor, and the pool records they name that ended before the view's `state`.
 async fn read_page(
     tx: &mut sqlx::PgConnection,
-    (served, meta): (&Served, &Meta),
+    (dep, meta, state): (i16, &Meta, &DeploymentState),
     (owner, markets): (Address, &BTreeSet<MarketId>),
     (below, page): (Option<[u64; 4]>, &super::list::PageOf),
 ) -> Result<Read, ApiError> {
@@ -704,7 +704,7 @@ async fn read_page(
     let scope_ids = ids.clone();
     let floor = signed(meta.history_from.block);
     let source = Source {
-        dep: served.target.dep,
+        dep,
         owner,
         markets: Some(ids.clone()),
         floor,
@@ -725,7 +725,7 @@ async fn read_page(
         1,
     ]);
     let query = EventsQuery {
-        dep: served.target.dep,
+        dep,
         owner,
         kinds: Vec::new(),
         paid_kinds: vec![0, 1, 2],
@@ -742,17 +742,15 @@ async fn read_page(
     };
     let limit = usize::try_from(page.limit).unwrap_or(usize::MAX);
     let (rows, more) = settled_page(tx, &query, below, limit).await?;
-    let keys = at_view(&served.publisher, meta, |s| {
-        let claims: Vec<&OrderEventRow> = rows
-            .iter()
-            .filter_map(|r| match r {
-                Settled::Claim(e) => Some(e.as_ref()),
-                Settled::Batch(_) => None,
-            })
-            .collect();
-        ended_keys(s, &fills, &claims)
-    })?;
-    let ended = read_closed::pool_records_at(tx, served.target.dep, &keys)
+    let claims: Vec<&OrderEventRow> = rows
+        .iter()
+        .filter_map(|r| match r {
+            Settled::Claim(e) => Some(e.as_ref()),
+            Settled::Batch(_) => None,
+        })
+        .collect();
+    let keys = ended_keys(state, &fills, &claims);
+    let ended = read_closed::pool_records_at(tx, dep, &keys)
         .await
         .map_err(store)?
         .into_iter()
@@ -763,7 +761,7 @@ async fn read_page(
         .collect();
     // ALGORITHMS.md 6: none for an imported deployment, which holds no record that ended before its import; a dropped
     // month of history drops none
-    let closed_paid = read_closed::closed_rebates_paid(tx, served.target.dep, owner, &scope_ids)
+    let closed_paid = read_closed::closed_rebates_paid(tx, dep, owner, &scope_ids)
         .await
         .map_err(store)?;
     Ok(Read {

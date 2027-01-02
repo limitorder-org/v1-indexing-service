@@ -3,9 +3,9 @@
 //! down by its index with the filters applied (fills; claim and cancel `order_events`; market-order takes; swaps; the
 //! flips of the owner's strategies, which the published view names; its batch calls that settled fills; its pairs'
 //! `flip_pair_events` rows), merged by the full key. Each
-//! row's values come from the olobook-core derived layer at the served state at the response's view (`fill_row`,
-//! `settle_rows`, `market_order_row`, `swap_row`); a flip's, a batch settle's and a pair row's are their rows' own
-//! (ALGORITHMS.md 10).
+//! row's values come from the olobook-core derived layer at the served state at the response's view, copied before the
+//! rows are read (1.3) (`fill_row`, `settle_rows`, `market_order_row`, `swap_row`); a flip's, a batch settle's and a pair
+//! row's are their rows' own (ALGORITHMS.md 10).
 
 use alloy_primitives::{Address, U256, hex};
 use axum::extract::{Path, Query, State};
@@ -31,7 +31,7 @@ use super::history::{all_takes, store, take_object};
 use super::list::{
     Canonical, PageOf, cut, generation, hex_address, key_of, next, page_before, signed, small,
 };
-use super::meta::{Attempts, Meta, Needs, at_one_view, at_view, consistent};
+use super::meta::{Attempts, Needs, at_one_view, at_view, consistent};
 use super::order_pairs::{Pairs, Record};
 use super::orders::markets_of;
 use super::params::Params;
@@ -643,25 +643,23 @@ async fn row_extras(
     Ok((first, mismatches))
 }
 
-/// The JSON of the page's rows at the served state at the response's view.
+/// The JSON of the page's rows at the state of the response's view.
 fn render(
-    (served, meta): (&Served, &Meta),
+    state: &DeploymentState,
     rows: &[Row],
     (first, mismatches, pairs): (&FirstFills, &[MismatchWindow], &Pairs),
     scope: &Scope,
 ) -> Result<Vec<Value>, ApiError> {
-    at_view(&served.publisher, meta, |state| {
-        let render = Render {
-            state,
-            first,
-            pairs,
-            takes: all_takes(scope.generation),
-            mismatches,
-        };
-        rows.iter()
-            .map(|row| render.row(row, scope.encode(&row.key())))
-            .collect::<Result<Vec<_>, _>>()
-    })?
+    let render = Render {
+        state,
+        first,
+        pairs,
+        takes: all_takes(scope.generation),
+        mismatches,
+    };
+    rows.iter()
+        .map(|row| render.row(row, scope.encode(&row.key())))
+        .collect()
 }
 
 /// `GET /v1/{chain}/accounts/{owner}/history` (API.md 6.3).
@@ -680,16 +678,17 @@ pub async fn history(
     at_one_view(|attempts| history_at((&state, &served), owner, request, attempts)).await
 }
 
-/// One attempt at an owner's history (API.md 6.3), every value from its view (1.3).
+/// One attempt at an owner's history (API.md 6.3), every value from its view: the state's from a copy taken before the
+/// rows are read, so that a block published meanwhile starts nothing again (1.3).
 async fn history_at(
-    (state, served): (&ApiState, &Served),
+    (api, served): (&ApiState, &Served),
     owner: Address,
     (filter, page_of, min_block): (&Filter, &PageOf, Option<u64>),
     attempts: Attempts,
 ) -> Result<Response, ApiError> {
     let view = || served.publisher.view();
     let (meta, mut tx) = consistent(
-        &state.pool,
+        &api.pool,
         served.target,
         view,
         Needs::Live,
@@ -697,6 +696,7 @@ async fn history_at(
         &attempts,
     )
     .await?;
+    let state = at_view(&served.publisher, &meta, DeploymentState::clone)?;
     let scope = Scope {
         list: List::History,
         direction: page_of.direction,
@@ -712,13 +712,11 @@ async fn history_at(
                 .and_then(|k| key_of::<5>(&k))
         })
         .transpose()?;
-    let (markets, strategies) = at_view(&served.publisher, &meta, |s| {
-        let strategies: Vec<(Address, Address)> = (s.book().strategies())
-            .filter(|(_, st)| st.owner == owner)
-            .map(|(address, st)| (*address, st.broker))
-            .collect();
-        (markets_of(s, filter.market, filter.pair), strategies)
-    })?;
+    let strategies: Vec<(Address, Address)> = (state.book().strategies())
+        .filter(|(_, st)| st.owner == owner)
+        .map(|(address, st)| (*address, st.broker))
+        .collect();
+    let markets = markets_of(&state, filter.market, filter.pair);
     let limit = usize::try_from(page_of.limit).unwrap_or(usize::MAX);
     let source = Source {
         dep: served.target.dep,
@@ -739,15 +737,11 @@ async fn history_at(
     let rows = candidates(&mut tx, &source, of, at).await?;
     let (mut rows, more) = page(rows, below, limit);
     let (first, mismatches) = row_extras(&mut tx, served.target.dep, &rows).await?;
-    let pairs = Pairs::read(
-        &mut tx,
-        (&served.publisher, &meta, served.target.dep),
-        records(&rows, &first),
-    )
-    .await?;
+    let of = (&state, served.target.dep);
+    let pairs = Pairs::read_by(&mut tx, of, records(&rows, &first)).await?;
     drop(tx);
     let read = (&first, mismatches.as_slice(), &pairs);
-    let mut json_rows = render((served, &meta), &rows, read, &scope)?;
+    let mut json_rows = render(&state, &rows, read, &scope)?;
     let more = cut(&mut rows, &mut json_rows, 0) || more;
     let last = rows.last().map(|r| scope.encode(&r.key()));
     let body = json!({ "meta": meta, "rows": json_rows, "next": next(page_of, last, more) });

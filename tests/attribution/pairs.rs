@@ -6,6 +6,8 @@
 //!
 //! The two shapes that the logs do not tell (EVENTS.md 5.6, "What the logs do not tell") are read from the chain too
 //! and counted: a difference that involves a pair of one of them, from its transaction on, is counted, not failed.
+//!
+//! P6 reads from here what a leg held right before a move, as the strategy read it, and whether the clone had cancelled it.
 
 use alloy_primitives::{Address, B256, U256, b256};
 use serde_json::Value;
@@ -16,10 +18,65 @@ use crate::book_logs::BookLog;
 use crate::properties::{Counted, Failure, Findings};
 use crate::support::anvil::Anvil;
 use crate::support::strategy::leg_pair_of;
+use crate::truth::Flip;
 
 /// A FlipStrategy's `PairSet`'s topic 0 (EVENTS.md 3.5).
 pub(crate) const PAIR_SET: B256 =
     b256!("809a2afd0dd16c83fed1408d710e835175f9ce9df58e16776bce74b78bc171b2");
+
+/// What the chain says of the leg that a move's `flip` grew, in the version that the pair left, right before the move.
+pub(crate) struct Before {
+    /// What it held as the strategy read it (`orderOf`): the open of the pair's leg, 0 when there was none.
+    pub(crate) held: U256,
+    /// What the clone's own cancel of it, earlier in the transaction, ended, when that was anything (EVENTS.md 5.6,
+    /// "Whose cancel it was").
+    pub(crate) own_cancel: Option<U256>,
+    /// Whether the service has its position bound as `legPairOf` has it; where not, P7 judges it.
+    pub(crate) bound_alike: bool,
+}
+
+impl Before {
+    /// Of `flip`, by a strategy of `clone`.
+    pub(crate) fn of(
+        truth: &Truth,
+        served: &Served,
+        logs: &[BookLog],
+        (flip, clone): (&Flip, Address),
+    ) -> Before {
+        let of_the_pair = |l: &&PairLog| {
+            (l.strategy, l.pair_id) == (flip.strategy, flip.pair)
+                && (l.block, l.log_index) < (flip.block, flip.log_index)
+        };
+        let pair = truth.logs.iter().rfind(of_the_pair).unwrap();
+        let (pos, tick) = if flip.bid { pair.bid } else { pair.ask };
+        let at = pair.at(pos);
+        // no order rests anew in an older version, so its bindings stay as they are to the end of the run
+        let bound = truth.now.get(&at).copied();
+        let (_, ours) = served.bindings.last_key_value().unwrap();
+        let read = (flip.reads.iter()).find(|r| (r.version, r.pos) == (at.version, pos));
+        let read = read.unwrap_or_else(|| panic!("{flip:?} did not read its leg at {at:?}"));
+        let of_the_leg = (read.maker, read.bid, read.tick) == (clone, flip.bid, tick);
+        let gone = (logs.iter())
+            .filter(|l| l.tx == flip.tx && l.log_index < flip.log_index)
+            .filter(|l| l.caller == Some(clone))
+            .filter(|l| !truth.under.contains_key(&(flip.block, l.log_index)))
+            .filter_map(|l| l.ended)
+            .rfind(|o| {
+                (o.market, o.version, o.pos, o.bid, o.tick)
+                    == (at.market, at.version, pos, flip.bid, tick)
+            });
+        let paired = bound == Some(flip.pair);
+        Before {
+            held: if paired && of_the_leg {
+                read.open
+            } else {
+                U256::ZERO
+            },
+            own_cancel: (gone.map(|o| o.open)).filter(|open| paired && !open.is_zero()),
+            bound_alike: ours.get(&at).copied() == bound,
+        }
+    }
+}
 
 /// The two shapes' names among the counted cases.
 const OWN_ORDER: &str = "P7 own order";

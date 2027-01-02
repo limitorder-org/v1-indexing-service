@@ -149,7 +149,7 @@ async fn closed_batch(
 }
 
 /// The rebates paid to the owner's closed orders in `markets` (API.md 6.4 `lifetime.paid`): `Σ maker_part_total` over
-/// its `pool_orders` and `batch_orders` rows with status claimed, settled or cancelled, by the `*_owner_closed` indexes;
+/// its `pool_orders` and `batch_orders` rows with status claimed, settled or cancelled, by the `*_owner_paid` indexes;
 /// none for a deployment imported from a snapshot (`deployments.imported_block` set), whose tables hold no record that
 /// ended before the import (STATE.md 8.6). Its live records' are the state's.
 pub async fn closed_rebates_paid(
@@ -161,9 +161,11 @@ pub async fn closed_rebates_paid(
     let paid = sqlx::query_scalar!(
         r#"SELECT CASE WHEN d.imported_block IS NULL THEN
                     ((SELECT COALESCE(sum(maker_part_total), 0) FROM pool_orders
-                       WHERE dep = $1 AND owner = $2 AND status IN (3, 4) AND market_id = ANY($3))
+                       WHERE dep = $1 AND owner = $2 AND status IN (3, 4) AND maker_part_total > 0
+                         AND market_id = ANY($3))
                    + (SELECT COALESCE(sum(maker_part_total), 0) FROM batch_orders
-                       WHERE dep = $1 AND owner = $2 AND status IN (3, 4) AND market_id = ANY($3)))::text
+                       WHERE dep = $1 AND owner = $2 AND status IN (3, 4) AND maker_part_total > 0
+                         AND market_id = ANY($3)))::text
                   END AS paid
              FROM deployments d WHERE d.dep = $1"#,
         dep,

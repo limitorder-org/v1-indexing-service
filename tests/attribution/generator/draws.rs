@@ -267,6 +267,11 @@ impl Generator {
     /// owner's wallet.
     fn close(&mut self, cancel: bool) -> Option<Action> {
         let index = self.pick(&self.live(|o| o.by_clone))?;
+        Some(self.close_order(index, cancel))
+    }
+
+    /// The clone's order at `index` cancelled or claimed (above).
+    pub(super) fn close_order(&mut self, index: usize, cancel: bool) -> Action {
         let o = self.order(index);
         let actor = self.actor_of(&o);
         let m = self.d.markets[o.market].clone();
@@ -296,7 +301,7 @@ impl Generator {
             o.maker,
             if wallet { "owner's wallet" } else { "account" }
         );
-        Some(self.clone_action(actor, o.maker, call, what, effect))
+        self.clone_action(actor, o.maker, call, what, effect)
     }
 
     /// A wallet's own live order cancelled or claimed, paid to its wallet (WALLET).

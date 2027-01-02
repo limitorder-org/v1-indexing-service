@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT block_number, log_index, sub_index, seq, extract(epoch FROM block_time)::bigint AS \"time!\", tx_hash,\n                  call_log_index, kind, market_id, version, pos, slot, idx, incarnation, maker, owner, is_bid_before,\n                  is_bid_after, tick_before, tick_after, open_before::text AS \"open_before!\",\n                  open_after::text AS \"open_after!\", filled_paid::text AS \"filled_paid!\", proceeds::text AS \"proceeds!\",\n                  fee::text AS \"fee!\", maker_part::text AS \"maker_part!\", refund::text AS \"refund!\",\n                  escrow::text AS \"escrow!\", give_back::text AS \"give_back!\"\n             FROM order_events\n            WHERE dep = $1 AND owner = $2 AND (kind = ANY($3) OR (kind = ANY($5) AND filled_paid > 0))\n              AND ($4::bigint[] IS NULL OR market_id = ANY($4))\n              AND (block_number, log_index, sub_index, seq) <= ($6, $7, $8, $9) AND block_number >= $10\n            ORDER BY block_number DESC, log_index DESC, sub_index DESC, seq DESC\n            LIMIT $11",
+  "query": "SELECT block_number, log_index, sub_index, seq, extract(epoch FROM block_time)::bigint AS \"time!\", tx_hash,\n                  call_log_index, kind, market_id, version, pos, slot, idx, incarnation, maker, owner, is_bid_before,\n                  is_bid_after, tick_before, tick_after, open_before::text AS \"open_before!\",\n                  open_after::text AS \"open_after!\", filled_paid::text AS \"filled_paid!\", proceeds::text AS \"proceeds!\",\n                  fee::text AS \"fee!\", maker_part::text AS \"maker_part!\", refund::text AS \"refund!\",\n                  escrow::text AS \"escrow!\", give_back::text AS \"give_back!\"\n             FROM order_events\n            WHERE dep = $1 AND owner = $2 AND kind < 10 AND (kind < 2 OR filled_paid > 0)\n              AND (kind = ANY($3) OR (kind = ANY($5) AND filled_paid > 0))\n              AND ($4::bigint[] IS NULL OR market_id = ANY($4))\n              AND (block_number, log_index, sub_index, seq) <= ($6, $7, $8, $9) AND block_number >= $10\n            ORDER BY block_number DESC, log_index DESC, sub_index DESC, seq DESC\n            LIMIT $11",
   "describe": {
     "columns": [
       {
@@ -320,5 +320,5 @@
       null
     ]
   },
-  "hash": "de6a9e3a017d9a2d3379ccfbd0c49741a48b1cecb1a0a09c75e101b0be1cd672"
+  "hash": "c15c1effbc404f6f4c9c72ab6eaa7ae7bccb51925361eca0b837cbe79411e7a8"
 }

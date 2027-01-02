@@ -860,7 +860,8 @@ leg's market and version, at its position, on its side and at its tick (a `Modif
   deals can fit.
 
 The order then has a wrong pair, and its position a wrong binding: a flip-pending leg can be shown whose flip does
-nothing on the chain. The book's state, the balances and the money attributed do not rest on it.
+nothing on the chain, and when the pair whose leg it is on the chain moves later, the `grown_by` of that leg is its
+whole amount, not what the flip added. The book's state, the balances and the money attributed do not rest on it.
 
 | Event | Checks | State and rows |
 | --- | --- | --- |

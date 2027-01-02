@@ -312,7 +312,7 @@ async fn list_market_4(db: &TestDb, state: &mut DeploymentState) {
 
 /// One take of one fill of `owner`'s pool order in `market`, version 1, at tick 26212300 (2.123e-9 quote wei per base
 /// wei) with q = 10, at `(block, log_index)` and `time`.
-async fn one_fill(
+pub(crate) async fn one_fill(
     db: &TestDb,
     (market, log_index): (i64, i32),
     owner: &[u8],

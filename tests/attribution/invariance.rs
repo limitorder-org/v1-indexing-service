@@ -6,19 +6,25 @@
 //! which carries them, follow the batches' ends. P6: a deployment imported from the
 //! daily export the run makes and synced on to the chain's end gives every strategy the `flips` and `roundTrips` of the
 //! replay from the start (API.md 6.6; ALGORITHMS.md 11.4), and the same full hash; both equal the counts of the
-//! strategies' own `Flipped` logs, each of which has its `flips` row.
+//! strategies' own `Flipped` logs, each of which has its `flips` row, a move's with what its leg grew by.
 
-use alloy_primitives::{Address, B256};
+use alloy_primitives::{Address, B256, U256};
 use olobook_core::state::DeploymentConfig;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::chain::Deployment;
-use crate::properties::Failure;
+use crate::pairs::Before;
+use crate::properties::{Counted, Failure, Findings};
 use crate::support::anvil::Fixture;
 use crate::support::dump::{self, HISTORY_TABLES, Rows, STATE_TABLES};
 use crate::support::pg::TestDb;
 use crate::support::service::read;
 use crate::truth::Flip;
+
+/// A move whose grown leg the clone itself cancelled before it in the transaction, of as much as the `Flipped` says or
+/// more, and of less (EVENTS.md 5.6, "Whose cancel it was").
+pub(crate) const OWN_CANCEL: &str = "P6 own cancel";
+pub(crate) const OWN_CANCEL_OF_LESS: &str = "P6 own cancel of less";
 
 /// The columns that follow the balance reads (SYNC.md 5.1) or the head a token's metadata was read at (SYNC.md 5.3).
 const READS: [&str; 3] = [
@@ -150,25 +156,59 @@ pub(crate) fn counted(flips: &[Flip], d: &Deployment) -> FlipCounts {
     out
 }
 
-/// P6: every `Flipped` of the strategies has its `flips` row, by the rows' places, `rows`, and no other row stands.
-pub(crate) fn p6_rows(flips: &[Flip], rows: &BTreeSet<(u64, u64)>, out: &mut Vec<Failure>) {
+/// P6: every `Flipped` of the strategies has its `flips` row, `rows` each one's `grown_by` by its place, and no other row
+/// stands; and a move's leg grew by its amount less what it held right before, as `before` says. The moves after the
+/// clone's own cancel of the leg are counted, by whether it ended less than the flip logs.
+pub(crate) fn p6_rows(
+    flips: &[Flip],
+    rows: &BTreeMap<(u64, u64), U256>,
+    before: impl Fn(&Flip) -> Before,
+    out: &mut Findings,
+) {
+    let moves: BTreeMap<(u64, u64), Before> = (flips.iter())
+        .filter(|f| f.from_version < f.version)
+        .map(|f| ((f.block, f.log_index), before(f)))
+        .collect();
+    for flip in flips {
+        let gone = (moves.get(&(flip.block, flip.log_index))).and_then(|b| b.own_cancel);
+        out.counted.extend(gone.map(|open| Counted {
+            case: if open < flip.amount {
+                OWN_CANCEL_OF_LESS
+            } else {
+                OWN_CANCEL
+            },
+            account: flip.strategy,
+            token: Address::ZERO,
+            block: flip.block,
+            payer: None,
+        }));
+    }
     let mut fail = |tx: Option<usize>, why: String| {
-        out.push(Failure {
+        out.failures.push(Failure {
             property: "P6",
             tx,
             why,
         });
     };
     let logged: BTreeSet<(u64, u64)> = flips.iter().map(|f| (f.block, f.log_index)).collect();
-    for at in rows.difference(&logged) {
+    for at in rows.keys().filter(|at| !logged.contains(at)) {
         fail(
             None,
             format!("a flips row at {at:?}, where no strategy logged a Flipped"),
         );
     }
     for flip in flips {
-        if !rows.contains(&(flip.block, flip.log_index)) {
+        let Some(grown_by) = rows.get(&(flip.block, flip.log_index)) else {
             fail(Some(flip.tx), format!("{flip:?} has no flips row"));
+            continue;
+        };
+        if let Some(Before { held, .. }) = (moves.get(&(flip.block, flip.log_index)))
+            .filter(|b| b.bound_alike && *grown_by != flip.amount - b.held)
+        {
+            fail(
+                Some(flip.tx),
+                format!("{flip:?}, whose leg held {held}, has a row that grew by {grown_by}"),
+            );
         }
     }
 }

@@ -1,6 +1,6 @@
-//! Reads over HTTP while blocks are published (API.md 1.3, 4.1, 6.2) on scenario A's committed state: a read whose
-//! served state moved during it answers from the new view rather than `503 busy`, and a snapshot's hash headers are
-//! those of its own state.
+//! Reads over HTTP while blocks are published (API.md 1.3, 4.1, 6.2 to 6.4) on scenario A's committed state: a read whose
+//! served state moved during it answers from the new view rather than `503 busy`, an owner's history and rebates answer
+//! from the view they began at, and a snapshot's hash headers are those of its own state.
 
 use alloy_primitives::B256;
 use axum::extract::{Path, Query, State};
@@ -13,6 +13,9 @@ use olobook_indexer::api::state::ApiState;
 use olobook_indexer::fetch::sizer::RangeSizer;
 use olobook_indexer::pipeline::batch::{Deployment, run_final};
 use olobook_indexer::rpc::agree::Pool;
+use olobook_indexer::view::RollbackMessage;
+use serde_json::Value;
+use std::collections::BTreeMap;
 use std::future::poll_fn;
 use std::pin::Pin;
 use std::sync::{Arc, mpsc};
@@ -21,8 +24,9 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 use crate::api::{get, serving, tls};
-use crate::one_view::commit;
+use crate::one_view::{commit, publish_with};
 use crate::orders::expected;
+use crate::rebates::one_fill;
 use crate::round_trip::scenario_a_then;
 use crate::support::fake_chain::FakeChain;
 use crate::support::pg::TestDb;
@@ -93,6 +97,11 @@ impl Chain {
 
 /// Waits until a session of the test database waits on a lock: the request's query behind the test's `LOCK TABLE`.
 pub(crate) async fn waiting_on_a_lock(db: &TestDb) {
+    waiting_on_locks(db, 1).await;
+}
+
+/// Waits until `sessions` sessions of the test database wait on a lock.
+async fn waiting_on_locks(db: &TestDb, sessions: i64) {
     let waiting = async {
         loop {
             let waiting: i64 = sqlx::query_scalar(
@@ -101,7 +110,7 @@ pub(crate) async fn waiting_on_a_lock(db: &TestDb) {
             .fetch_one(&db.pool)
             .await
             .unwrap();
-            if waiting > 0 {
+            if waiting >= sessions {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -168,8 +177,8 @@ async fn a_closed_orders_read_during_a_publish_answers_the_new_view() {
 }
 
 /// Spec: API 1.3 (a read of the served state that finds a block published since the view drops what the response read
-/// and starts again from the published view), 5.1, 5.2, 6.1, 6.3, 6.4, 6.6 (each list's or account's rows read from the
-/// database in the response's transaction, then rendered at the served state)
+/// and starts again from the published view), 5.1, 5.2, 6.1, 6.6 (each list's or account's rows read from the database
+/// in the response's transaction, then rendered at the served state)
 #[tokio::test]
 async fn every_read_of_rows_then_the_served_state_during_a_publish_answers_the_new_view() {
     let Some(db) = TestDb::new().await else {
@@ -186,14 +195,6 @@ async fn every_read_of_rows_then_the_served_state_during_a_publish_answers_the_n
         (
             format!("accounts/{owner}/balances"),
             "LOCK TABLE book_accounts IN ACCESS EXCLUSIVE MODE",
-        ),
-        (
-            format!("accounts/{owner}/history"),
-            "LOCK TABLE fills IN ACCESS EXCLUSIVE MODE",
-        ),
-        (
-            format!("accounts/{owner}/rebates?market=3"),
-            "LOCK TABLE fills IN ACCESS EXCLUSIVE MODE",
         ),
         (
             format!("hostings/{clone}"),
@@ -221,6 +222,186 @@ async fn every_read_of_rows_then_the_served_state_during_a_publish_answers_the_n
             during["meta"]["syncedBlock"],
             block + 1,
             "{path}: the new view's"
+        );
+    }
+    chain.cancel.cancel();
+}
+
+/// The paths of O's history and rebates.
+fn history_and_rebates() -> [String; 2] {
+    let owner = expected().1["actors"]["O"].as_str().unwrap().to_lowercase();
+    [
+        format!("accounts/{owner}/history"),
+        format!("accounts/{owner}/rebates?market=3"),
+    ]
+}
+
+/// Both answers of [`history_and_rebates`], each `200`.
+async fn answers(base: &str) -> [Value; 2] {
+    let urls = history_and_rebates().map(|path| format!("{base}/v1/31337/{path}"));
+    let (history, rebates) = tokio::join!(get(&urls[0]), get(&urls[1]));
+    [history, rebates].map(|(status, body)| {
+        assert_eq!(status, 200, "{body}");
+        body
+    })
+}
+
+/// Spec: API 1.3 (an owner's history and rebates read the served state once, before their rows, and keep a copy of it: a
+/// block published while they read their rows starts nothing again, and every value of the answer, the state's as the
+/// rows', is of the view its `meta` names), 6.3, 6.4
+///
+/// The block published meanwhile is O's own batch settle, scenario A's last block with logs: it adds a row to both
+/// answers and takes O's fills out of the unclaimed group.
+#[tokio::test]
+async fn an_owners_history_and_rebates_read_their_rows_once_at_the_view_they_began_at() {
+    const LOCK: &str = "LOCK TABLE fills IN ACCESS EXCLUSIVE MODE";
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    tls();
+    let chain = Chain::new(&db, (2, 0)).await;
+    let before = answers(&chain.base).await;
+
+    let mut locked = db.pool.begin().await.unwrap();
+    sqlx::query(LOCK).execute(&mut *locked).await.unwrap();
+    let base = chain.base.clone();
+    let requests = tokio::spawn(async move { answers(&base).await });
+    waiting_on_locks(&db, 2).await;
+    tokio::time::timeout(Duration::from_secs(30), chain.publish_next(&db))
+        .await
+        .expect("the block's commit waited on the test's lock");
+    // a second lock, queued behind both requests' queries: it is granted once both transactions have ended, and holds up
+    // a request that reads its rows a second time
+    let pool = db.pool.clone();
+    let again = tokio::spawn(async move {
+        let mut locked = pool.begin().await.unwrap();
+        sqlx::query(LOCK).execute(&mut *locked).await.unwrap();
+        locked
+    });
+    waiting_on_locks(&db, 3).await;
+    locked.rollback().await.unwrap();
+    let during = tokio::time::timeout(Duration::from_secs(10), requests)
+        .await
+        .expect("a request read its rows again, behind the second lock")
+        .unwrap();
+    again.await.unwrap().rollback().await.unwrap();
+
+    assert_eq!(during, before, "the view they began at, the meta included");
+    let after = answers(&chain.base).await;
+    let block = |answer: &Value| answer["meta"]["syncedBlock"].as_u64().unwrap();
+    for (before, after) in before.iter().zip(&after) {
+        assert!(block(after) > block(before), "the block was published");
+        assert_ne!(after["rows"], before["rows"], "it is in the rows");
+    }
+    assert_ne!(
+        after[1]["unclaimed"], before[1]["unclaimed"],
+        "and in the state's own part"
+    );
+    chain.cancel.cancel();
+}
+
+/// Spec: API 1.3 (a block rolled back while an owner's history or rebates read their rows: the answer is of the view its
+/// `meta` names, the rolled back block's rows and state), 6.3, 6.4; SYNC 4.3
+#[tokio::test]
+async fn an_owners_history_and_rebates_keep_their_view_when_it_is_rolled_back() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    tls();
+    let chain = Chain::new(&db, (0, 0)).await;
+    let publisher = Arc::clone(&chain.api.registry.get("31337").unwrap().publisher);
+    let start = (*publisher.view()).clone();
+    // a block above scenario A's with a fill of O's
+    let (number, hash) = (start.block + 1, B256::repeat_byte(0xa1));
+    publish_with(&publisher, (number, hash), None, (BTreeMap::new(), None));
+    commit(&db, (number, hash)).await;
+    let owner = expected().1["actors"]["O"].as_str().unwrap().to_owned();
+    let owner = alloy_primitives::hex::decode(owner.trim_start_matches("0x")).unwrap();
+    let at = (number, publisher.view().time);
+    one_fill(&db, (3, 900), &owner, at, (1_000_000, "0")).await;
+    let before = answers(&chain.base).await;
+    assert_eq!(before[0]["rows"][0]["block"], number, "the fill is listed");
+
+    // the rollback, committed and published while both wait for their rows
+    let mut rollback = db.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE fills IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *rollback)
+        .await
+        .unwrap();
+    let base = chain.base.clone();
+    let requests = tokio::spawn(async move { answers(&base).await });
+    waiting_on_locks(&db, 2).await;
+    for undo in [
+        "DELETE FROM fills WHERE block_number = $1",
+        "DELETE FROM takes WHERE block_number = $1",
+    ] {
+        sqlx::query(undo)
+            .bind(i64::try_from(number).unwrap())
+            .execute(&mut *rollback)
+            .await
+            .unwrap();
+    }
+    sqlx::query("UPDATE chain_cursor SET block_number = $1, block_hash = $2")
+        .bind(i64::try_from(start.block).unwrap())
+        .bind(start.hash.as_slice())
+        .execute(&mut *rollback)
+        .await
+        .unwrap();
+    rollback.commit().await.unwrap();
+    let message = RollbackMessage {
+        kind: "rollback",
+        to_block: start.block,
+        to_hash: start.hash,
+    };
+    publisher.rollback(&message, start.clone()).unwrap();
+    let during = tokio::time::timeout(Duration::from_secs(30), requests)
+        .await
+        .expect("the requests were answered")
+        .unwrap();
+
+    assert_eq!(during, before, "the view they began at, the meta included");
+    let after = answers(&chain.base).await;
+    for (before, after) in before.iter().zip(&after) {
+        assert_eq!(after["meta"]["syncedBlock"], start.block);
+        assert_ne!(after, before);
+    }
+    assert_ne!(after[0]["rows"][0]["block"], number, "the fill is gone");
+    chain.cancel.cancel();
+}
+
+/// Spec: API 1.3 (a read of the served state, an owner's history's and rebates' too, that finds a block published since
+/// the view starts the read again from the published view), 6.3, 6.4
+#[tokio::test]
+async fn a_block_published_before_the_states_copy_starts_an_owners_history_and_rebates_again() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    tls();
+    let chain = Chain::new(&db, (0, 1)).await;
+    let before = answers(&chain.base).await;
+    // both wait in the read that finds the database at their view, the first of their transactions
+    let base = chain.base.clone();
+    let mut locked = db.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE deployments IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *locked)
+        .await
+        .unwrap();
+    let requests = tokio::spawn(async move { answers(&base).await });
+    waiting_on_locks(&db, 2).await;
+    let publisher = Arc::clone(&chain.api.registry.get("31337").unwrap().publisher);
+    let (number, hash) = (publisher.view().block + 1, B256::repeat_byte(0xa1));
+    publish_with(&publisher, (number, hash), None, (BTreeMap::new(), None));
+    commit(&db, (number, hash)).await;
+    locked.rollback().await.unwrap();
+    let during = tokio::time::timeout(Duration::from_secs(30), requests)
+        .await
+        .expect("the requests were answered")
+        .unwrap();
+    for (before, during) in before.iter().zip(&during) {
+        assert_eq!(during["meta"]["syncedBlock"], number, "the new view's");
+        assert_eq!(
+            during["rows"], before["rows"],
+            "a block without logs leaves the rows as they were"
         );
     }
     chain.cancel.cancel();

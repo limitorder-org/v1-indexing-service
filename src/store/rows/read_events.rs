@@ -1,6 +1,8 @@
 //! `order_events` read back as the core's rows (SCHEMA.md 4.3) for an owner's History and Rebates rows (API.md 6.3,
-//! 6.4): the owner's rows of some kinds in some markets, newest first by `(block, log_index, sub_index, seq)` at or
-//! below a key (the caller keeps the rows strictly below its full key), by the `order_events_owner` index.
+//! 6.4): the owner's rows in some markets, newest first by `(block, log_index, sub_index, seq)` at or below a key (the
+//! caller keeps the rows strictly below its full key). Its pool settles are read by `order_events_owner_settles` and its
+//! batch calls' by `order_events_owner_batch_settles`, which hold those rows alone: a query states its index's condition
+//! in the index's own words, since its parameters tell the planner nothing.
 
 use alloy_primitives::Address;
 use olobook_core::protocol::batch_word::BatchKind;
@@ -26,7 +28,7 @@ fn event_kind(code: i16) -> Result<OrderEventKind, StoreError> {
     })
 }
 
-/// What an owner's `order_events` read selects.
+/// What a read of an owner's pool settles selects: of the kinds 0 to 2, a modify (2) only among `paid_kinds`.
 #[derive(Clone, Debug)]
 pub struct EventsQuery {
     /// The deployment.
@@ -47,7 +49,7 @@ pub struct EventsQuery {
     pub limit: i64,
 }
 
-/// The owner's rows the query selects, newest first.
+/// The owner's pool settles the query selects, newest first.
 pub async fn owner_events(
     conn: &mut PgConnection,
     query: &EventsQuery,
@@ -61,7 +63,8 @@ pub async fn owner_events(
                   fee::text AS "fee!", maker_part::text AS "maker_part!", refund::text AS "refund!",
                   escrow::text AS "escrow!", give_back::text AS "give_back!"
              FROM order_events
-            WHERE dep = $1 AND owner = $2 AND (kind = ANY($3) OR (kind = ANY($5) AND filled_paid > 0))
+            WHERE dep = $1 AND owner = $2 AND kind < 10 AND (kind < 2 OR filled_paid > 0)
+              AND (kind = ANY($3) OR (kind = ANY($5) AND filled_paid > 0))
               AND ($4::bigint[] IS NULL OR market_id = ANY($4))
               AND (block_number, log_index, sub_index, seq) <= ($6, $7, $8, $9) AND block_number >= $10
             ORDER BY block_number DESC, log_index DESC, sub_index DESC, seq DESC
@@ -170,7 +173,8 @@ pub async fn batch_settles(
                   e.tx_hash AS "tx!", e.market_id, e.version, e.maker, e.slot AS "slot!",
                   sum(e.filled_paid)::text AS "filled!", count(*) AS "orders!",
                   (SELECT b.maker_part::text FROM batch_updates b
-                    WHERE b.dep = e.dep AND b.block_number = e.block_number AND b.log_index = e.log_index) AS maker_part
+                    WHERE b.dep = e.dep AND b.owner = $2 AND b.block_number = e.block_number
+                      AND b.log_index = e.log_index AND b.block_time = e.block_time) AS maker_part
              FROM order_events e
             WHERE e.dep = $1 AND e.owner = $2 AND e.kind BETWEEN 10 AND 14 AND e.filled_paid > 0
               AND ($3::bigint[] IS NULL OR e.market_id = ANY($3))

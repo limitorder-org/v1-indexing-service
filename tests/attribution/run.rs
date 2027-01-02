@@ -31,7 +31,7 @@ use crate::support::anvil::{Anvil, Fixture};
 use crate::support::metrics::series;
 use crate::support::pg::TestDb;
 use crate::support::service::{self, Options, Process};
-use crate::truth::RouterTake;
+use crate::truth::{Flip, RouterTake};
 
 /// The chain's id, its API path (API.md 1.2).
 const CHAIN: u64 = 31337;
@@ -268,17 +268,20 @@ async fn rows_checked(
     );
     properties::p4(&mismatches, fee, d, &mut findings);
     let blocks: Vec<u64> = chain.sent.iter().map(|s| s.block).collect();
+    let pairs = pairs::served(&db.pool).await;
     let paired = pairs::p7(
         &chain.pairs,
-        &pairs::served(&db.pool).await,
+        &pairs,
         (&blocks, &chain.book_logs),
         &mut findings,
     );
-    invariance::p6_rows(
-        &chain.flips,
-        &rows::flips(&db.pool).await,
-        &mut findings.failures,
-    );
+    let before = |flip: &Flip| {
+        let of = (d.strategies.iter()).find(|(strategy, _)| *strategy == flip.strategy);
+        let of = (flip, of.unwrap().1.clone);
+        pairs::Before::of(&chain.pairs, &pairs, &chain.book_logs, of)
+    };
+    let flips = rows::flips(&db.pool).await;
+    invariance::p6_rows(&chain.flips, &flips, before, &mut findings);
     let outcomes = series(
         &served.metrics,
         "olobook_reconcile_total",

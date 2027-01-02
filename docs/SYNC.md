@@ -764,7 +764,8 @@ before it is known committed and is undone in memory when the batch fails (6.2).
 the stream read, advances only by the published blocks, applied as a follower applies them (7.5), so it never holds a
 block the database does not. Between two batches the two are equal. An export (STATE.md 8.2, "The target", step 2) and
 a verify pass (STATE.md 9.2) work on a full copy of the served state, so while one runs a writer holds three copies of
-the state.
+the state. The answer to a snapshot request, and that of an owner's history or rebates (API.md 1.3, 4.1), holds a copy of
+its own while it is made.
 
 ### 6.4 Pausing
 

@@ -3011,8 +3011,8 @@ dependencies = [
 
 [[package]]
 name = "olobook-core"
-version = "0.10.0"
-source = "git+https://github.com/limitorder-org/v1-sdk?rev=85ed224748eefa845069dee134474bba98b28ef8#85ed224748eefa845069dee134474bba98b28ef8"
+version = "0.11.0"
+source = "git+https://github.com/limitorder-org/v1-sdk?rev=e8af9262dcb0e7a9d8885ffa72990556bae32015#e8af9262dcb0e7a9d8885ffa72990556bae32015"
 dependencies = [
  "alloy-primitives",
  "num-bigint 0.5.1",

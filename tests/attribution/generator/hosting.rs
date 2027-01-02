@@ -2,8 +2,8 @@
 //! of a clone's FlipStrategies by its owner or its delegate, flipped by anyone, moved into a newer version by the book
 //! owner's fee change and a flip; legs that name a position another pair names; orders the clone places itself at such
 //! positions, right before a strategy's call among them; a bulk's Flip operation before a take, naming a strategy of
-//! another clone, one of the same clone, or a contract that is no strategy; and a clone made with `createAt`, its
-//! first calls in the same transaction.
+//! another clone, one of the same clone, or a contract that is no strategy; a clone made with `createAt`, its first
+//! calls in the same transaction; and the sequence of a pair moved right after its clone cancelled a leg (`MV`, `MVa`).
 
 use alloy_primitives::{Address, U256};
 use olobook_core::protocol::config_word::ConfigWord;
@@ -27,6 +27,15 @@ const FIRST_ENTRY: u16 = 3;
 const AUTO: u64 = 0x04;
 /// The least fee a market may carry: the book's global floor (tools/attribution/Setup.s.sol).
 const FEE_FLOOR_PPM: u32 = 50;
+
+/// A pair whose market has a new version, which the next transaction of its sequence `tag` moves: the pair, and the orders
+/// its legs rest in, the one to take part of and the one its clone cancels, by their indices in the model.
+pub(super) struct Moving {
+    tag: &'static str,
+    pair: usize,
+    taken: usize,
+    gone: usize,
+}
 
 /// The tag of a version, its C's bits 174-223 (the pair's version tag of a flip's `order`), as a word.
 fn version_tag(c: U256) -> U256 {
@@ -461,8 +470,12 @@ impl Generator {
     /// The book owner's fee change of a market that holds pairs: a new version, which a flip moves the pairs into.
     pub(super) fn fee_change(&mut self) -> Option<Action> {
         let index = self.live_pair()?;
-        let pair = self.pairs[index].clone();
-        let m = self.d.markets[pair.market].clone();
+        Some(self.fee_change_of(self.pairs[index].market))
+    }
+
+    /// The fee change of a market (above).
+    fn fee_change_of(&mut self, market: usize) -> Action {
+        let m = self.d.markets[market].clone();
         let fee = ConfigWord::decode(m.c).fee_ppm;
         let step = self.rng.u32(1..=100);
         let new = if fee >= FEE_FLOOR_PPM + step && self.rng.bool() {
@@ -483,7 +496,7 @@ impl Generator {
             "the book's owner sets market {}'s fee from {fee} to {new} ppm: a new version",
             m.id
         );
-        Some(Action::of(
+        Action::of(
             Tx {
                 from: self.d.actor("D"),
                 to: Some(book),
@@ -491,8 +504,85 @@ impl Generator {
                 what: "fee",
             },
             what,
-            Effect::Version(pair.market),
-        ))
+            Effect::Version(market),
+        )
+    }
+
+    /// The order the leg of `pair` on the side `bid` rests in, by its index in the model.
+    fn leg_order(&self, pair: &Pair, bid: bool) -> Option<usize> {
+        let (pos, tick, _) = if bid { pair.bid } else { pair.ask };
+        let leg = (pair.clone.clone, pair.c, pos, tick, bid);
+        self.live(|o| (o.maker, o.c, o.pos, o.tick, o.bid) == leg)
+            .pop()
+    }
+
+    /// The first transaction of `tag`, `MV` or `MVa`: the fee change of a market with a pair of its current version whose
+    /// legs both rest.
+    pub(super) fn new_version_of_a_pair(
+        &mut self,
+        tag: &'static str,
+    ) -> Option<(&'static str, Vec<Action>)> {
+        let resting: Vec<(usize, usize, usize)> = (self.pairs.iter().enumerate())
+            .filter(|(_, p)| p.live && p.c == self.d.markets[p.market].c)
+            .filter_map(|(i, p)| Some((i, self.leg_order(p, true)?, self.leg_order(p, false)?)))
+            .collect();
+        let (pair, bid, ask) = self.pick(&resting)?;
+        let (taken, gone) = if self.rng.bool() {
+            (bid, ask)
+        } else {
+            (ask, bid)
+        };
+        self.moving = Some(Moving {
+            tag,
+            pair,
+            taken,
+            gone,
+        });
+        Some((tag, vec![self.fee_change_of(self.pairs[pair].market)]))
+    }
+
+    /// The second: a wallet takes part of one leg of that pair, its clone cancels the other itself, and a flip moves the
+    /// pair: the strategy finds the cancelled leg empty, and rests there what the taken part makes (EVENTS.md 5.6, "Whose
+    /// cancel it was"). In `MV` that is less than what the clone cancelled; in `MVa` more, a take before it having left the
+    /// cancelled leg no more than that part.
+    pub(super) fn moved_after_a_cancel(&mut self) -> (&'static str, Vec<Action>) {
+        let moving = self.moving.take().unwrap();
+        let (taken, gone) = (self.order(moving.taken), self.order(moving.gone));
+        let part = self.part(taken.amount.min(gone.amount) / U256::from(2_u8));
+        let mut out = vec![self.take_of(&taken, part)];
+        if moving.tag == "MVa" {
+            let left = self.part(part);
+            out.push(self.take_of(&gone, gone.amount - left));
+        }
+        out.push(self.close_order(moving.gone, true));
+        out.push(self.flip_pair(moving.pair));
+        (moving.tag, out)
+    }
+
+    /// A wallet's take of `amount` of a pair's leg alone.
+    fn take_of(&mut self, leg: &Order, amount: U256) -> Action {
+        let wallet = self.wallet();
+        let entry = PoolEntry {
+            pos: leg.pos,
+            tick: leg.tick.0,
+        };
+        let take = MarketOp::Take {
+            k: self.d.markets[leg.market].k,
+            list: TakeList::pool([entry]).unwrap(),
+            p: TakeParams {
+                buy_base: !leg.bid,
+                amount,
+                mode: mode::WALLET,
+                max_left: U256::ZERO,
+                router: 0,
+                tag: Tag::of_config(leg.c),
+            },
+        };
+        Action::of(
+            actions::book_op(wallet, self.d.book, take, "take"),
+            format!("{wallet:#x} takes {amount} of {:?}, a pair's leg", leg.pos),
+            Effect::None,
+        )
     }
 
     /// A clone's bulk of a Flip operation and a take after it (v1-periphery's Broker): the Flip names a strategy of a

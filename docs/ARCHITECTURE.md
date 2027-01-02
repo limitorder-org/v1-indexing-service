@@ -171,7 +171,8 @@ v1-indexing-service/
                               2.1); 0007_flip_pair_events.sql, additive, the `flip_pair_events` table (SCHEMA.md 4.9);
                               0008_flips_feed.sql, additive, the index `flips_feed` (SCHEMA.md 4.4);
                               0009_sources.sql, rebuild, the table `sources`, the factories of clones and strategies
-                              and an order's pair (SCHEMA.md 2.1, 3.5, 3.9, 3.11)
+                              and an order's pair (SCHEMA.md 2.1, 3.5, 3.9, 3.11); 0010_owner_settles.sql, additive,
+                              the indexes of an owner's settles and paid orders (SCHEMA.md 3.5, 3.6, 4.3)
   .sqlx/                      the offline data of the compile-time checked queries
   src/
     main.rs                   CLI: `run` (default); `unpause`, `resync-chain`, `drop-history-month`, `export-snapshot`,

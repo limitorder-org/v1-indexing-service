@@ -77,6 +77,32 @@ pub(crate) struct BookLog {
     /// and the logs of calls that move nothing.
     pub(crate) caller: Option<Address>,
     pub(crate) moves: Moves,
+    /// Of a `Cancelled`, the order it ended.
+    pub(crate) ended: Option<Ended>,
+}
+
+/// The order a `Cancelled` ended, by its packed word (EVENTS.md 3.1.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Ended {
+    pub(crate) market: u32,
+    pub(crate) version: u16,
+    pub(crate) pos: u32,
+    pub(crate) bid: bool,
+    pub(crate) tick: u32,
+    pub(crate) open: U256,
+}
+
+impl Ended {
+    fn of(packed: U256) -> Ended {
+        Ended {
+            market: bits(packed, 192, 32).to(),
+            version: bits(packed, 176, 16).to(),
+            pos: bits(packed, 144, 32).to(),
+            bid: packed.bit(26),
+            tick: bits(packed, 0, 26).to(),
+            open: bits(packed, 32, 112),
+        }
+    }
 }
 
 impl BookLog {
@@ -154,6 +180,7 @@ pub(crate) fn decode(r: &Value, d: &Deployment, tx: usize) -> BookLog {
         settle,
         caller,
         moves,
+        ended: (topic == CANCELLED).then(|| Ended::of(word(&data, 0))),
     }
 }
 

@@ -1,11 +1,11 @@
 //! The service's rows the properties check (VERIFICATION.md 2, "Properties"): from its database, the
 //! `broker_transfers` rows (SCHEMA.md 4.4) and the `account_mismatches` rows (SCHEMA.md 4.8), each with its token's
-//! address (SCHEMA.md 3.3), the router takes' `takes` rows (SCHEMA.md 4.1) and which `Flipped` logs have a `flips` row
-//! (SCHEMA.md 4.4); from its API, the swap rows (API.md 6.3).
+//! address (SCHEMA.md 3.3), the router takes' `takes` rows (SCHEMA.md 4.1) and the `flips` rows (SCHEMA.md 4.4); from its
+//! API, the swap rows (API.md 6.3).
 
 use alloy_primitives::{Address, U256};
 use sqlx::PgPool;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::support::service::read;
 
@@ -119,14 +119,18 @@ pub(crate) async fn router_takes(pool: &PgPool, routers: &[Address]) -> Vec<Rout
         .collect()
 }
 
-/// The place of each `Flipped` that has a `flips` row: its block and log index.
-pub(crate) async fn flips(pool: &PgPool) -> BTreeSet<(u64, u64)> {
-    let rows: Vec<(i64, i32)> = sqlx::query_as("SELECT block_number, log_index FROM flips")
-        .fetch_all(pool)
-        .await
-        .unwrap();
+/// Each `flips` row's `grown_by`, by the block and log index of its `Flipped`.
+pub(crate) async fn flips(pool: &PgPool) -> BTreeMap<(u64, u64), U256> {
+    let rows: Vec<(i64, i32, String)> =
+        sqlx::query_as("SELECT block_number, log_index, grown_by::text FROM flips")
+            .fetch_all(pool)
+            .await
+            .unwrap();
     (rows.into_iter())
-        .map(|(block, log)| (u64::try_from(block).unwrap(), u64::try_from(log).unwrap()))
+        .map(|(block, log, grown_by)| {
+            let at = (u64::try_from(block).unwrap(), u64::try_from(log).unwrap());
+            (at, grown_by.parse().unwrap())
+        })
         .collect()
 }
 

@@ -43,7 +43,7 @@ impl Generator {
     }
 
     /// Part of a side's base: what a take asks for.
-    fn part(&mut self, base: U256) -> U256 {
+    pub(super) fn part(&mut self, base: U256) -> U256 {
         (base * U256::from(self.rng.u64(1..=100)) / U256::from(100_u8)).max(U256::from(1_u8))
     }
 

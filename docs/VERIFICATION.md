@@ -86,6 +86,8 @@ made it (EVENTS.md 1.1). A contract is listed (CONFIG.md 5) only when it keeps t
   - A pair's legs are placed or modified right before its log, the bid first, in a move the ask first. A stream's `Ops`
     logs hold PLACE ops alone, the pairs in order, each log filled before the next begins, and the pairs' logs follow
     them in a row (EVENTS.md 5.6, "Which records a pair log binds").
+  - A `Flipped` is logged only for a leg that grew: its stored amount is more than what the strategy found open there
+    (EVENTS.md 5.6, "Whose cancel it was").
   - What makes an order a leg (FlipStrategy `_leg`, `legPairOf`), and what a flip claims, adds and rounds (`_flipPair`,
     `_movePair`): ALGORITHMS.md 7.3 computes them.
 
@@ -123,10 +125,12 @@ truth.
   - one third party;
   - the book's owner, whose fee changes make new versions of a market.
 
-  Each actor is an EOA whose code is a delegation to the harness's `Actor` (EIP-7702): it pays the book's callbacks,
-  and runs the hooks of those tokens as it sets them in a transaction (S8's forms).
+  Each actor but the book's owner is an EOA whose code is a delegation to the harness's `Actor` (EIP-7702): it pays the
+  book's callbacks, and runs the hooks of those tokens as it sets them in a transaction (S8's forms).
 - **Sequencer.** A test-only contract that runs a list of calls in one transaction, as a smart wallet or an aggregator
-  would. A transaction can then mix any actions of any actors that authorized it.
+  would. A transaction can then mix any actions of any actors that authorized it. The book's owner has no code to act by
+  there, so a fee change drawn beside other actions does nothing: only one that is a transaction of its own makes a new
+  version.
 
 **Scenarios.** Fixed cases the generator draws by their ids, each a tag of its own (below); the corpus holds a run of
 each. O is an owner and C one of O's clones.
@@ -200,16 +204,20 @@ drawn as often as the others and tagged with its name; the corpus holds a run of
   output (EVENTS.md 7.3: a window that holds more than the take's own Transfers);
 - `EV`: a trade of one wallet through the router that logs events, a swap of another through one that does not, and a trade
   of a third through the first again, in one transaction (EVENTS.md 7.3: two swaps with an event, one without);
+- `MV` and `MVa`: after a fee change, a transaction of its own, that makes a new version of a pair's market: a wallet's
+  take of part of one of the pair's legs, the clone's own cancel of the other, and a flip that moves the pair, whose
+  other leg then holds what that part makes alone (EVENTS.md 5.6, "Whose cancel it was"). In `MV` that is less than the
+  clone cancelled; in `MVa` more, a take of the other leg having left little of it before the cancel;
 - `TR`, `ST`, `CT`, `CB`: a wallet's and a clone's take-then-rest; a clone's bulk of a Stream operation, a TAKE op
   with a PLACE op (its `Ops` the stream's last log) and a TAKE op alone (its `Take` the last), whose pulls follow that
   log (A10); a clone's single take; a wallet's place and take paid by CALLBACK.
 
-The corpus's scenarios' run checks that each took the effect it is for: all its actions succeeded, S5's take was
-counted and S5a's and S5b's hostile transfer was sent with their second take's flows unknown, an S8 was counted (P1's
-and P2's for S8a), S2's and S4's flip ran, R1's, H1's and H2's hooks sent to the book, B4's clone pulled right after
-the router take's log, ST's clone pulled after the transaction's last book log (the stream's deferred settle), CB's
-wallet paid itself in its pay callback, CT's take was a clone's, TR's a clone's or a wallet's, and EV's two trades and its
-swap each took something.
+The corpus's scenarios' run checks that each took the effect it is for: all its actions succeeded, S5's take was counted
+and S5a's and S5b's hostile transfer was sent with their second take's flows unknown, an S8 was counted (P1's and P2's
+for S8a), S2's and S4's flip ran, MV's and MVa's pair moved after the clone's own cancel of as much as its flip logs or
+more, and of less, R1's, H1's and H2's hooks sent to the book, B4's clone pulled right after the router take's log, ST's
+clone pulled after the transaction's last book log (the stream's deferred settle), CB's wallet paid itself in its pay
+callback, CT's take was a clone's, TR's a clone's or a wallet's, and EV's two trades and its swap each took something.
 
 Every other transaction is tagged `random`.
 
@@ -227,7 +235,8 @@ Every other transaction is tagged `random`.
   own Transfers (above) give its true payer and recipient: the payer of the one into the
   book, the recipient of the one out of it, none when it has none.
 - **Pairs.** Each strategy's `legPairOf`, read from the chain after each transaction at every position a pair of it has
-  named, and who placed each order, the strategy or its clone's other callers, from the call tree.
+  named, and who placed each order, the strategy or its clone's other callers, from the call tree. What a leg held before
+  a move: what the book answered the strategy that read it (`orderOf`), from the call tree too.
 - **Assumptions.** The same call trees show what A4, A5, A7 and A8 of 1 say of each transaction, and of A12 that a trade
   logs one event, which names its caller and, a `TradedOnBook`, holds the call's `dest`. A transaction that breaks one
   fails the run, naming it. A push of the fee-on-transfer token once its fee is on logs the fee as a Transfer of its own
@@ -242,7 +251,7 @@ Every other transaction is tagged `random`.
 | P3 | **Router.** <ul><li>A take with `flows_known = true` has the true `in_from` and `out_to`.</li><li>The swap rows are the swaps that moved something, no more and no fewer: one a transaction for its calls of the routers that log no event, its sender's, and one a trade through the router that logs one, its caller's, with its channel.</li><li>A swap row with a determined side has `amountIn = charged`, or `amountOut = received` for the receive side.</li><li>Its payer and recipient are the true ones, null for native ETH as ALGORITHMS.md 10.1 says.</li><li>`kept` is null exactly for a swap without an event and for one with a take of unknown flows. Where a transaction's trades through the router that logs events all have it, their `kept`, summed by `tokenOut`, are what its book account of every token gained in that transaction, by the balances read from the chain.</li></ul> P3 holds for every take except S5's case: a take whose input came from the router's account and whose `in_from` is the sender of a plain transfer of its input token to the book, of value `paid`, in its window (after the book log before it), its `out_to` the true one. Such takes are counted and reported as S5, not failed, and a swap row's payer that one of them read is not failed either |
 | P4 | **Reconciled.** No batch has a `mismatch` outcome (SYNC.md 5.4, with balances read every batch), except on a pair of the fee-on-transfer token once its fee is on, whose pushes then log less than the book moves (S6). There a mismatch is allowed, and one is required for the withdrawal of that token the run makes from a clone, alone in its transaction, after the fee is turned on: S6 is reported, not hidden. A mismatch of a clone or the router and a token in a batch that holds a case P1, P2 or P3 counts of them (S5, S8) is that case's |
 | P5 | **Deterministic.** A chain generated twice from the same seed gives the same transactions, rows and state hashes, and so does each split of its blocks into batches that the seed draws: one block a batch, a few blocks a batch, and the whole chain in one range. The balance reads of SYNC.md 5.1, which follow the batches' ends, are left out |
-| P6 | **Flip counts through an import.** A deployment imported from a snapshot at any block of the run and synced on to its end gives every strategy the same `flips` and `roundTrips` (ALGORITHMS.md 11.4), and the same full hash, as the replay from the start, pairs cancelled before the snapshot's block included. Both count the strategies' own `Flipped` logs, each of which has its `flips` row |
+| P6 | **Flip counts through an import.** A deployment imported from a snapshot at any block of the run and synced on to its end gives every strategy the same `flips` and `roundTrips` (ALGORITHMS.md 11.4), and the same full hash, as the replay from the start, pairs cancelled before the snapshot's block included. Both count the strategies' own `Flipped` logs, each of which has its `flips` row. A move's row has as `grown_by` the leg's amount less what the leg held right before, 0 for a leg that `legPairOf` does not give the pair; it is not judged where the service has the leg's position bound otherwise, which P7 judges. The moves after the clone's own cancel of the leg are counted and reported, by whether it ended less than the `Flipped` logs |
 | P7 | **Pairs.** After every transaction, each strategy's bindings equal its `legPairOf` at every position a pair of it has named (EVENTS.md 5.6, "Pairs and legs"). Each record created in the transaction is of the pair for which the strategy that placed it placed it, and of none when no strategy did ("An order's pair"). The two shapes that the logs do not tell (EVENTS.md 5.6) are counted and reported, not failed |
 
 The share of Transfers with `attributed = false`, and of router takes with `flows_known = false`, is reported per

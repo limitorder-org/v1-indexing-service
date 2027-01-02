@@ -37,8 +37,22 @@ pub(crate) fn record(dir: &Path, chain: &Chain) {
     std::fs::write(dir.join("run.txt"), text).unwrap();
 }
 
+/// The clones' Transfers.
+fn flows(ran: &Ran) -> usize {
+    (ran.chain.truth.iter())
+        .filter(|t| t.caller.is_some_and(|c| ran.d.clone_at(c).is_some()))
+        .count()
+}
+
 /// The run's counts: what it sent, what the chain moved, the rows, the cases counted, and the reconciliation's outcomes.
-fn summary(chain: &Chain, tables: &Tables, flows: usize, findings: &Findings) -> String {
+pub(crate) fn summary(ran: &Ran) -> String {
+    let Ran {
+        chain,
+        findings,
+        tables,
+        ..
+    } = ran;
+    let flows = flows(ran);
     let Tables {
         rows,
         takes,
@@ -73,7 +87,6 @@ pub(crate) fn report(test: &str, plan: &Plan, ran: &Ran) {
         chain,
         findings,
         tables,
-        d,
         dir,
         ..
     } = ran;
@@ -84,13 +97,8 @@ pub(crate) fn report(test: &str, plan: &Plan, ran: &Ran) {
         paired,
         outcomes,
     } = tables;
-    let flows = (chain.truth.iter())
-        .filter(|t| t.caller.is_some_and(|c| d.clone_at(c).is_some()))
-        .count();
-    eprintln!(
-        "attribution {test}: {}",
-        summary(chain, tables, flows, findings)
-    );
+    let flows = flows(ran);
+    eprintln!("attribution {test}: {}", summary(ran));
     let text = failures(test, chain, findings);
     if !text.is_empty() {
         let candidate = dir.join("candidate.json");

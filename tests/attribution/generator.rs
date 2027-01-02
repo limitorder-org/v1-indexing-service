@@ -187,6 +187,8 @@ pub(crate) struct Generator {
     next_slots: BTreeMap<Address, u16>,
     /// S5's route while it awaits its second take's `paid`: the payer, the router and the hops (generator/s5.rs).
     s5_route: Option<(Address, Address, Vec<Hop>, s5::S5Kind)>,
+    /// `MV`'s or `MVa`'s pair while it awaits its move (generator/hosting.rs).
+    moving: Option<hosting::Moving>,
     /// When forcing (above), the index of the next biased sequence or scenario in `biased::TEMPLATES`.
     forced: Option<usize>,
 }
@@ -212,6 +214,7 @@ impl Generator {
             batches: Vec::new(),
             next_slots: BTreeMap::new(),
             s5_route: None,
+            moving: None,
             forced: None,
         }
     }
@@ -253,6 +256,7 @@ impl Generator {
         };
         let (tag, actions) = match fixed {
             Some(action) => ("S6", vec![action]),
+            None if self.moving.is_some() => self.moved_after_a_cancel(),
             None if self.rng.u32(..40) == 0 && !self.future.is_empty() => {
                 ("random", self.create_at())
             }

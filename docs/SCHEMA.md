@@ -12,9 +12,10 @@ without what later migrations drop.
 Every migration file starts with a line naming its kind, and CI rejects a file without one:
 
 - `-- kind: additive`: it only adds tables, columns that are nullable or have a default, and indexes (built
-  `CONCURRENTLY`, but on a table the same migration creates, which is empty, and on one so small that a plain build
-  holds the writer's commits up for a moment only), and replaces a `CHECK` constraint by one that admits every value the
-  old one did, and more. An older image of the same rebuild epoch keeps working on the migrated schema.
+  `CONCURRENTLY`, but on a table the same migration creates, which is empty, on one so small that a plain build holds
+  the writer's commits up for a moment only, and on a partitioned one (5), which has no other build: its release's notes
+  should say how long that build holds the commits up), and replaces a `CHECK` constraint by one that admits every value
+  the old one did, and more. An older image of the same rebuild epoch keeps working on the migrated schema.
 - `-- kind: contract`: it only drops tables (`DROP TABLE t`) and columns (`ALTER TABLE t DROP COLUMN c`), one a
   statement, written so (upper-case keywords, unquoted lower-case names without a schema, comments on lines of their
   own), without `CASCADE` or `IF EXISTS`, and only what the previous release (the newest release tag `vX.Y.Z` before
@@ -44,6 +45,7 @@ rebuild epoch of an image that has it is at least 2.
 | `0007_flip_pair_events.sql` | additive | `CREATE TABLE flip_pair_events` and its indexes (4.9) |
 | `0008_flips_feed.sql` | additive | `CREATE INDEX flips_feed` (4.4), a plain build: `flips` is small |
 | `0009_sources.sql` | rebuild | `CREATE TABLE sources` (3.11), and the six columns of `deployments` that held one router, one BrokerFactory and one FlipStrategyFactory, each with a start block, dropped (2.1); `pool_orders.pair_strategy` and `pair_id` added (3.5); `brokers.factory` added and `brokers.strategy` dropped, `flip_strategies.factory` added, its `UNIQUE (dep, broker)` dropped and the index `flip_strategies_broker` created (3.9); `takes.swap_log_index` added (4.1), and `CREATE TABLE swaps` with its indexes (4.10) |
+| `0010_owner_settles.sql` | additive | four indexes of the rows that an owner's History and rebates read (API.md 6.3, 6.4): `CREATE INDEX order_events_owner_settles` and `order_events_owner_batch_settles` (4.3), `pool_orders_owner_paid` (3.5) and `batch_orders_owner_paid` (3.6), plain builds, each one pass over its table |
 
 ## 1. Conventions
 
@@ -467,6 +469,8 @@ CREATE INDEX pool_orders_owner_live ON pool_orders (dep, owner, market_id)
 CREATE INDEX pool_orders_owner_closed ON pool_orders (dep, owner, closed_block DESC, closed_log_index DESC,
   created_block DESC, created_log_index DESC, created_sub_index DESC)
   WHERE status IN (3, 4);
+CREATE INDEX pool_orders_owner_paid ON pool_orders (dep, owner, market_id) INCLUDE (maker_part_total)
+  WHERE status IN (3, 4) AND maker_part_total > 0;                                                  -- 0010
 ```
 
 - A position's chain word (OI 2, 5.1) is rebuilt from its latest incarnation's row: live when `status IN (0, 1, 2)`
@@ -553,7 +557,12 @@ CREATE INDEX batch_orders_owner_live ON batch_orders (dep, owner, market_id)
 CREATE INDEX batch_orders_owner_closed ON batch_orders (dep, owner, closed_block DESC, closed_log_index DESC,
   created_block DESC, created_log_index DESC, idx DESC)
   WHERE status IN (3, 4);
+CREATE INDEX batch_orders_owner_paid ON batch_orders (dep, owner, market_id) INCLUDE (maker_part_total)
+  WHERE status IN (3, 4) AND maker_part_total > 0;                                                  -- 0010
 ```
+
+`pool_orders_owner_paid` and `batch_orders_owner_paid` hold the ended records that were paid a rebate, which an owner's
+`lifetime.paid` sums (API.md 6.4).
 
 `batch_slots` keeps the two words exactly as the chain holds them (the event's `word` and `set`); STATE.md derives the
 sub-orders from them. The sub-order index is named `idx` (`index` is reserved in SQL).
@@ -871,7 +880,15 @@ CREATE INDEX order_events_owner ON order_events (dep, owner, block_number DESC, 
 CREATE INDEX order_events_pool  ON order_events (dep, market_id, version, pos, incarnation) WHERE pos IS NOT NULL;
 CREATE INDEX order_events_batch ON order_events (dep, market_id, version, maker, slot, idx, incarnation) WHERE slot IS NOT NULL;
 CREATE INDEX order_events_block ON order_events USING brin (block_number);
+CREATE INDEX order_events_owner_settles ON order_events (dep, owner, block_number DESC, log_index DESC, sub_index DESC,
+  seq DESC) WHERE kind < 10 AND (kind < 2 OR filled_paid > 0);                                      -- 0010
+CREATE INDEX order_events_owner_batch_settles ON order_events (dep, owner, block_number DESC, log_index DESC)
+  WHERE kind >= 10 AND filled_paid > 0;                                                             -- 0010
 ```
+
+The last two hold the rows that an owner's History and rebates are made of (API.md 6.3, 6.4), few among those of an
+owner that replaces its quotes every few blocks: `order_events_owner_settles` its claims, its cancels and the modifies
+that paid fills, `order_events_owner_batch_settles` the sub-orders that its batch calls paid fills of.
 
 An escrow token is the base for an ask and the quote for a bid. The protocol's part of a row is `fee − maker_part`
 (derivable, not stored).

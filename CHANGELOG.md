@@ -7,6 +7,20 @@ itself: its changes are in the next one that has a tag. A new reducer version
 (`olobook.reducer_version`, the image's label) means an existing database is built again from the chains
 (`docs/SYNC.md` 7.7).
 
+## v0.19.2
+
+- An owner's History and rebates answer as quickly for an owner that replaces its quotes every few blocks as for any
+  other (`docs/API.md` 6.3, 6.4): they read the rows they answer with alone, by four new indexes, where they passed over
+  every row the owner had written.
+- Both read their rows once, whatever the chain publishes meanwhile: they keep a copy of the served state from before
+  their rows, so a block published or rolled back while they read those no longer starts them again, and the answer is of
+  the view its `meta` names, as before (1.3). On a chain of several blocks a second this ends their `503 busy`. An answer
+  holds its copy, about 1 KB an order of the state, while it is made.
+- The migration `0010_owner_settles.sql`, of kind `additive`, builds the indexes as the first process of the release
+  starts. The writer's commits wait for it meanwhile: about 1 s for 2.7 million rows of `order_events` already in the
+  database's memory, and longer for rows it has to read from its disks.
+- The same reducer (version 7), so an existing database is kept and the release is rolling (`docs/SYNC.md` 7.7).
+
 ## v0.19.1
 
 - Documents and comments alone: no code changes, the same reducer (version 7) and no migration, so an existing database

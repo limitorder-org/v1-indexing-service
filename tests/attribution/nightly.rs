@@ -62,6 +62,7 @@ pub(crate) async fn shard() {
             )),
             Ok(Ok(None)) => break,
             Ok(Ok(Some(ran))) => {
+                eprintln!("attribution {test}: {}", report::summary(&ran));
                 add(&mut total, &ran.shares);
                 let text = report::failures(&test, &ran.chain, &ran.findings);
                 if !text.is_empty() {

@@ -16,7 +16,7 @@
 
 use alloy_primitives::{Address, B256, U256, keccak256};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::book_logs::{self, BookLog, Moves};
 use crate::chain::Deployment;
@@ -31,6 +31,8 @@ const TRANSFER: B256 =
     alloy_primitives::b256!("ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef");
 /// The book's `flash`, whose callback may call the book (A3).
 const FLASH: &str = "flash(address,uint256,bytes)";
+/// The book's read of a position.
+const ORDER_OF: &str = "orderOf(uint256,uint32)";
 
 /// A Transfer into or out of the book, and the caller of the book call that moved it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,12 +99,44 @@ fn book_call(frame: &Value, book: Address) -> bool {
 }
 
 /// A log of a call tree, in the chain's order: the book call it is the own Transfer of and the book call that logged
-/// it, each by its frame's index in the tree, if any, and the strategy whose call it ran in, if one's.
+/// it, each by its frame's index in the tree, if any, and the strategy whose call it ran in, if one's, with that call's
+/// frame's index.
 struct Logged {
     log: Value,
     own: Option<(usize, Address, bool)>,
     logged_by: Option<usize>,
-    under: Option<Address>,
+    under: Option<(usize, Address)>,
+}
+
+/// What the book answered a strategy that read a position (`orderOf`): the version and the position asked for, and the
+/// order there, its tick, side and maker and what it has open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct OrderRead {
+    pub(crate) version: u16,
+    pub(crate) pos: u32,
+    pub(crate) tick: u32,
+    pub(crate) bid: bool,
+    pub(crate) maker: Address,
+    pub(crate) open: U256,
+}
+
+impl OrderRead {
+    /// The read that `frame`, a call of the book, makes, when it is one.
+    fn of(frame: &Value) -> Option<OrderRead> {
+        let bytes = |field: &str| alloy_primitives::hex::decode(frame[field].as_str()?).ok();
+        let (input, output) = (bytes("input")?, bytes("output")?);
+        let asked = input.strip_prefix(&keccak256(ORDER_OF)[..4])?;
+        let word = |of: &[u8], i: usize| U256::from_be_slice(&of[32 * i..32 * (i + 1)]);
+        Some(OrderRead {
+            // a config word's version, bits 208-223 (OLO_INDEXING 1.1)
+            version: ((word(asked, 0) >> 208_usize) & U256::from(u16::MAX)).to(),
+            pos: word(asked, 1).to(),
+            tick: word(&output, 0).to(),
+            bid: !word(&output, 3).is_zero(),
+            maker: Address::from_word(word(&output, 4).into()),
+            open: word(&output, 1),
+        })
+    }
 }
 
 /// A CALL frame (a DELEGATECALL runs in its caller's): its index in the tree, its target, its caller, and whether it is
@@ -133,14 +167,15 @@ fn own_call(contexts: &[Context]) -> Option<(usize, Address, bool)> {
     ))
 }
 
-/// A walk of a call tree: the frames seen, the CALL frames above the current one, the logs in the chain's order, and
-/// the strategies called.
+/// A walk of a call tree: the frames seen, the CALL frames above the current one, the logs in the chain's order, the
+/// strategies called, and what each call of a strategy read of the book, by its frame's index, in order.
 struct Walk<'a> {
     d: &'a Deployment,
     frames: usize,
     contexts: Vec<Context>,
     out: Vec<Logged>,
     called: BTreeSet<Address>,
+    reads: BTreeMap<usize, Vec<OrderRead>>,
 }
 
 /// The logs of `frame`'s subtree in the order the chain logged them: a log's `position` is the number of the frame's
@@ -160,9 +195,17 @@ fn ordered(frame: &Value, walk: &mut Walk<'_>) {
         });
     }
     let strategy = (walk.contexts.iter().rev())
-        .map(|c| c.to)
-        .find(|to| walk.d.is_strategy(*to));
-    walk.called.extend(strategy);
+        .map(|c| (c.id, c.to))
+        .find(|(_, to)| walk.d.is_strategy(*to));
+    walk.called.extend(strategy.map(|(_, strategy)| strategy));
+    if let Some((call, strategy)) = strategy
+        && frame["type"] == "STATICCALL"
+        && address(&frame["from"]) == strategy
+        && address(&frame["to"]) == walk.d.book
+        && let Some(read) = OrderRead::of(frame)
+    {
+        walk.reads.entry(call).or_default().push(read);
+    }
     let call = own_call(&walk.contexts);
     let logged_by = walk.contexts.last().filter(|c| c.book).map(|c| c.id);
     let none = Vec::new();
@@ -341,9 +384,9 @@ pub(crate) struct RouterTake {
     pub(crate) after: Option<u64>,
 }
 
-/// A flip a strategy logged (`Flipped`): where it stands, the strategy, the pair's id, and whether it grew the bid leg
-/// (the leg word's isBid, bit 26).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A flip a strategy logged (`Flipped`): where it stands, the strategy, the pair's id, and of the leg's word its side (bit
+/// 26), its amount (27-138), its version (208-223) and the version its fills were in (224-239).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Flip {
     /// The run's transaction it is in, by its index.
     pub(crate) tx: usize,
@@ -352,6 +395,11 @@ pub(crate) struct Flip {
     pub(crate) strategy: Address,
     pub(crate) pair: u32,
     pub(crate) bid: bool,
+    pub(crate) amount: U256,
+    pub(crate) version: u16,
+    pub(crate) from_version: u16,
+    /// What its call read of the book, in order.
+    pub(crate) reads: Vec<OrderRead>,
 }
 
 /// What the chain says of a mined transaction: its book Transfers with their true callers, its book logs, its router
@@ -371,15 +419,15 @@ pub(crate) struct Read {
     pub(crate) broken: Vec<Broken>,
 }
 
-/// The logs of a mined transaction's call tree in the chain's order, matched one for one with its receipt's, and the
-/// strategies it called.
-fn logged(mined: &Mined<'_>, d: &Deployment) -> (Vec<Logged>, BTreeSet<Address>) {
+/// The walk of a mined transaction's call tree, its logs matched one for one with the receipt's.
+fn logged<'a>(mined: &Mined<'_>, d: &'a Deployment) -> Walk<'a> {
     let mut walk = Walk {
         d,
         frames: 0,
         contexts: Vec::new(),
         out: Vec::new(),
         called: BTreeSet::new(),
+        reads: BTreeMap::new(),
     };
     ordered(mined.trace, &mut walk);
     let receipt_logs = mined.receipt["logs"].as_array().unwrap();
@@ -399,7 +447,7 @@ fn logged(mined: &Mined<'_>, d: &Deployment) -> (Vec<Logged>, BTreeSet<Address>)
             );
         }
     }
-    (walk.out, walk.called)
+    walk
 }
 
 /// What the chain says of a mined transaction (above).
@@ -410,7 +458,12 @@ pub(crate) fn read(mined: &Mined<'_>, d: &Deployment) -> Read {
     }
     locked(mined.trace, d.book, None, mined.tx, &mut read.broken);
     router_calls(mined.trace, d, &mut read, mined.tx);
-    let (logged, called) = logged(mined, d);
+    let Walk {
+        out: logged,
+        called,
+        reads,
+        ..
+    } = logged(mined, d);
     read.called = called;
     let receipt_logs = mined.receipt["logs"].as_array().unwrap();
     let mut frames = Vec::new();
@@ -422,12 +475,14 @@ pub(crate) fn read(mined: &Mined<'_>, d: &Deployment) -> Read {
         let log_index = quantity(r["logIndex"].as_str().unwrap());
         let emitter = address(&r["address"]);
         if d.is_strategy(emitter) {
-            strategy_log(&mut read, (mined.tx, block, log_index), emitter, r);
+            let reads = l.under.and_then(|(call, _)| reads.get(&call));
+            let reads = reads.map_or(&[][..], |reads| reads);
+            strategy_log(&mut read, (mined.tx, block, log_index), (emitter, reads), r);
             continue;
         }
         if emitter == d.book {
             let log = book_logs::decode(r, d, mined.tx);
-            read.under.extend(l.under.map(|s| ((block, log_index), s)));
+            (read.under).extend(l.under.map(|(_, s)| ((block, log_index), s)));
             if let (Moves::Take { input, paid, .. }, Some(router)) =
                 (log.moves, log.caller.filter(|c| d.is_router(Some(*c))))
             {
@@ -487,11 +542,11 @@ struct TakeFrame {
     after: Option<u64>,
 }
 
-/// A strategy's log at `(tx, block, log_index)`: its `PairSet` or its `Flipped`.
+/// A strategy's log at `(tx, block, log_index)`, its `PairSet` or its `Flipped`, in a call that made `reads`.
 fn strategy_log(
     read: &mut Read,
     (tx, block, log_index): (usize, u64, u64),
-    strategy: Address,
+    (strategy, reads): (Address, &[OrderRead]),
     log: &Value,
 ) {
     let topics = log["topics"].as_array().unwrap();
@@ -506,13 +561,20 @@ fn strategy_log(
             data(),
         ));
     } else if topic == FLIPPED {
+        let leg = data();
+        let field =
+            |at: usize, bits: usize| (leg >> at) & ((U256::from(1_u8) << bits) - U256::from(1_u8));
         read.flips.push(Flip {
             tx,
             block,
             log_index,
             strategy,
             pair: topic_word(&topics[2]).to::<u32>(),
-            bid: data().bit(26),
+            bid: leg.bit(26),
+            amount: field(27, 112),
+            version: field(208, 16).to(),
+            from_version: field(224, 16).to(),
+            reads: reads.to_vec(),
         });
     }
 }
